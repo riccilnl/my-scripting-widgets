@@ -491,14 +491,19 @@ export async function getCloudStorageInfo(): Promise<BooxCloudStorageInfo> {
   }
 }
 
-export async function verifySession(): Promise<string> {
-  const session = loadSession()
-  if (!session) throw new Error("尚未登录 BOOX")
+// Same authenticated account check for Settings and every sending entry.
+// This does not renew or replace the stored bearer token.
+async function verifyAccount(session: BooxSession): Promise<string> {
   const me = await booxJSON(session.region, "/api/1/users/me", { token: session.token })
-  if (!me?.data?.uid || String(me.data.uid) !== String(session.uid)) {
+  if (me?.result_code !== 0 || !me?.data?.uid || String(me.data.uid) !== String(session.uid)) {
     throw new Error("BOOX 账号资料缺少匹配的 UID，无法确认当前登录状态")
   }
   return me.data.nickname || me.data.email || session.email
+}
+export async function verifySession(): Promise<string> {
+  const session = loadSession()
+  if (!session) throw new Error("尚未登录 BOOX")
+  return verifyAccount(session)
 }
 
 type STSCredentials = {
@@ -597,6 +602,9 @@ async function getUploadContext(session: BooxSession): Promise<{
   stsReceivedAt: number
   successCode: number | null
 }> {
+  // Account verification must finish before acquiring syncToken. Do not
+  // start these requests concurrently with users/me or cache the check.
+  await verifyAccount(session)
   const stsReceivedAt = Date.now()
   const [stsResult, bucketsResult, syncResult] = await Promise.all([
     booxJSON(session.region, "/api/1/config/stss", { token: session.token }),
@@ -876,10 +884,7 @@ function assertRegistration(payload: any, successCode: number | null): void {
 }
 
 async function refreshSendSession(session: BooxSession, context: UploadContext): Promise<void> {
-  const me = await booxJSON(session.region, "/api/1/users/me", { token: session.token })
-  if (!me?.data?.uid || String(me.data.uid) !== String(session.uid)) {
-    throw new Error("BOOX 账号资料不匹配，停止重试")
-  }
+  await verifyAccount(session)
   context.sync = await getSyncSession(session)
 }
 
@@ -1281,8 +1286,8 @@ async function getSyncSession(session: BooxSession): Promise<SyncSession> {
     token: session.token,
   })
   const sync = result?.data as SyncSession | undefined
-  if (!sync?.session_id || !sync?.cookie_name) {
-    throw new Error("BOOX 未返回 Sync Gateway 会话")
+  if (result?.result_code !== 0 || !sync?.session_id || !sync?.cookie_name) {
+    throw new Error("BOOX 未返回有效的 Sync Gateway 会话")
   }
   return sync
 }

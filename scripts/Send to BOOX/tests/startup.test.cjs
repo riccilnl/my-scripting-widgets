@@ -133,7 +133,7 @@ test("send recovery executes production logic with isolated network and persiste
   }
   const first = await run()
   assert.equal(first.error, undefined, JSON.stringify(first))
-  assert.equal(first.total, 24)
+  assert.equal(first.total, 29)
   const resumed = await run()
   assert.equal(resumed.error, undefined, JSON.stringify(resumed))
   assert.deepEqual(resumed.passed, ["cross-runtime resume no upload"])

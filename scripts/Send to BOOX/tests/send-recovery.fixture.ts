@@ -1,17 +1,19 @@
 const setTimeout = (callback: () => void, _milliseconds: number) => { callback(); return 0 }
 
-type Scenario={writes:(number|string)[]; reads:(number|string)[]; receipt?:any; mismatch?:boolean; expired?:boolean; head?:number; headSize?:string}
+type Scenario={writes:(number|string)[]; reads:(number|string)[]; receipt?:any; mismatch?:boolean; expired?:boolean; head?:number; headSize?:string; accountCode?:number; accountStatus?:number; requireVerified?:boolean; syncCode?:number}
 let scenario:Scenario={writes:[],reads:[]}
 let calls:string[]=[], docs:any[]=[]
 let simulatedDoc:any=null
+let accountVerified=false
 function reply(status:number,payload:any={},raw?:string){
   return {status,ok:status>=200&&status<300,text:async()=>raw??(status>=500?"<html>502 Bad Gateway</html>":JSON.stringify(payload)),json:async()=>payload,headers:{get:(name:string)=>name==="content-length"?(scenario.headSize??"4"):null}}
 }
 const fetch=async (url:string,opts:any={})=>{
+  if(scenario.requireVerified && (url.includes("/api/1/config/")||url.includes("/api/1/users/syncToken")) && !accountVerified) throw Error("credentials before completed account check")
   if(url.includes("/api/1/config/stss")){calls.push("sts");return reply(200,{result_code:0,data:ctx().sts})}
   if(url.includes("/api/1/config/buckets")){calls.push("bucket");return reply(200,{result_code:0,data:{"onyx-cloud":ctx().bucket}})}
-  if(url.includes("/api/1/users/me")){calls.push("account");return reply(200,{data:{uid:scenario.mismatch?"other":"test"},result_code:0})}
-  if(url.includes("/api/1/users/syncToken")){calls.push("session");return reply(200,{data:{session_id:"fresh",cookie_name:"SGSession"},result_code:0})}
+  if(url.includes("/api/1/users/me")){calls.push("account");await Promise.resolve();accountVerified=!scenario.mismatch&&(scenario.accountCode??0)===0&&(scenario.accountStatus??200)===200;return reply(scenario.accountStatus??200,{data:{uid:scenario.mismatch?"other":"test"},result_code:scenario.accountCode??0})}
+  if(url.includes("/api/1/users/syncToken")){calls.push("session");return reply(200,{data:{session_id:"fresh",cookie_name:"SGSession"},result_code:scenario.syncCode??0})}
   if(url.includes("/neocloud/_bulk_docs")){
     calls.push("write");const body=JSON.parse(opts.body);docs.push(body);const response=scenario.writes.shift()??200
     if(response===200){simulatedDoc=body.docs[0];return reply(200,[{id:simulatedDoc._id,rev:simulatedDoc._rev,ok:true}])}
@@ -38,7 +40,7 @@ const send=(name:string)=>sendPreparedFileWithContext({fileData:stringData("mock
 const key=(name:string)=>JSON.stringify(["cn","test","test/push/"+md5Hex(stringData("mock"))+".epub",name+".epub",4])
 function assert(x:unknown,msg:string){if(!x)throw Error(msg)}
 const eq=(actual:unknown,expected:unknown)=>assert(JSON.stringify(actual)===JSON.stringify(expected),JSON.stringify({actual,expected}))
-function setup(s:Scenario){scenario=s;calls=[];docs=[];simulatedDoc=null}
+function setup(s:Scenario){scenario=s;calls=[];docs=[];simulatedDoc=null;accountVerified=false}
 async function fail(f:()=>Promise<unknown>,part:string){let message="";try{await f()}catch(e){message=friendlyError(e)}assert(message.includes(part),"unexpected failure: "+message);assert(!message.includes("<html>"),"raw HTML")}
 async function mainTest(){
   const passed:string[]=[]
@@ -48,6 +50,13 @@ async function mainTest(){
     setup({writes:[200],reads:[404]});await send("cross-runtime");eq(calls,["account","session","read","write","register"]);assert(!readPending(key("cross-runtime")),"journal not cleared");passed.push("cross-runtime resume no upload");Keychain.remove("regression_phase");Script.exit(JSON.stringify({passed,total:passed.length}));return
   }
   for(const name of ["normal","committed","replay","empty","invalid","html404","badcode","nocode","expired","expired-sts","cross-runtime","read-502","outage","history","expired-outage","expired-deleted","expired-size","expired-current","expired-conflict"]) Keychain.remove(journalKey(key(name)))
+  setup({writes:[],reads:[],requireVerified:true});await getUploadContext(session)
+  eq(calls,["account","sts","bucket","session"]);passed.push("account check completes before credentials")
+  setup({writes:[],reads:[],mismatch:true});await fail(()=>getUploadContext(session),"UID");eq(calls,["account"]);passed.push("UID mismatch stops before credentials")
+  setup({writes:[],reads:[],accountCode:12});await fail(()=>getUploadContext(session),"UID");eq(calls,["account"]);passed.push("account business error stops before credentials")
+  setup({writes:[],reads:[],accountStatus:502});await fail(()=>getUploadContext(session),"502");eq(calls,["account"]);passed.push("failed account check preserves session and stops")
+  assert(loadSession()?.token===session.token,"account check cleared token")
+  setup({writes:[],reads:[],syncCode:9});await fail(()=>getSyncSession(session),"有效");eq(calls,["session"]);passed.push("sync token business error blocked")
   setup({writes:[200],reads:[]});await send("normal");eq(calls,["upload","write","register"]);passed.push("normal")
   setup({writes:["committed"],reads:[200]});await send("committed");eq(calls,["upload","write","account","session","read","register"]);passed.push("commit hidden by 502")
   setup({writes:[502,200],reads:[404]});await send("replay");eq(calls,["upload","write","account","session","read","write","register"]);eq(docs[0],docs[1]);passed.push("exact revision replay")
@@ -69,12 +78,12 @@ async function mainTest(){
   const row=loadPendingHistory().find(item=>item.recoveryId===historyId)
   assert(row?.canRetry&&row.name==="history.epub","legacy journal not listed")
   setup({writes:[200],reads:[404]});await retryPendingSend(historyId)
-  eq(calls,["sts","bucket","session","account","session","read","write","register"])
+  eq(calls,["account","sts","bucket","session","account","session","read","write","register"])
   eq(docs[0].docs[0]._id,oldHistory.docId);eq(docs[0].docs[0]._rev,oldHistory.rev)
   assert(!readPending(key("history")),"journal not cleaned");passed.push("history retry no file access or upload")
   const exp=await prepare("expired",true)
   setup({writes:[200],reads:[404]});await retryPendingSend(journalKey(key("expired")))
-  eq(calls,["sts","bucket","session","account","session","read","head","write","register"])
+  eq(calls,["account","sts","bucket","session","account","session","read","head","write","register"])
   const renewed=docs[0].docs[0]
   eq(renewed._id,exp.docId);eq(renewed._revisions.start,2);eq(renewed._revisions.ids[1],exp.revHash)
   assert(renewed._rev.startsWith("2-")&&renewed._rev!==exp.rev,"renewal revision")
@@ -108,6 +117,7 @@ async function mainTest(){
   Script.exit(JSON.stringify({passed,total:passed.length}))
 }
 mainTest().catch(e=>Script.exit(JSON.stringify({error:friendlyError(e),calls})))
+
 
 
 
