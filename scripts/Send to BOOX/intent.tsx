@@ -60,6 +60,7 @@ function IntentView(props: { files: string[]; onResult: (text: string) => void }
             time: Date.now(),
             ok: result.ok,
             detail: result.detail,
+            recoveryId: result.recoveryId,
           })
         } catch {
           // BOOX result remains authoritative.
@@ -127,6 +128,7 @@ function IntentView(props: { files: string[]; onResult: (text: string) => void }
             ) : null}
           </VStack>
         ) : null}
+        {phase === "attention" ? <Text font="caption" foregroundStyle="secondaryLabel">已上传的待恢复文件可在首页发送历史中重试，无需再次分享原文件。</Text> : null}
         {phase === "attention" && canRetry ? (
           <Button title="重试未成功的文件" systemImage="arrow.clockwise" action={() => void sendPending()} />
         ) : null}

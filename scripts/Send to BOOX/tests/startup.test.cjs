@@ -23,7 +23,10 @@ test("manifest retains sharing and stable update subscription", () => {
 })
 
 test("home shows recent status and direct login", () => {
-  assert.match(source, /onAppear=\{\(\) => setRecent\(loadRecentSends\(\)\)\}/)
+  assert.match(source, /onAppear=\{refreshHistory\}/)
+  assert.match(source, /setPending\(loadPendingHistory\(\)\)/)
+  assert.match(source, /retryPendingSend\(item\.recoveryId/)
+  assert.match(source, /重试发送/)
   assert.match(source, /checkmark\.circle\.fill/)
   assert.match(source, /exclamationmark\.circle\.fill/)
   assert.match(source, /<HomeView session=\{session\} onRequestLogin=\{\(\) => selection\.setValue\(2\)\}/)
@@ -105,6 +108,7 @@ test("send recovery executes production logic with isolated network and persiste
     clean(read("boox.ts")), read("tests/send-recovery.fixture.ts"),
   ].join("\n"), { mode: "strip" })
   const journal = new Map()
+  const storage = new Map()
   function run() {
     return new Promise((resolve, reject) => {
       try {
@@ -116,7 +120,9 @@ test("send recovery executes production logic with isolated network and persiste
             hmacSHA1: (value, secret) => ({ toBase64String: () => crypto.createHmac("sha1", secret).update(value).digest("base64") }),
           },
           UUID: { string: () => crypto.randomUUID() },
+          Storage: { get: key => storage.get(key) ?? null, set: (key, value) => { storage.set(key,value); return true } },
           Keychain: {
+            keys: () => [...journal.keys()].map(key => "scoped:" + key),
             get: key => journal.get(key) ?? null,
             set: (key, value) => { journal.set(key, value); return true },
             remove: key => journal.delete(key),
@@ -127,7 +133,7 @@ test("send recovery executes production logic with isolated network and persiste
   }
   const first = await run()
   assert.equal(first.error, undefined, JSON.stringify(first))
-  assert.equal(first.total, 15)
+  assert.equal(first.total, 24)
   const resumed = await run()
   assert.equal(resumed.error, undefined, JSON.stringify(resumed))
   assert.deepEqual(resumed.passed, ["cross-runtime resume no upload"])

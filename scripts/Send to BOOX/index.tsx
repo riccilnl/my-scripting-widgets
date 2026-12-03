@@ -33,6 +33,9 @@ import {
   friendlyError,
   loadEmail,
   loadRecentSends,
+  loadPendingHistory,
+  retryPendingSend,
+  type PendingHistory,
   loadRegion,
   loadSession,
   requestVerificationCode,
@@ -77,8 +80,35 @@ function HomeView(props: {
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState("")
   const [recent, setRecent] = useState(loadRecentSends())
+  const [pending, setPending] = useState(loadPendingHistory())
+  const [retryId, setRetryId] = useState<string | null>(null)
+  const actionLock = useRef(false)
+  function refreshHistory() {
+    setRecent(loadRecentSends())
+    setPending(loadPendingHistory())
+  }
+  useEffect(() => { refreshHistory() }, [props.session?.uid, props.session?.region])
+  const retry = async (item: PendingHistory) => {
+    if (actionLock.current || !item.canRetry || !props.session) return
+    actionLock.current = true; setBusy(true); setRetryId(item.recoveryId)
+    setStatus(item.name + " · 正在恢复发送…")
+    try {
+      await retryPendingSend(item.recoveryId, step => setStatus(item.name + " · " + step))
+      try { addRecentSend({name:item.name,time:Date.now(),ok:true,recoveryId:item.recoveryId}) } catch {}
+      setStatus("发送完成")
+    } catch (error) {
+      const detail = friendlyError(error)
+      try { addRecentSend({name:item.name,time:Date.now(),ok:false,detail,recoveryId:item.recoveryId}) } catch {}
+      setStatus("重试失败：" + detail)
+    } finally {
+      try { refreshHistory() } catch {}
+      setRetryId(null); setBusy(false); actionLock.current = false
+    }
+  }
 
   const chooseAndSend = async () => {
+    if (actionLock.current || !props.session) return
+    actionLock.current = true
     let paths: string[] = []
     try {
       paths = await DocumentPicker.pickFiles({
@@ -87,9 +117,10 @@ function HomeView(props: {
       })
     } catch (error) {
       setStatus(`选择文件失败：${friendlyError(error)}`)
+      actionLock.current = false
       return
     }
-    if (!paths.length) return
+    if (!paths.length) { actionLock.current = false; return }
 
     setBusy(true)
     setStatus(paths.length > 1 ? `准备发送 ${paths.length} 个文件…` : "准备发送文件…")
@@ -114,6 +145,7 @@ function HomeView(props: {
             time: Date.now(),
             ok: result.ok,
             detail: result.detail,
+            recoveryId: result.recoveryId,
           })
         } catch {
           // A local history failure cannot change the remote send result.
@@ -131,13 +163,14 @@ function HomeView(props: {
       setStatus(`发送失败：${friendlyError(error)}`)
     } finally {
       try { DocumentPicker.stopAcessingSecurityScopedResources() } catch { /* best effort */ }
-      try { setRecent(loadRecentSends()) } catch { /* preserve send result */ }
+      try { refreshHistory() } catch { /* preserve send result */ }
+      actionLock.current = false
       setBusy(false)
     }
   }
 
   return (
-    <Form navigationTitle="首页" onAppear={() => setRecent(loadRecentSends())}>
+    <Form navigationTitle="首页" onAppear={refreshHistory}>
       <Section>
         <Button
           title="添加图书并发送"
@@ -159,20 +192,39 @@ function HomeView(props: {
       </Section>
 
       <Section header={<Text>发送历史</Text>}>
-        {recent.length ? (
-          recent.map((item, index) => (
+        {pending.map(item => {
+          const last = recent.find(row => row.recoveryId === item.recoveryId && !row.ok)
+          return (
+            <VStack key={item.recoveryId} alignment="leading" spacing={8}>
+              <HStack spacing={10}>
+                <Image systemName={item.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill"}
+                  foregroundStyle={item.ok ? "systemGreen" : "systemOrange"}
+                  accessibilityLabel={item.ok ? "发送成功" : "待恢复发送"} />
+                <VStack alignment="leading" spacing={3}>
+                  <Text>{item.name}</Text>
+                  <Text font="caption" foregroundStyle="secondaryLabel">{item.ok ? "发送成功" : item.canRetry ? "待恢复发送" : "待核对"} · {formatRecentTime(item.time)}</Text>
+                  <Text font="caption" foregroundStyle="secondaryLabel">{item.detail}</Text>
+                  {last?.detail ? <Text font="caption" foregroundStyle="secondaryLabel">{last.detail}</Text> : null}
+                </VStack>
+              </HStack>
+              {item.canRetry ? <Button title={retryId === item.recoveryId ? "正在重试…" : "重试发送"}
+                systemImage="arrow.clockwise" buttonStyle="bordered" disabled={busy || !props.session}
+                action={() => void retry(item)} /> : null}
+            </VStack>
+          )
+        })}
+        {recent.filter(row => !pending.some(item => row.recoveryId === item.recoveryId)).map((item, index) => (
             <HStack key={String(item.time) + "-" + index} spacing={10}>
               <Image systemName={item.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill"} accessibilityLabel={item.ok ? "发送成功" : "发送失败"} />
               <VStack alignment="leading" spacing={3}>
                 <Text>{item.name}</Text>
-                <Text font="caption" foregroundStyle="secondaryLabel">{item.ok ? "发送成功" : "发送失败"} · {formatRecentTime(item.time)}</Text>
+                <Text font="caption" foregroundStyle="secondaryLabel">{item.ok ? "发送成功" : "历史失败"} · {formatRecentTime(item.time)}</Text>
                 {!item.ok && item.detail ? <Text font="caption" foregroundStyle="secondaryLabel">{item.detail}</Text> : null}
+                {!item.ok ? <Text font="caption" foregroundStyle="secondaryLabel">{pending.some(row => row.name === item.name) ? "可在上方待恢复记录中核对并重试" : "无可直接恢复的记录；请先核对云盘，需要时重新选择原文件"}</Text> : null}
               </VStack>
             </HStack>
-          ))
-        ) : (
-          <Text>暂无发送记录</Text>
-        )}
+          ))}
+        {!recent.length && !pending.length ? <Text>暂无发送记录</Text> : null}
       </Section>
     </Form>
   )

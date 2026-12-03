@@ -1,13 +1,15 @@
 const setTimeout = (callback: () => void, _milliseconds: number) => { callback(); return 0 }
 
-type Scenario={writes:(number|string)[]; reads:(number|string)[]; receipt?:any; mismatch?:boolean; expired?:boolean}
+type Scenario={writes:(number|string)[]; reads:(number|string)[]; receipt?:any; mismatch?:boolean; expired?:boolean; head?:number; headSize?:string}
 let scenario:Scenario={writes:[],reads:[]}
 let calls:string[]=[], docs:any[]=[]
 let simulatedDoc:any=null
 function reply(status:number,payload:any={},raw?:string){
-  return {status,ok:status>=200&&status<300,text:async()=>raw??(status>=500?"<html>502 Bad Gateway</html>":JSON.stringify(payload)),json:async()=>payload}
+  return {status,ok:status>=200&&status<300,text:async()=>raw??(status>=500?"<html>502 Bad Gateway</html>":JSON.stringify(payload)),json:async()=>payload,headers:{get:(name:string)=>name==="content-length"?(scenario.headSize??"4"):null}}
 }
 const fetch=async (url:string,opts:any={})=>{
+  if(url.includes("/api/1/config/stss")){calls.push("sts");return reply(200,{result_code:0,data:ctx().sts})}
+  if(url.includes("/api/1/config/buckets")){calls.push("bucket");return reply(200,{result_code:0,data:{"onyx-cloud":ctx().bucket}})}
   if(url.includes("/api/1/users/me")){calls.push("account");return reply(200,{data:{uid:scenario.mismatch?"other":"test"},result_code:0})}
   if(url.includes("/api/1/users/syncToken")){calls.push("session");return reply(200,{data:{session_id:"fresh",cookie_name:"SGSession"},result_code:0})}
   if(url.includes("/neocloud/_bulk_docs")){
@@ -20,11 +22,13 @@ const fetch=async (url:string,opts:any={})=>{
   }
   if(url.includes("/neocloud/")){
     calls.push("read");const response=scenario.reads.shift()??(simulatedDoc?200:404)
+    if(response==="deleted")return reply(404,{error:"not_found",reason:"deleted"})
     if(response==="html404")return reply(404,{},"<html>404</html>")
     if(response===404)return reply(404,{error:"not_found",reason:"missing"})
     return reply(Number(response),simulatedDoc)
   }
   if(url.includes("/api/1/push/saveAndPush")){calls.push("register");return reply(200,scenario.receipt??{result_code:0,data:{}})}
+  if(opts.method==="HEAD"){calls.push("head");return reply(scenario.head??200)}
   if(opts.method==="PUT"){calls.push("upload");return reply(200)}
   throw Error("unexpected mock endpoint")
 }
@@ -38,11 +42,12 @@ function setup(s:Scenario){scenario=s;calls=[];docs=[];simulatedDoc=null}
 async function fail(f:()=>Promise<unknown>,part:string){let message="";try{await f()}catch(e){message=friendlyError(e)}assert(message.includes(part),"unexpected failure: "+message);assert(!message.includes("<html>"),"raw HTML")}
 async function mainTest(){
   const passed:string[]=[]
+  saveSession(session)
   const phase=Keychain.get("regression_phase")
   if(phase==="resume"){
     setup({writes:[200],reads:[404]});await send("cross-runtime");eq(calls,["account","session","read","write","register"]);assert(!readPending(key("cross-runtime")),"journal not cleared");passed.push("cross-runtime resume no upload");Keychain.remove("regression_phase");Script.exit(JSON.stringify({passed,total:passed.length}));return
   }
-  for(const name of ["normal","committed","replay","empty","invalid","html404","badcode","nocode","expired","expired-sts","cross-runtime","read-502","outage"]) Keychain.remove(journalKey(key(name)))
+  for(const name of ["normal","committed","replay","empty","invalid","html404","badcode","nocode","expired","expired-sts","cross-runtime","read-502","outage","history","expired-outage","expired-deleted","expired-size","expired-current","expired-conflict"]) Keychain.remove(journalKey(key(name)))
   setup({writes:[200],reads:[]});await send("normal");eq(calls,["upload","write","register"]);passed.push("normal")
   setup({writes:["committed"],reads:[200]});await send("committed");eq(calls,["upload","write","account","session","read","register"]);passed.push("commit hidden by 502")
   setup({writes:[502,200],reads:[404]});await send("replay");eq(calls,["upload","write","account","session","read","write","register"]);eq(docs[0],docs[1]);passed.push("exact revision replay")
@@ -53,7 +58,49 @@ async function mainTest(){
   setup({writes:[502],reads:["html404"]});await fail(()=>send("html404"),"404");eq(calls,["upload","write","account","session","read"]);passed.push("HTML 404 never replayed")
   setup({writes:[200],reads:[],receipt:{result_code:123,data:{}}});await fail(()=>send("badcode"),"推送登记结果未确认");await fail(()=>send("badcode"),"不会重复登记或上传");eq(calls,["upload","write","register"]);passed.push("business error and registration lock")
   setup({writes:[200],reads:[],receipt:{data:{}}});await fail(()=>send("nocode"),"推送登记结果未确认");passed.push("missing business code")
-  setup({writes:[502,502,502],reads:[502,502,502]});await fail(()=>send("expired"),"502");const exp=readPending(key("expired"))!;exp.expiresAt=Date.now()-1;savePending(key("expired"),exp);setup({writes:[200],reads:[404]});await fail(()=>send("expired"),"过期");eq(calls,["account","session","read"]);passed.push("expired replay blocked")
+  async function prepare(name:string,expired=false){
+    setup({writes:[502,502,502],reads:[502,502,502]});await fail(()=>send(name),"502")
+    const pending=readPending(key(name))!;assert(pending,"no pending")
+    if(expired){pending.expiresAt=Date.now()-1;savePending(key(name),pending)}
+    return pending
+  }
+  const oldHistory=await prepare("history")
+  const historyId=journalKey(key("history"))
+  const row=loadPendingHistory().find(item=>item.recoveryId===historyId)
+  assert(row?.canRetry&&row.name==="history.epub","legacy journal not listed")
+  setup({writes:[200],reads:[404]});await retryPendingSend(historyId)
+  eq(calls,["sts","bucket","session","account","session","read","write","register"])
+  eq(docs[0].docs[0]._id,oldHistory.docId);eq(docs[0].docs[0]._rev,oldHistory.rev)
+  assert(!readPending(key("history")),"journal not cleaned");passed.push("history retry no file access or upload")
+  const exp=await prepare("expired",true)
+  setup({writes:[200],reads:[404]});await retryPendingSend(journalKey(key("expired")))
+  eq(calls,["sts","bucket","session","account","session","read","head","write","register"])
+  const renewed=docs[0].docs[0]
+  eq(renewed._id,exp.docId);eq(renewed._revisions.start,2);eq(renewed._revisions.ids[1],exp.revHash)
+  assert(renewed._rev.startsWith("2-")&&renewed._rev!==exp.rev,"renewal revision")
+  assert(!calls.includes("upload"),"renewal uploaded")
+  passed.push("expired signature renews same document after confirmed absence")
+  const existing=await prepare("expired-current",true)
+  const current=docs[0].docs[0];setup({writes:[200],reads:[200]});simulatedDoc=current
+  await retryPendingSend(journalKey(key("expired-current")));eq(docs[0].docs[0]._id,existing.docId);eq(docs[0].docs[0]._revisions.ids[1],existing.revHash)
+  passed.push("expired current document renews same lineage")
+  const outage=await prepare("expired-outage",true)
+  setup({writes:[],reads:[502]});await fail(()=>retryPendingSend(journalKey(key("expired-outage"))),"502")
+  assert(!calls.includes("write")&&!calls.includes("head")&&!calls.includes("register"),"outage wrote")
+  eq(readPending(key("expired-outage"))!.rev,outage.rev);passed.push("expired outage does not mutate journal")
+  await prepare("expired-deleted",true);setup({writes:[],reads:["deleted"]})
+  await fail(()=>retryPendingSend(journalKey(key("expired-deleted"))),"404");assert(!calls.includes("write")&&!calls.includes("head"),"deleted wrote");passed.push("deleted document not recreated")
+  await prepare("expired-size",true);setup({writes:[],reads:[404],headSize:"9"})
+  await fail(()=>retryPendingSend(journalKey(key("expired-size"))),"大小");assert(!calls.includes("write"),"wrong object wrote");passed.push("mismatched OSS size blocked")
+  await prepare("expired-conflict",true);const other=docs[0].docs[0];setup({writes:[],reads:[200]});simulatedDoc={...other,_rev:"3-other"}
+  await fail(()=>retryPendingSend(journalKey(key("expired-conflict"))),"已变化");assert(!calls.includes("write"),"conflict wrote");passed.push("unrelated revision blocked")
+  setup({writes:[],reads:[]});await fail(()=>retryPendingSend(journalKey(key("badcode"))),"登记结果未确认");eq(calls,[]);passed.push("uncertain registration blocked from history")
+  saveSession({...session,region:"us"});assert(!loadPendingHistory().length,"other region leaked journals")
+  await fail(()=>retryPendingSend(journalKey(key("outage"))),"不属于");eq(calls,[])
+  saveSession(session);passed.push("account and region scoped history")
+  const historyRecord={name:"test",time:1,ok:false,recoveryId:historyId}
+  addRecentSend(historyRecord);addRecentSend({...historyRecord,time:2,ok:true})
+  eq(loadRecentSends().filter(item=>item.recoveryId===historyId).length,1);passed.push("same history record updated after success")
   setup({writes:[],reads:[],expired:true});await fail(()=>send("expired-sts"),"过期");eq(calls,[]);passed.push("STS expiry respected")
   const unknown=ctx();delete unknown.sts.Expiration;const dl=signatureDeadlines(unknown);assert(dl.recoveryExpiry<=unknown.stsReceivedAt+300000,"recovery cap");assert(dl.urlExpiry>Date.now()+9000000,"initial URL compatibility");passed.push("unknown STS conservative recovery")
   const first=summarizeShareAttempt(2,0,["/a","/b"],[{path:"/a",name:"a",ok:false,retryable:false},{path:"/b",name:"b",ok:false}]);eq(first.remainingPaths,["/b"]);eq(first.blockedFailures.length,1);const next=summarizeShareAttempt(2,0,["/b"],[{path:"/b",name:"b",ok:true}],first.blockedFailures);eq(next.completed,1);eq(next.remainingPaths,[]);eq(next.failures.length,1);assert(next.message.includes("1/2"),"mixed summary");passed.push("mixed retry and blocked count")
@@ -61,5 +108,6 @@ async function mainTest(){
   Script.exit(JSON.stringify({passed,total:passed.length}))
 }
 mainTest().catch(e=>Script.exit(JSON.stringify({error:friendlyError(e),calls})))
+
 
 
