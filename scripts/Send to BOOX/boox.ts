@@ -1,6 +1,6 @@
 import { Path } from "scripting"
 import { normalizeBooxTime, sortBooksLatest } from "./cloud-sort"
-import { httpStatus, isGatewayTransient, isUnauthorized, readWithCloudRecovery } from "./cloud-recovery"
+import { httpStatus, isGatewayTransient, isUnauthorized, readWithCloudRecovery, recoverExactRevision } from "./cloud-recovery"
 
 export type BooxRegion = "cn" | "us" | "eu"
 
@@ -844,7 +844,7 @@ async function verifySendRevision(session: BooxSession, sync: SyncSession, pendi
 function sendSyncError(error: unknown): Error {
   if (isUnauthorized(error)) return new Error("文件已上传；BOOX 同步授权失败，请在设置中检查登录状态")
   if (isGatewayTransient(error)) {
-    return new Error("文件已上传；BOOX 云端同步网关暂时不可用 (" + httpStatus(error) + ")。可以重试，脚本会保留原发送记录")
+    return new Error("文件已上传；BOOX 云端同步网关暂时不可用 (" + httpStatus(error) + ")。已保留原发送记录；请稍后重试，无需重新登录或重新下载")
   }
   return new Error("文件已上传；云端同步尚未确认：" + friendlyError(error))
 }
@@ -864,30 +864,18 @@ async function completePendingSync(
     })
   }
   try {
-    // A prior attempt may have committed even when its HTTP response was lost.
-    if (pending.attempted) {
-      await refreshSendSession(session, context)
-      if (await verifySendRevision(session, context.sync, pending)) return
-      // Same exact ID, body and revision with new_edits:false, never a new document.
-      await write()
-      return
+    const previouslyAttempted = pending.attempted
+    if (!previouslyAttempted) {
+      pending.attempted = true
+      savePending(key, pending)
     }
-    pending.attempted = true
-    savePending(key, pending)
-    try {
-      await write()
-    } catch (first) {
-      if (!isGatewayTransient(first)) throw first
-      await refreshSendSession(session, context)
-      if (await verifySendRevision(session, context.sync, pending)) return
-      try {
-        await write()
-      } catch (second) {
-        // A second failed gateway response may also hide a successful commit.
-        if (isGatewayTransient(second) && await verifySendRevision(session, context.sync, pending)) return
-        throw second
-      }
-    }
+    await recoverExactRevision({
+      previouslyAttempted,
+      refresh: () => refreshSendSession(session, context),
+      verify: () => verifySendRevision(session, context.sync, pending),
+      write,
+      wait: milliseconds => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
+    })
   } catch (error) {
     if (error instanceof SendNeedsReview) throw error
     throw sendSyncError(error)

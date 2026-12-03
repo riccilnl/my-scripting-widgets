@@ -65,3 +65,59 @@ export async function readWithCloudRecovery<T>(
     }
   }
 }
+
+// Recovery for a *fixed* replication revision only. The caller must persist
+// its document ID, body and revision before the first write, and must use
+// new_edits:false for every write. Never use this for saveAndPush.
+export async function recoverExactRevision(options: {
+  previouslyAttempted: boolean
+  refresh: () => Promise<void>
+  verify: () => Promise<boolean>
+  write: () => Promise<void>
+  wait: (milliseconds: number) => Promise<void>
+}): Promise<void> {
+  let failure: unknown
+  if (!options.previouslyAttempted) {
+    try { await options.write(); return }
+    catch (error) {
+      if (!isGatewayTransient(error)) throw error
+      failure = error
+    }
+  }
+  // Two bounded recovery rounds; no retry of an authorization failure,
+  // unexpected document response, or any unclassified error.
+  for (const delay of [1000, 3000]) {
+    await options.wait(delay)
+    try {
+      await options.refresh()
+    } catch (error) {
+      if (!isGatewayTransient(error)) throw error
+      failure = error
+      continue
+    }
+    try {
+      if (await options.verify()) return
+    } catch (error) {
+      if (!isGatewayTransient(error)) throw error
+      // A gateway error is not proof of absence. Replaying the exact same
+      // existing revision is safe for replication; never generate a new one.
+      failure = error
+    }
+    try {
+      await options.write()
+      return
+    } catch (error) {
+      if (!isGatewayTransient(error)) throw error
+      failure = error
+    }
+  }
+  // A lost final write response can conceal a successful commit. Confirm
+  // once; no more writes or notification calls on an ambiguous result.
+  try {
+    if (await options.verify()) return
+  } catch (error) {
+    if (!isGatewayTransient(error)) throw error
+    failure = error
+  }
+  throw failure || new Error("BOOX 云端写入结果未确认")
+}
