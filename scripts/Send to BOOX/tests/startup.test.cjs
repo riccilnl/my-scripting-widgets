@@ -93,3 +93,42 @@ test("generation guard discards stale response; refresh preserves safe writes", 
   assert.match(cloud, /deletePushBook\(item\)/)
   assert.match(backend, /"\/api\/1\/users\/me"/)
 })
+
+test("send recovery executes production logic with isolated network and persistent mock Keychain", async () => {
+  const vm = require("node:vm")
+  const crypto = require("node:crypto")
+  const { stripTypeScriptTypes } = require("node:module")
+  const read = name => fs.readFileSync(path.join(__dirname, "..", name), "utf8")
+  const clean = code => code.replace(/^import[^\n]*\n/gm, "").replace(/^export\s+/gm, "")
+  const code = stripTypeScriptTypes([
+    clean(read("cloud-recovery.ts")), clean(read("share-result.ts")),
+    clean(read("boox.ts")), read("tests/send-recovery.fixture.ts"),
+  ].join("\n"), { mode: "strip" })
+  const journal = new Map()
+  function run() {
+    return new Promise((resolve, reject) => {
+      try {
+        vm.runInNewContext(code, {
+          Script: { exit: text => resolve(JSON.parse(text)) },
+          Data: { fromRawString: value => Buffer.from(value) },
+          Crypto: {
+            md5: value => ({ toHexString: () => crypto.createHash("md5").update(value).digest("hex") }),
+            hmacSHA1: (value, secret) => ({ toBase64String: () => crypto.createHmac("sha1", secret).update(value).digest("base64") }),
+          },
+          UUID: { string: () => crypto.randomUUID() },
+          Keychain: {
+            get: key => journal.get(key) ?? null,
+            set: (key, value) => { journal.set(key, value); return true },
+            remove: key => journal.delete(key),
+          },
+        }, { filename: "send-recovery.fixture.js", timeout: 10000 })
+      } catch (error) { reject(error) }
+    })
+  }
+  const first = await run()
+  assert.equal(first.error, undefined, JSON.stringify(first))
+  assert.equal(first.total, 13)
+  const resumed = await run()
+  assert.equal(resumed.error, undefined, JSON.stringify(resumed))
+  assert.deepEqual(resumed.passed, ["cross-runtime resume no upload"])
+})

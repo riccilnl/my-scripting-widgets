@@ -107,13 +107,17 @@ function HomeView(props: {
 
       let success = 0
       for (const result of results) {
-        addRecentSend({
-          name: result.name,
-          time: Date.now(),
-          ok: result.ok,
-          detail: result.detail,
-        })
         if (result.ok) success++
+        try {
+          addRecentSend({
+            name: result.name,
+            time: Date.now(),
+            ok: result.ok,
+            detail: result.detail,
+          })
+        } catch {
+          // A local history failure cannot change the remote send result.
+        }
       }
 
       if (success === results.length) {
@@ -126,8 +130,8 @@ function HomeView(props: {
     } catch (error) {
       setStatus(`发送失败：${friendlyError(error)}`)
     } finally {
-      DocumentPicker.stopAcessingSecurityScopedResources()
-      setRecent(loadRecentSends())
+      try { DocumentPicker.stopAcessingSecurityScopedResources() } catch { /* best effort */ }
+      try { setRecent(loadRecentSends()) } catch { /* preserve send result */ }
       setBusy(false)
     }
   }

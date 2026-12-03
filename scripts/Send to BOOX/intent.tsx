@@ -15,6 +15,7 @@ function IntentView(props: { files: string[]; onResult: (text: string) => void }
   const [canRetry, setCanRetry] = useState(false)
   const remainingRef = useRef<string[]>([...props.files])
   const completedRef = useRef(0)
+  const blockedRef = useRef<Failure[]>([])
   const inFlightRef = useRef(false)
   const aliveRef = useRef(true)
   const dismiss = Navigation.useDismiss()
@@ -65,17 +66,18 @@ function IntentView(props: { files: string[]; onResult: (text: string) => void }
         }
       }
 
-      const summary = summarizeShareAttempt(props.files.length, completedRef.current, paths, results)
+      const summary = summarizeShareAttempt(props.files.length, completedRef.current, paths, results, blockedRef.current)
+      blockedRef.current = summary.blockedFailures
       completedRef.current = summary.completed
       remainingRef.current = summary.remainingPaths
       props.onResult(summary.message)
       if (!aliveRef.current) return
       setStatus(summary.message)
       setFailures(summary.failures)
-      if (summary.remainingPaths.length === 0) {
+      if (summary.completed === props.files.length) {
         setPhase("success")
       } else {
-        setCanRetry(true)
+        setCanRetry(summary.remainingPaths.length > 0)
         setPhase("attention")
       }
     } catch (error) {

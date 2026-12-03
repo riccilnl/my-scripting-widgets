@@ -1,6 +1,6 @@
 import { Path } from "scripting"
 import { normalizeBooxTime, sortBooksLatest } from "./cloud-sort"
-import { readWithCloudRecovery } from "./cloud-recovery"
+import { httpStatus, isGatewayTransient, isUnauthorized, readWithCloudRecovery } from "./cloud-recovery"
 
 export type BooxRegion = "cn" | "us" | "eu"
 
@@ -249,6 +249,16 @@ function ossEndpoint(bucket: BucketInfo, objectKey: string): string {
   return `https://${host}/${encodeObjectKey(objectKey)}`
 }
 
+function httpResponseError(status: number, label: string, body: string): Error & { status: number } {
+  const raw = body.trim()
+  const detail = [502, 503, 504].includes(status)
+    ? "BOOX 服务网关暂时不可用"
+    : /^</.test(raw) ? "服务器返回了网页错误" : raw.slice(0, 300)
+  const error = new Error(`${label}失败 (${status})${detail ? `：${detail}` : ""}`) as Error & { status: number }
+  error.status = status
+  return error
+}
+
 async function responseError(response: any, label: string): Promise<never> {
   let body = ""
   try {
@@ -256,10 +266,7 @@ async function responseError(response: any, label: string): Promise<never> {
   } catch {
     // Ignore response-body decoding errors.
   }
-  if (body.length > 1200) body = body.slice(0, 1200) + "…"
-  const error = new Error(`${label}失败 (${response.status})${body ? `：${body}` : ""}`) as Error & { status: number }
-  error.status = response.status
-  throw error
+  throw httpResponseError(response.status, label, body)
 }
 
 async function booxJSON(
@@ -497,6 +504,8 @@ type STSCredentials = {
   AccessKeyId: string
   AccessKeySecret: string
   SecurityToken: string
+  Expiration?: string | number
+  expiration?: string | number
 }
 
 type BucketInfo = {
@@ -584,7 +593,10 @@ async function getUploadContext(session: BooxSession): Promise<{
   sts: STSCredentials
   bucket: BucketInfo
   sync: SyncSession
+  stsReceivedAt: number
+  successCode: number | null
 }> {
+  const stsReceivedAt = Date.now()
   const [stsResult, bucketsResult, syncResult] = await Promise.all([
     booxJSON(session.region, "/api/1/config/stss", { token: session.token }),
     booxJSON(session.region, "/api/1/config/buckets", { token: session.token }),
@@ -606,7 +618,12 @@ async function getUploadContext(session: BooxSession): Promise<{
     throw new Error("BOOX 未返回 Sync Gateway 会话")
   }
 
-  return { sts, bucket, sync }
+  const codes = [stsResult, bucketsResult, syncResult].map(value => value?.result_code)
+  // The authenticated CN account probe confirmed result_code=0 for all three APIs.
+  if (!codes.every(code => code === 0)) {
+    throw new Error("BOOX 上传凭据接口未返回已确认的业务成功状态")
+  }
+  return { sts, bucket, sync, stsReceivedAt, successCode: 0 }
 }
 
 async function putObject(args: {
@@ -640,8 +657,10 @@ function signedDownloadURL(args: {
   sts: STSCredentials
   bucket: BucketInfo
   objectKey: string
+  expiresAt?: number
 }): string {
-  const expires = Math.floor(Date.now() / 1000) + 10000
+  const expires = Math.floor(Math.min(Date.now() + 10000 * 1000, args.expiresAt ?? Infinity) / 1000)
+  if (expires * 1000 <= Date.now()) throw new Error("BOOX OSS 临时凭据已过期")
   const resource = `/${args.bucket.bucket}/${encodeObjectKey(args.objectKey)}`
   const subresources: Record<string, string | null> = {
     "response-content-disposition": "attachment",
@@ -704,26 +723,21 @@ async function syncGateway(args: {
   })
 
   const bodyText = await response.text()
-  if (!response.ok) {
-    const detail = bodyText.trim().slice(0, 1200)
-    throw new Error(
-      `BOOX Sync Gateway 同步失败 (${response.status})${detail ? `：${detail}` : ""}`,
-    )
+  if (!response.ok) throw httpResponseError(response.status, "BOOX 云端同步", bodyText)
+  if (/^\s*</.test(bodyText)) {
+    throw new Error("BOOX 云端同步返回了网页，写入结果未确认")
   }
 
-  if (bodyText) {
-    try {
-      const payload = JSON.parse(bodyText)
-      const first = Array.isArray(payload) ? payload[0] : null
-      if (first?.error) {
-        throw new Error(`BOOX Sync Gateway 拒绝文档：${first.reason || first.error}`)
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith("BOOX Sync Gateway 拒绝文档")) {
-        throw error
-      }
-      // A successful gateway may return an empty/non-JSON body. HTTP success is sufficient in that case.
-    }
+  // new_edits:false can return an empty array. A missing acknowledgement
+  // is accepted only after reading the exact original revision back.
+  let payload: any
+  try { payload = JSON.parse(bodyText) } catch { payload = null }
+  const first = Array.isArray(payload) && payload.length === 1 ? payload[0] : null
+  if (first?.error) throw new Error("BOOX 云端拒绝文档：" + String(first.error))
+  if (first?.id === args.docId && first?.rev === args.rev && first?.ok === true) return
+  const pending = { docId: args.docId, rev: args.rev }
+  if (!await verifySendRevision(args.session, args.sync, pending)) {
+    throw new Error("BOOX 云端写入结果未确认")
   }
 }
 
@@ -731,6 +745,8 @@ type UploadContext = {
   sts: STSCredentials
   bucket: BucketInfo
   sync: SyncSession
+  stsReceivedAt: number
+  successCode: number | null
 }
 
 type PreparedFile = ReturnType<typeof validateFile>
@@ -741,6 +757,141 @@ export type BatchSendResult = {
   size?: number
   ok: boolean
   detail?: string
+  retryable?: boolean
+}
+
+// The exact original revision includes a signed OSS URL. Keep the pending
+// journal in the script's private Keychain, never in shared Storage or logs.
+type PendingSend = {
+  objectKey: string
+  docId: string
+  content: string
+  revHash: string
+  rev: string
+  createdAt: number
+  expiresAt: number
+  attempted: boolean
+  registrationUncertain: boolean
+  completed?: boolean
+}
+const sendingKeys = new Set<string>()
+class SendNeedsReview extends Error {}
+function journalKey(key: string): string {
+  return "send_to_boox_pending_v1_" + md5Hex(stringData(key))
+}
+function readPending(key: string): PendingSend | null {
+  const raw = Keychain.get(journalKey(key))
+  if (!raw) return null
+  try {
+    const p = JSON.parse(raw)
+    if (typeof p.objectKey === "string" && /^[a-f0-9]{32}$/i.test(p.docId) &&
+        typeof p.content === "string" && typeof p.revHash === "string" &&
+        p.rev === "1-" + p.revHash && Number.isFinite(p.createdAt) &&
+        Number.isFinite(p.expiresAt) && typeof p.attempted === "boolean" &&
+        typeof p.registrationUncertain === "boolean" &&
+        md5Hex(stringData(p.content)) === p.revHash) return p
+  } catch { /* fail closed */ }
+  throw new SendNeedsReview("本地发送恢复记录无法校验，请先核对 BOOX 云盘，勿重复发送")
+}
+function savePending(key: string, pending: PendingSend): void {
+  if (!Keychain.set(journalKey(key), JSON.stringify(pending), {
+    accessibility: "first_unlock_this_device",
+  })) throw new SendNeedsReview("无法保存发送恢复记录，已停止云端写入")
+}
+function signatureDeadlines(context: UploadContext): { urlExpiry: number; recoveryExpiry: number } {
+  const raw = context.sts.Expiration ?? context.sts.expiration
+  const numeric = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)) ? Number(raw) : NaN
+  const expiry = Number.isFinite(numeric) ? (numeric < 100000000000 ? numeric * 1000 : numeric)
+    : typeof raw === "string" && raw.trim() ? Date.parse(raw) : NaN
+  const urlExpiry = Math.min(Date.now() + 10000 * 1000,
+    Number.isFinite(expiry) ? expiry - 60000 : Infinity)
+  // An unknown STS expiry is not evidence of validity. Preserve the original
+  // initial URL lifetime, but limit replay to a short conservative window.
+  const recoveryExpiry = Math.floor(Math.min(urlExpiry,
+    Number.isFinite(expiry) ? Infinity : context.stsReceivedAt + 300000) / 1000) * 1000
+  return { urlExpiry, recoveryExpiry }
+}
+function assertRegistration(payload: any, successCode: number | null): void {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      payload.error || payload.success === false ||
+      successCode === null || payload.result_code !== successCode) {
+    throw new SendNeedsReview("BOOX 未返回可确认的推送登记成功状态")
+  }
+}
+
+async function refreshSendSession(session: BooxSession, context: UploadContext): Promise<void> {
+  const me = await booxJSON(session.region, "/api/1/users/me", { token: session.token })
+  if (!me?.data?.uid || String(me.data.uid) !== String(session.uid)) {
+    throw new Error("BOOX 账号资料不匹配，停止重试")
+  }
+  context.sync = await getSyncSession(session)
+}
+
+// Verify the exact original revision, not the current winning revision, which
+// may have changed on the reader. An unexpected response is not proof of absence.
+async function verifySendRevision(session: BooxSession, sync: SyncSession, pending: Pick<PendingSend, "docId" | "rev">): Promise<boolean> {
+  try {
+    const doc = await syncGatewayJSON(session, sync,
+      "/" + encodeURIComponent(pending.docId) + "?rev=" + encodeURIComponent(pending.rev))
+    if (doc?._id === pending.docId && doc?._rev === pending.rev && !doc._deleted) return true
+    throw new Error("BOOX 未返回匹配的原始文档版本，停止重试")
+  } catch (error) {
+    if (httpStatus(error) === 404 && (error as { missingDocument?: boolean }).missingDocument === true) return false
+    throw error
+  }
+}
+
+function sendSyncError(error: unknown): Error {
+  if (isUnauthorized(error)) return new Error("文件已上传；BOOX 同步授权失败，请在设置中检查登录状态")
+  if (isGatewayTransient(error)) {
+    return new Error("文件已上传；BOOX 云端同步网关暂时不可用 (" + httpStatus(error) + ")。可以重试，脚本会保留原发送记录")
+  }
+  return new Error("文件已上传；云端同步尚未确认：" + friendlyError(error))
+}
+
+async function completePendingSync(
+  session: BooxSession, context: UploadContext, pending: PendingSend,
+  filename: string, size: number, key: string,
+): Promise<void> {
+  const write = () => {
+    if (Date.now() >= pending.expiresAt) {
+      throw new SendNeedsReview("已上传文件的下载凭据可能过期，请核对 BOOX 云盘；不会使用过期签名重新写入")
+    }
+    return syncGateway({
+      session, sync: context.sync, filename, size,
+      docId: pending.docId, content: pending.content,
+      revHash: pending.revHash, rev: pending.rev,
+    })
+  }
+  try {
+    // A prior attempt may have committed even when its HTTP response was lost.
+    if (pending.attempted) {
+      await refreshSendSession(session, context)
+      if (await verifySendRevision(session, context.sync, pending)) return
+      // Same exact ID, body and revision with new_edits:false, never a new document.
+      await write()
+      return
+    }
+    pending.attempted = true
+    savePending(key, pending)
+    try {
+      await write()
+    } catch (first) {
+      if (!isGatewayTransient(first)) throw first
+      await refreshSendSession(session, context)
+      if (await verifySendRevision(session, context.sync, pending)) return
+      try {
+        await write()
+      } catch (second) {
+        // A second failed gateway response may also hide a successful commit.
+        if (isGatewayTransient(second) && await verifySendRevision(session, context.sync, pending)) return
+        throw second
+      }
+    }
+  } catch (error) {
+    if (error instanceof SendNeedsReview) throw error
+    throw sendSyncError(error)
+  }
 }
 
 async function sendPreparedFileWithContext(
@@ -754,83 +905,109 @@ async function sendPreparedFileWithContext(
   const { fileData, filename, ext, size, mime } = prepared
   const fileHash = md5Hex(fileData)
   const objectKey = `${session.uid}/push/${fileHash}.${ext}`
-
-  options.onProgress?.("上传文件")
-  await putObject({
-    sts: context.sts,
-    bucket: context.bucket,
-    objectKey,
-    mime,
-    fileData,
-  })
-
-  options.onProgress?.("生成下载地址")
-  const signedUrl = signedDownloadURL({
-    sts: context.sts,
-    bucket: context.bucket,
-    objectKey,
-  })
-  const now = Date.now()
-  const docId = UUID.string().replace(/-/g, "")
-  const content = JSON.stringify({
-    _id: docId,
-    createdAt: now,
-    distributeChannel: "onyx",
-    formats: [ext],
-    guid: docId,
-    name: filename,
-    ownerId: session.uid,
-    size,
-    md5: "",
-    storage: {
-      [ext]: {
-        oss: {
-          displayName: filename,
-          expires: 0,
-          key: objectKey,
-          provider: "oss",
-          size,
-          url: signedUrl,
-        },
-      },
-    },
-    title: filename,
-    updatedAt: now,
-  })
-  const revHash = md5Hex(stringData(content))
-  const rev = `1-${revHash}`
-
-  options.onProgress?.("同步到设备")
-  await syncGateway({
-    session,
-    sync: context.sync,
-    filename,
-    size,
-    docId,
-    content,
-    revHash,
-    rev,
-  })
-
-  await booxJSON(session.region, "/api/1/push/saveAndPush", {
-    method: "POST",
-    token: session.token,
-    body: {
-      data: {
-        bucket: "onyx-cloud",
+  const key = JSON.stringify([session.region, session.uid, objectKey, filename, size])
+  if (sendingKeys.has(key)) throw new Error("此文件正在发送，请勿重复操作")
+  sendingKeys.add(key)
+  try {
+    let pending = readPending(key)
+    if (pending?.completed) {
+      // If journal removal failed after a confirmed success, fail safe against duplicate writes.
+      throw new SendNeedsReview("此前已确认发送成功，请在 BOOX 云盘核对")
+    }
+    if (pending?.registrationUncertain) {
+      throw new SendNeedsReview("文件已同步，推送登记结果未确认。请在 BOOX 云盘及阅读器核对；不会重复登记或上传")
+    }
+    if (!pending) {
+      if (signatureDeadlines(context).urlExpiry <= Date.now()) {
+        throw new Error("BOOX OSS 临时凭据已过期")
+      }
+      options.onProgress?.("上传文件")
+      await putObject({
+        sts: context.sts, bucket: context.bucket, objectKey, mime, fileData,
+      })
+      options.onProgress?.("生成下载地址")
+      const { urlExpiry, recoveryExpiry: expiresAt } = signatureDeadlines(context)
+      const signedUrl = signedDownloadURL({
+        sts: context.sts, bucket: context.bucket, objectKey, expiresAt: urlExpiry,
+      })
+      const now = Date.now()
+      const docId = UUID.string().replace(/-/g, "")
+      const content = JSON.stringify({
+        _id: docId,
+        createdAt: now,
+        distributeChannel: "onyx",
+        formats: [ext],
+        guid: docId,
         name: filename,
-        parent: null,
-        resourceDisplayName: filename,
-        resourceKey: objectKey,
-        resourceType: ext,
+        ownerId: session.uid,
+        size,
+        md5: "",
+        storage: {
+          [ext]: {
+            oss: {
+              displayName: filename,
+              expires: 0,
+              key: objectKey,
+              provider: "oss",
+              size,
+              url: signedUrl,
+            },
+          },
+        },
         title: filename,
-      },
-      cbMsg: { id: docId, rev },
-    },
-  })
+        updatedAt: now,
+      })
+      const revHash = md5Hex(stringData(content))
+      const rev = `1-${revHash}`
 
-  options.onProgress?.("完成推送")
-  return { name: filename, size }
+      pending = { objectKey, docId, content, revHash, rev, createdAt: now, expiresAt,
+        attempted: false, registrationUncertain: false }
+      savePending(key, pending)
+    }
+
+    options.onProgress?.("同步到设备")
+    await completePendingSync(session, context, pending, filename, size, key)
+    if (Date.now() >= pending.expiresAt) {
+      throw new SendNeedsReview("文件已同步，但下载凭据可能过期；请在云盘重新推送")
+    }
+
+    // saveAndPush has no verified idempotency contract. Do not blindly replay it
+    // after a lost response, even though the Sync Gateway document is confirmed.
+    pending.registrationUncertain = true
+    savePending(key, pending)
+    try {
+      const receipt = await booxJSON(session.region, "/api/1/push/saveAndPush", {
+        method: "POST",
+        token: session.token,
+        body: {
+          data: {
+            bucket: "onyx-cloud",
+            name: filename,
+            parent: null,
+            resourceDisplayName: filename,
+            resourceKey: pending.objectKey,
+            resourceType: ext,
+            title: filename,
+          },
+          cbMsg: { id: pending.docId, rev: pending.rev },
+        },
+      })
+      assertRegistration(receipt, context.successCode)
+    } catch (error) {
+      throw new SendNeedsReview("文件已同步；推送登记结果未确认：" + friendlyError(error) +
+        "。请在 BOOX 云盘及阅读器核对，勿重复发送")
+    }
+    // Remote success remains authoritative even if local cleanup fails.
+    try {
+      pending.completed = true
+      savePending(key, pending)
+      Keychain.remove(journalKey(key))
+    } catch { /* never resend automatically */ }
+    options.onProgress?.("完成推送")
+    return { name: filename, size }
+  } finally {
+    sendingKeys.delete(key)
+  }
 }
 
 export async function sendFileToBoox(
@@ -948,6 +1125,7 @@ export async function sendFilesToBoox(
         name: fallbackName,
         ok: false,
         detail: friendlyError(error),
+        retryable: !(error instanceof SendNeedsReview),
       }
     }
   }
@@ -1002,9 +1180,14 @@ async function syncGatewayJSON(
 
   const text = await response.text()
   if (!response.ok) {
-    const detail = text.trim().slice(0, 1200)
-    const error = new Error(`BOOX Sync Gateway 请求失败 (${response.status})${detail ? `：${detail}` : ""}`) as Error & { status: number }
-    error.status = response.status
+    const error = httpResponseError(response.status, "BOOX 云端请求", text) as Error & { missingDocument?: boolean }
+    if (response.status === 404) {
+      try {
+        const payload = JSON.parse(text)
+        error.missingDocument = payload?.error === "not_found" &&
+          (payload?.reason === "missing" || payload?.reason === "missing_rev")
+      } catch { /* HTML 404 is not evidence that the document is absent */ }
+    }
     throw error
   }
   if (!text.trim()) return null
