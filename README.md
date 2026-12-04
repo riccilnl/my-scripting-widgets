@@ -74,6 +74,7 @@ node scripts/update_links.js
 - [Navidrome播放器](https://github.com/riccilnl/my-scripting-widgets/raw/main/Navidrome%E6%92%AD%E6%94%BE%E5%99%A8.scripting)
 - [ScriptingPlus](https://github.com/riccilnl/my-scripting-widgets/raw/main/ScriptingPlus.scripting)
 - [Send to BOOX](https://github.com/riccilnl/my-scripting-widgets/raw/main/Send%20to%20BOOX.scripting)
+- [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
 - [Z-Library](https://github.com/riccilnl/my-scripting-widgets/raw/main/Z-Library.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)
 - [快乐谱](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E5%BF%AB%E4%B9%90%E8%B0%B1.scripting)

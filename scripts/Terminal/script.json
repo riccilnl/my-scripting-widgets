@@ -1,0 +1,22 @@
+{
+  "name": "Terminal",
+  "version": "0.4.9",
+  "description": "SSH terminal and authorized MCP command runner",
+  "icon": "terminal",
+  "color": "rgba(0, 122, 255, 1.00)",
+  "runInApp": true,
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "终端管理器",
+    "en": "Terminal"
+  },
+  "localizedDescriptions": {
+    "zh": "SSH 主机管理、交互终端与受控远程命令",
+    "en": "SSH hosts, interactive terminal and authorized remote commands"
+  },
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/Terminal.scripting",
+    "autoUpdateInterval": 3600
+  }
+}
