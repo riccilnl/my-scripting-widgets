@@ -1,4 +1,4 @@
-# ScriptingPlus 1.4.6
+# ScriptingPlus 1.5.0
 
 ScriptingPlus is a low-frequency project control plane for Scripting on iPhone. It is not a remote IDE.
 
@@ -60,3 +60,7 @@ Closing the control page does not intentionally stop an active Tunnel. In 1.4.5 
 ## Control page
 
 1.4.6 adopts the Local adaptive card design. The active Tunnel, transport, lease, 19-tool contract and background policy remain unchanged. Connection editing and key deletion are disabled while a Tunnel is active; deletion requires confirmation. UI rendering and hide/resume require device acceptance.
+
+## 1.5.0 hardening
+
+Project deployment revalidates the target after staging and preserves recovery backups on rollback failure. Archive metadata checks reuse the Local inspector. Direct mutations to control projects are blocked; GitHub remains the update route. Previews are claimed before asynchronous apply and mutation transactions use a global nonblocking gate; retry after a busy error. Read-only tools and ordinary script runs retain concurrency; Script.run is privileged, not sandboxed. Polling uses bounded queue backpressure and shutdown waits for active commands (interactive scripts can delay stopping). BackgroundKeeper is requested at startup and its actual state is refreshed; network retries are reflected in the control page. The published 19 tool names and Tunnel wire contract remain unchanged. Native extraction, interruption, device resume, rollback injection, and full device integration must still be accepted on hardware. Static invariant checks are not runtime acceptance.

@@ -20,7 +20,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.4.6"
+const VERSION = "1.5.0"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -637,7 +637,7 @@ const SCRIPTING_UNZIP_PREVIEW_TOOL = {
 
 const SCRIPTING_COMPRESSED_REPLACE_PREVIEW_TOOL = {
   description:
-    "Decode a Base64 ZIP containing exactly one regular UTF-8 file named payload, verify the archive, and prepare a normal replace preview for an existing text file. The archive itself is never persisted in the project.",
+    "Preview a compressed transfer: path=@project accepts a ZIP with project files at the archive root, matching script.json name and runnable entrypoint. Applying replaces the complete project, including removal of omitted files. For other paths, supply exactly one UTF-8 file named payload. Review then apply the returned preview_id; empty preview_id means no changes. TTL 10 minutes.",
   inputSchema: {
     type: "object",
     properties: {
@@ -680,7 +680,7 @@ const SCRIPTING_COMPRESSED_REPLACE_PREVIEW_TOOL = {
 
 const SCRIPTING_CHANGE_APPLY_TOOL = {
   description:
-    "Apply one unexpired scripting_change_preview. Revalidates source/destination path and symlink boundaries, refuses stale previews, never recursively deletes directories, and consumes the preview exactly once.",
+    "Apply one unexpired change preview. Revalidates paths and snapshots; consumes the preview once. Ordinary directory deletion requires emptiness; explicit project deletion may remove an entire project. Control project mutations are rejected.",
   inputSchema: {
     type: "object",
     properties: {
@@ -847,6 +847,7 @@ let starting = false
 let stopRequested = false
 let inFlightCommandCount = 0
 const MAX_INFLIGHT_COMMANDS = 8
+const MAX_QUEUED_COMMANDS = 40
 const commandQueue: Array<{
   config: { tunnelId: string; apiKey: string }
   command: TunnelCommand
@@ -862,73 +863,57 @@ let debugLoggingEnabled = false
 let backgroundKeepAliveRequested = false
 let backgroundKeepAliveStarting = false
 let backgroundKeepAliveDesired = false
+let backgroundTransition: Promise<void> | null = null
+let backgroundState = "未申请"
+let lastBackgroundCheck = 0
 let scenePhaseListenerInstalled = false
 const pendingChangePreviews = new Map<string, PendingChangePreview>()
 
 type ScenePhase = "active" | "inactive" | "background"
 
-async function requestBackgroundKeepAlive(): Promise<void> {
-  backgroundKeepAliveDesired = true
-  if (backgroundKeepAliveRequested || backgroundKeepAliveStarting) return
-  if (!running && !starting) {
-    backgroundKeepAliveDesired = false
-    return
-  }
-
-  if (Script.env !== "index") {
-    backgroundKeepAliveDesired = false
-    log(`后台保活不可用：Script.env=${Script.env}`)
-    return
-  }
-
-  backgroundKeepAliveStarting = true
+async function refreshBackgroundState(): Promise<void> {
+  if (!backgroundKeepAliveDesired || !backgroundKeepAliveRequested) return
   try {
-    const started = await BackgroundKeeper.keepAlive()
-    if (!started) {
-      backgroundKeepAliveDesired = false
-      log("BackgroundKeeper.keepAlive() 被系统拒绝")
-      return
-    }
-
-    backgroundKeepAliveRequested = true
-  } catch (error) {
-    backgroundKeepAliveDesired = false
-    log(`BackgroundKeeper 启动失败：${safeError(error)}`)
-  } finally {
-    backgroundKeepAliveStarting = false
-  }
-
-  // The app can return active, or the Tunnel can stop, while keepAlive() is
-  // awaiting. In that race, release immediately after the request succeeds.
-  if (backgroundKeepAliveRequested && (!backgroundKeepAliveDesired || (!running && !starting))) {
-    await releaseBackgroundKeepAlive()
-  }
+    const state = await BackgroundKeeper.getState()
+    if (!backgroundKeepAliveDesired) return
+    backgroundState = state.isActive === true ? "已激活" : "已申请 · 未激活"
+  } catch { if (backgroundKeepAliveDesired) backgroundState = "已申请 · 状态未知" }
 }
-
+async function requestBackgroundKeepAlive(): Promise<void> {
+  if (!running && !starting && !stopRequested) return
+  backgroundKeepAliveDesired = true
+  if (backgroundTransition) await backgroundTransition
+  if (!backgroundKeepAliveDesired) return
+  if (backgroundKeepAliveRequested) { await refreshBackgroundState(); return }
+  backgroundKeepAliveStarting = true
+  backgroundState = "申请中"
+  const work = (async () => {
+    try {
+      if (Script.env !== "index") { backgroundState = "当前环境不支持"; return }
+      backgroundKeepAliveRequested = (await BackgroundKeeper.keepAlive()) === true
+      backgroundState = backgroundKeepAliveRequested ? "已申请" : "系统拒绝"
+      if (backgroundKeepAliveDesired) await refreshBackgroundState()
+    } catch (error) { backgroundState = "申请失败"; log(safeError(error)) }
+    finally { backgroundKeepAliveStarting = false }
+  })()
+  backgroundTransition = work
+  await work
+  if (backgroundTransition === work) backgroundTransition = null
+}
 async function releaseBackgroundKeepAlive(): Promise<void> {
   backgroundKeepAliveDesired = false
-  if (!backgroundKeepAliveRequested) return
-
-  // Clear our local ownership flag first so repeated active/stop events do not
-  // release the same queue entry more than once.
-  backgroundKeepAliveRequested = false
-  try {
-    await BackgroundKeeper.stopKeepAlive()
-  } catch (error) {
-    log(`BackgroundKeeper 释放失败：${safeError(error)}`)
-  }
+  if (backgroundTransition) await backgroundTransition
+  if (backgroundKeepAliveDesired || !backgroundKeepAliveRequested) return
+  const work = (async () => {
+    try { await BackgroundKeeper.stopKeepAlive(); backgroundKeepAliveRequested = false; backgroundState = "未申请" }
+    catch (error) { backgroundState = "释放失败"; log(safeError(error)) }
+  })()
+  backgroundTransition = work
+  await work
+  if (backgroundTransition === work) backgroundTransition = null
 }
-
 function handleScenePhase(phase: ScenePhase): void {
-  if (phase === "background") {
-    void requestBackgroundKeepAlive()
-    return
-  }
-
-  if (phase === "active") {
-    backgroundKeepAliveDesired = false
-    void releaseBackgroundKeepAlive()
-  }
+  if ((phase === "active" || phase === "background") && (running || starting)) void requestBackgroundKeepAlive()
 }
 
 function installScenePhaseListener(): void {
@@ -1075,13 +1060,16 @@ function startRuntimeHeartbeat(): void {
         await sleep(TUNNEL_RUNTIME_HEARTBEAT_MS)
         if (!runtimeHeartbeatRunning || generation !== runtimeHeartbeatGeneration) break
 
+        pruneChangePreviews()
+        if (Date.now() - lastBackgroundCheck >= 5000) { lastBackgroundCheck = Date.now(); void refreshBackgroundState() }
         const lease = readRuntimeLease()
         if (!lease || lease.instance_id !== CLIENT_INSTANCE_ID) {
           if (running || starting) stopTunnel()
           break
         }
-        if (!lease.desired) {
+        if (!lease.desired || stopRequested) {
           stopTunnel()
+          if (stopRequested) { writeOwnedRuntimeLease("stopping", false); continue }
           break
         }
 
@@ -1104,6 +1092,7 @@ function releaseRuntimeOwnership(): void {
   stopRuntimeHeartbeat()
   clearOwnedRuntimeLease()
   commandQueue.length = 0
+  pendingChangePreviews.clear()
   backgroundKeepAliveDesired = false
   void releaseBackgroundKeepAlive()
 }
@@ -1432,9 +1421,9 @@ function scriptingStatusPayload(): Record<string, any> {
     ok: true,
     version: VERSION,
     environment: Script.env,
-    tunnel: running ? "online" : "stopped",
+    tunnel: stopRequested ? "stopping" : running ? (runtimeStatus === "polling" ? "online" : "connecting") : starting ? "connecting" : "stopped",
     wire_protocol: TUNNEL_WIRE_VERSION,
-    background_keep_alive: backgroundKeepAliveRequested,
+    background_keep_alive: backgroundState === "已激活",
   }
 }
 
@@ -2068,7 +2057,7 @@ async function scriptingProjectDeployPreviewPayload(
   }
 
   const diff = summarizeProjectSnapshotDiff(beforeEntries, staged.entries)
-  if (diff.added === 0 && diff.modified === 0 && diff.deleted === 0) {
+  if (targetKind === "directory" && samePathSnapshot(beforeEntries, staged.entries)) {
     return {
       ok: true,
       preview_id: "",
@@ -2194,6 +2183,12 @@ async function applyProjectDeployPreview(
     }
     await validateDeployStage(stage, preview.project)
 
+    const latestExists = await FileManager.exists(projectPath)
+    if (latestExists !== targetExists || (latestExists && ((await FileManager.isLink(projectPath)) || !(await FileManager.isDirectory(projectPath))))) throw new Error("project_deploy target changed during staging")
+    if (latestExists) {
+      const latest = await capturePathSnapshot(projectPath, "directory")
+      if (!preview.expectedPathSnapshot || !samePathSnapshot(latest.entries, preview.expectedPathSnapshot)) throw new Error("project_deploy target changed during staging")
+    }
     pendingChangePreviews.delete(previewId)
 
     if (targetExists) {
@@ -2211,8 +2206,8 @@ async function applyProjectDeployPreview(
     }
 
     if (backupCreated) {
-      await FileManager.remove(backup)
-      backupCreated = false
+      try { await FileManager.remove(backup); backupCreated = false }
+      catch (error) { log(`Verified deployment: obsolete backup retained at ${Path.basename(backup)}: ${safeError(error)}`) }
     }
 
     return {
@@ -2241,14 +2236,14 @@ async function applyProjectDeployPreview(
       }
     } catch (rollbackError) {
       throw new Error(
-        `project_deploy failed: ${safeError(error)}; rollback failed: ${safeError(rollbackError)}`,
+        `project_deploy failed: ${safeError(error)}; rollback failed: ${safeError(rollbackError)}; recovery backup (if present): ${Path.basename(backup)}`,
       )
     }
     throw error
   } finally {
     await removeIfExists(stage)
     await removeIfExists(zipPath)
-    if (backupCreated) await removeIfExists(backup)
+    // A failed rollback must never destroy the only remaining recovery backup.
   }
 }
 
@@ -3817,7 +3812,7 @@ function inspectZipArchive(bytes: Uint8Array): { entries: ZipEntryInfo[]; totalU
   const centralOffset = zipU32(bytes, eocd + 16)
   const commentLength = zipU16(bytes, eocd + 20)
 
-  if (eocd + 22 + commentLength > bytes.byteLength) throw new Error("ZIP comment extends beyond archive")
+  if (eocd + 22 + commentLength !== bytes.byteLength) throw new Error("ZIP end record/comment length mismatch")
   if (diskNumber !== 0 || centralDisk !== 0 || entriesOnDisk !== entryCount) {
     throw new Error("multi-disk ZIP archives are not supported")
   }
@@ -3833,6 +3828,8 @@ function inspectZipArchive(bytes: Uint8Array): { entries: ZipEntryInfo[]; totalU
 
   const entries: ZipEntryInfo[] = []
   const seen = new Set<string>()
+  const pathKinds = new Map<string, boolean>()
+  const ranges: Array<[number, number]> = []
   let totalUncompressedBytes = 0
   let cursor = centralOffset
 
@@ -3859,11 +3856,30 @@ function inspectZipArchive(bytes: Uint8Array): { entries: ZipEntryInfo[]; totalU
 
     const name = decodeZipName(bytes.slice(cursor + 46, cursor + 46 + filenameLength))
     const normalized = normalizeZipEntryName(name)
-    if (seen.has(normalized.relativePath)) throw new Error("ZIP contains duplicate entry paths")
-    seen.add(normalized.relativePath)
+    const canonical = normalized.relativePath.normalize("NFC").toLowerCase()
+    if (seen.has(canonical)) throw new Error("ZIP contains duplicate or case-colliding entry paths")
+    seen.add(canonical)
+    pathKinds.set(canonical, normalized.isDirectory)
+
+    // The native extractor may use local headers rather than central directory names.
+    if (localOffset + 30 > centralOffset || zipU32(bytes, localOffset) !== 0x04034b50) throw new Error("ZIP local header is invalid")
+    const localFlags = zipU16(bytes, localOffset + 6)
+    const localMethod = zipU16(bytes, localOffset + 8)
+    const localNameLength = zipU16(bytes, localOffset + 26)
+    const localExtraLength = zipU16(bytes, localOffset + 28)
+    const localNameEnd = localOffset + 30 + localNameLength
+    const dataStart = localNameEnd + localExtraLength
+    const dataEnd = dataStart + compressedSize
+    if (localFlags !== flags || localMethod !== compressionMethod || dataEnd > centralOffset) throw new Error("ZIP local/central metadata mismatch")
+    if (!sameBytes(bytes.slice(localOffset + 30, localNameEnd), bytes.slice(cursor + 46, cursor + 46 + filenameLength))) throw new Error("ZIP local/central filename mismatch")
+    if (!(flags & 8) && (zipU32(bytes, localOffset + 14) !== zipU32(bytes, cursor + 16) || zipU32(bytes, localOffset + 18) !== compressedSize || zipU32(bytes, localOffset + 22) !== uncompressedSize)) throw new Error("ZIP local/central size or CRC mismatch")
+    if (compressionMethod === 0 && compressedSize !== uncompressedSize) throw new Error("ZIP stored entry size mismatch")
+    ranges.push([localOffset, dataEnd])
 
     const unixMode = (externalAttributes >>> 16) & 0xffff
-    if ((unixMode & 0xf000) === 0xa000) throw new Error("ZIP symbolic-link entries are not allowed")
+    const unixType = unixMode & 0xf000
+    if (unixType !== 0 && unixType !== 0x8000 && unixType !== 0x4000) throw new Error("ZIP special-file entries are not allowed")
+    if ((unixType === 0x4000 && !normalized.isDirectory) || (unixType === 0x8000 && normalized.isDirectory)) throw new Error("ZIP entry type mismatch")
 
     if (!normalized.isDirectory) {
       totalUncompressedBytes += uncompressedSize
@@ -3880,9 +3896,16 @@ function inspectZipArchive(bytes: Uint8Array): { entries: ZipEntryInfo[]; totalU
     cursor = end
   }
 
-  if (cursor > centralOffset + centralSize) throw new Error("ZIP central directory size mismatch")
+  if (cursor !== centralOffset + centralSize) throw new Error("ZIP central directory size mismatch")
+  ranges.sort((a,b)=>a[0]-b[0])
+  for (let i=1;i<ranges.length;i++) if (ranges[i][0]<ranges[i-1][1]) throw new Error("ZIP overlapping local entries")
+  for (const name of pathKinds.keys()) {
+    const parts = name.split("/")
+    for (let i=1;i<parts.length;i++) if (pathKinds.get(parts.slice(0,i).join("/")) === false) throw new Error("ZIP file/directory path collision")
+  }
   return { entries, totalUncompressedBytes }
 }
+
 
 function sha256Bytes(bytes: Uint8Array): string {
   const data = Data.fromUint8Array(bytes)
@@ -4551,6 +4574,8 @@ async function scriptingChangeApplyPayload(args: Record<string, any>): Promise<R
     throw new Error("preview expired; create a new preview")
   }
 
+  // Claim synchronously before the first await; even a failed apply requires a new preview.
+  pendingChangePreviews.delete(previewId)
   if (
     preview.operation === "create_project" ||
     preview.operation === "clone_project" ||
@@ -4752,6 +4777,27 @@ async function scriptingChangeApplyPayload(args: Record<string, any>): Promise<R
     directory_created: false, deleted: false, moved: false, copied: true,
     destination_path: preview.destinationPath ?? "",
   }
+}
+
+const READ_ONLY_TOOLS = new Set(["scripting_status","scripting_projects","scripting_read","scripting_tree","scripting_search","scripting_validate","scripting_hash"])
+function controlProject(project: unknown): boolean {
+  if (typeof project !== "string") return false
+  const key = project.normalize("NFC").toLowerCase()
+  return key === "scriptingplus" || key === "scriptingplus local" || key === "scripting tunnel probe" || key.startsWith("__scriptingplus_")
+}
+function assertToolTarget(name: string, args: Record<string, any>): void {
+  if (READ_ONLY_TOOLS.has(name)) return
+  if (controlProject(args.project)) throw new Error("MCP control project mutation/execution is not allowed; use the published update resource")
+  if (name === "scripting_change_apply") {
+    const preview = pendingChangePreviews.get(args.preview_id)
+    if (preview && !preview.operation.startsWith("github_") && controlProject(preview.project)) throw new Error("MCP control project mutation is not allowed")
+  }
+}
+let writeBusy = false
+async function withWriteGate<T>(operation: () => Promise<T>): Promise<T> {
+  if (writeBusy) throw new Error("Another mutation is in progress; retry after it completes")
+  writeBusy = true
+  try { return await operation() } finally { writeBusy = false }
 }
 
 async function dispatchMcp(
@@ -5450,7 +5496,7 @@ async function postTunnelResponse(
   const url = `${API_BASE}/v1/tunnels/${encodeURIComponent(config.tunnelId)}/response`
   const body = JSON.stringify(responseBody)
 
-  for (let attempt = 1; attempt <= 3 && running; attempt++) {
+  for (let attempt = 1; attempt <= 3 && (running || stopRequested); attempt++) {
     if (deadlineExpired(deadlineMs)) {
       log(`response ${command.request_id}: deadline 已过，按 Tunnel 协议丢弃`)
       return "expired"
@@ -5590,7 +5636,19 @@ async function processCommand(
     message.method === "tools/call" && typeof message.params?.name === "string"
       ? `tools/call(${message.params.name})`
       : message.method
-  const dispatched = await dispatchMcp(message, command.headers)
+  const name = message.method === "tools/call" ? message.params?.name : undefined
+  let dispatched: DispatchResult
+  try {
+    const args = isPlainObject(message.params?.arguments) ? message.params.arguments : {}
+    if (typeof name === "string") assertToolTarget(name, args)
+    // Serialize preview/apply transactions; ordinary script runs retain concurrency
+    // so interactive scripts do not block every other project. They are not a sandbox.
+    const mutating = typeof name === "string" && !READ_ONLY_TOOLS.has(name) && (name !== "scripting_run" || args.project === "@github")
+    dispatched = mutating ? await withWriteGate(() => dispatchMcp(message, command.headers)) : await dispatchMcp(message, command.headers)
+  } catch (error) {
+    const modern = isModernCandidate(message, command.headers)
+    dispatched = { kind: "response", code: 200, modern, json: jsonRpcResult(messageId!, toolErrorResult(safeError(error), modern)) }
+  }
 
   if (dispatched.kind === "ack") {
     await postTunnelResponse(config, command, {
@@ -5616,7 +5674,7 @@ async function processCommand(
 }
 
 function pumpTunnelCommandQueue(): void {
-  while (running && inFlightCommandCount < MAX_INFLIGHT_COMMANDS && commandQueue.length > 0) {
+  while (running && !stopRequested && inFlightCommandCount < MAX_INFLIGHT_COMMANDS && commandQueue.length > 0) {
     const item = commandQueue.shift()
     if (!item) break
 
@@ -5642,6 +5700,10 @@ function enqueueTunnelCommands(
   controlPlaneRequestID: string | null,
 ): void {
   for (const command of commands) {
+    if (commandQueue.length >= MAX_QUEUED_COMMANDS) {
+      log("Tunnel returned more commands than the bounded queue can accept")
+      break
+    }
     commandQueue.push({ config, command, receiptMs, controlPlaneRequestID })
   }
   pumpTunnelCommandQueue()
@@ -5792,7 +5854,8 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     return
   }
 
-  const authOk = await verifyTunnelAccess(setStatus)
+  await requestBackgroundKeepAlive()
+  const authOk = !stopRequested && await verifyTunnelAccess(setStatus)
   if (!authOk) {
     const stoppedByUser = stopRequested
     starting = false
@@ -5823,6 +5886,9 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     const stoppedByUser = stopRequested
     running = false
     starting = false
+    stopRequested = true
+    commandQueue.length = 0
+    while (inFlightCommandCount > 0) await sleep(100)
     stopRequested = false
     if (stoppedByUser) {
       setStatus("stopped")
@@ -5839,6 +5905,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
   let backoffMs = 1000
 
   while (running) {
+    if (commandQueue.length > MAX_QUEUED_COMMANDS - POLL_LIMIT) { await sleep(100); continue }
     const attemptToken = routingState.token
     const controller = beginControlRequest()
     try {
@@ -5856,6 +5923,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
       if (!running) break
 
       if (response.status === 204) {
+        setStatus("polling")
         recordPollAvailable()
         backoffMs = 1000
         continue
@@ -5871,6 +5939,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
           break
         }
         applyRoutingCorrection(correction)
+        setStatus("reconnecting")
         const delay = backoffMs + Math.floor(Math.random() * 300)
         log(`poll 409 wrong_cluster：已接受路由修正 · revision=${correction.revision} · ${Math.ceil(delay / 1000)} 秒后重试`)
         await sleep(delay)
@@ -5899,6 +5968,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
           break
         }
 
+        setStatus("reconnecting")
         const delay = Math.max(backoffMs + Math.floor(Math.random() * 300), retryAfterMs(response) ?? 0)
         log(`poll HTTP ${response.status}${detail ? ` · ${detail}` : ""}，${Math.ceil(delay / 1000)} 秒后重试`)
         await sleep(delay)
@@ -5912,6 +5982,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
       try {
         envelope = (await response.json()) as PollEnvelope
       } catch (error) {
+        setStatus("reconnecting")
         log(`poll 200 但 JSON 无法解析：${safeError(error)}`)
         await sleep(backoffMs)
         backoffMs = Math.min(backoffMs * 2, 15000)
@@ -5919,17 +5990,20 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
       }
 
       if (!envelope || !Array.isArray(envelope.commands)) {
+        setStatus("reconnecting")
         log("poll 200 但 payload 缺少 commands[]，按协议错误退避")
         await sleep(backoffMs)
         backoffMs = Math.min(backoffMs * 2, 15000)
         continue
       }
 
+      setStatus("polling")
       backoffMs = 1000
       enqueueTunnelCommands(config, envelope.commands, receiptMs, controlPlaneRequestID)
     } catch (error) {
       if (!running || stopRequested || controller.signal.aborted) break
 
+      setStatus("reconnecting")
       recordPollDestinationFailure(attemptToken)
       log(`poll 网络错误：${safeError(error)}`)
       await sleep(backoffMs + Math.floor(Math.random() * 300))
@@ -5942,6 +6016,10 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
   const stoppedByUser = stopRequested
   running = false
   starting = false
+  stopRequested = true
+  commandQueue.length = 0
+  writeOwnedRuntimeLease("stopping", false)
+  while (inFlightCommandCount > 0) await sleep(100)
   stopRequested = false
   if (stoppedByUser) {
     setStatus("stopped")
@@ -5960,9 +6038,8 @@ function stopTunnel(): void {
   stopRequested = true
   const lease = readRuntimeLease()
   if (lease?.instance_id === CLIENT_INSTANCE_ID) writeOwnedRuntimeLease("stopping", false)
-  backgroundKeepAliveDesired = false
+  commandQueue.length = 0
   abortControlRequest()
-  void releaseBackgroundKeepAlive()
   running = false
   log("正在停止 Tunnel")
 }
@@ -6151,28 +6228,6 @@ function TunnelView({ onHide }: { onHide: () => void }) {
   }
 
   const foreignActive = foreignLease !== null
-  const toggleTitle = foreignActive
-    ? foreignLease.desired
-      ? "停止后台 Tunnel"
-      : "正在停止…"
-    : stopRequested
-      ? "正在停止…"
-      : running || starting
-        ? "停止 Tunnel"
-        : "启动 Tunnel"
-
-  const stateText = foreignActive
-    ? foreignLease.desired
-      ? "后台运行中"
-      : "后台正在停止"
-    : stopRequested
-      ? "正在停止"
-      : running
-        ? "已连接"
-        : starting
-          ? "正在连接"
-          : "未运行"
-
   const clearKey = () => {
     if (foreignActive) requestForeignRuntimeStop()
     if (running || starting) stopTunnel()
@@ -6216,7 +6271,7 @@ function TunnelView({ onHide }: { onHide: () => void }) {
   const stateTone=connected?"green":locked?"amber":"neutral"
   const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":starting?"正在连接":running?"连接维护中":"未运行"
   const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
-  const statusNames:Record<string,string>={missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
+  const statusNames:Record<string,string>={reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
   const statusDetail=statusNames[status]??status
   const hide=()=>{try{onHide();dismiss()}catch(e){setFeedback("收起失败："+safeError(e))}}
   return (
@@ -6243,7 +6298,7 @@ function TunnelView({ onHide }: { onHide: () => void }) {
             </HStack>
             <Rule/>
             <InfoRow title="运行状态" value={statusDetail}/>
-            <InfoRow title="后台保活" value={foreignActive?"其他实例":backgroundKeepAliveRequested?"已申请":backgroundKeepAliveStarting?"申请中":"未申请"}/>
+            <InfoRow title="后台保活" value={foreignActive?"其他实例":backgroundState}/>
             <MainAction title={stopping?"正在停止…":locked?"停止 Tunnel":"启动 Tunnel"} icon={stopping?"hourglass":locked?"stop.fill":"play.fill"} danger={locked} disabled={stopping} action={toggleTunnel}/>
             {(running||starting)&&!stopping&&typeof Script.onResume==="function"?<Button title="收起控制页 · 保持 Tunnel 运行" systemImage="chevron.down" action={hide}/>:null}
             {(running||starting)&&!stopping?<Text font={11} foregroundStyle={UI.muted}>再次打开脚本可恢复控制页。</Text>:null}
@@ -6335,7 +6390,7 @@ async function main() {
   installScenePhaseListener()
   try {
     // Avoid the native minimized-page path: the page must actually dismiss.
-    if (typeof Script.enableMinimize === "function") Script.enableMinimize(false)
+    try { if (typeof Script.enableMinimize === "function") Script.enableMinimize(false) } catch {}
     await runControlPageLoop({
       present: onHide => Navigation.present({ element: <TunnelView onHide={onHide} />, modalPresentationStyle: "pageSheet" }),
       active: () => running || starting || stopRequested,
