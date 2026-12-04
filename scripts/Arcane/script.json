@@ -1,0 +1,22 @@
+{
+  "name": "Arcane",
+  "version": "1.9.4",
+  "description": "Arcane Docker 管理客户端",
+  "icon": "shippingbox.fill",
+  "color": "rgba(40, 105, 235, 1.00)",
+  "runInApp": true,
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "Arcane",
+    "en": "Arcane"
+  },
+  "localizedDescriptions": {
+    "zh": "容器、日志、镜像与 Docker 资源管理",
+    "en": "Containers, logs, images and Docker resources"
+  },
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/Arcane.scripting",
+    "autoUpdateInterval": 3600
+  }
+}
