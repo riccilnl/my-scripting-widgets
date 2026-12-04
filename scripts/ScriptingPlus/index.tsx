@@ -861,7 +861,6 @@ let logLines: string[] = []
 let logSink: LogSetter | null = null
 let debugLoggingEnabled = false
 let backgroundKeepAliveRequested = false
-let backgroundKeepAliveStarting = false
 let backgroundKeepAliveDesired = false
 let backgroundTransition: Promise<void> | null = null
 let backgroundState = "未申请"
@@ -871,46 +870,54 @@ const pendingChangePreviews = new Map<string, PendingChangePreview>()
 
 type ScenePhase = "active" | "inactive" | "background"
 
+let backgroundGeneration = 0
 async function refreshBackgroundState(): Promise<void> {
-  if (!backgroundKeepAliveDesired || !backgroundKeepAliveRequested) return
+  if (!backgroundKeepAliveDesired) return
+  const generation = backgroundGeneration
   try {
     const state = await BackgroundKeeper.getState()
-    if (!backgroundKeepAliveDesired) return
-    backgroundState = state.isActive === true ? "已激活" : "已申请 · 未激活"
-  } catch { if (backgroundKeepAliveDesired) backgroundState = "已申请 · 状态未知" }
+    if (!backgroundKeepAliveDesired || generation !== backgroundGeneration) return
+    backgroundKeepAliveRequested = state.requested === true
+    backgroundState = backgroundKeepAliveRequested && state.isActive === true ? "已激活"
+      : state.status === "interrupted" ? "已中断"
+      : backgroundKeepAliveRequested ? "已申请 · 未激活" : "未获保活"
+  } catch { if (backgroundKeepAliveDesired && generation === backgroundGeneration) backgroundState = "状态未知" }
+}
+function queueBackground(work: () => Promise<void>): Promise<void> {
+  const next = (backgroundTransition ?? Promise.resolve()).then(work, work)
+  backgroundTransition = next
+  void next.finally(() => { if (backgroundTransition === next) backgroundTransition = null }).catch(() => {})
+  return next
 }
 async function requestBackgroundKeepAlive(): Promise<void> {
   if (!running && !starting && !stopRequested) return
+  if (!backgroundKeepAliveDesired) backgroundGeneration++
   backgroundKeepAliveDesired = true
-  if (backgroundTransition) await backgroundTransition
-  if (!backgroundKeepAliveDesired) return
-  if (backgroundKeepAliveRequested) { await refreshBackgroundState(); return }
-  backgroundKeepAliveStarting = true
-  backgroundState = "申请中"
-  const work = (async () => {
+  await queueBackground(async () => {
+    if (!backgroundKeepAliveDesired) return
     try {
       if (Script.env !== "index") { backgroundState = "当前环境不支持"; return }
-      backgroundKeepAliveRequested = (await BackgroundKeeper.keepAlive()) === true
-      backgroundState = backgroundKeepAliveRequested ? "已申请" : "系统拒绝"
-      if (backgroundKeepAliveDesired) await refreshBackgroundState()
+      await refreshBackgroundState()
+      if (!backgroundKeepAliveDesired || backgroundState === "已激活") return
+      backgroundState = "申请中"
+      const granted = await BackgroundKeeper.keepAlive()
+      if (granted === true) backgroundKeepAliveRequested = true
+      backgroundState = granted ? "已申请" : "系统拒绝"
+      if (granted && backgroundKeepAliveDesired) await refreshBackgroundState()
     } catch (error) { backgroundState = "申请失败"; log(safeError(error)) }
-    finally { backgroundKeepAliveStarting = false }
-  })()
-  backgroundTransition = work
-  await work
-  if (backgroundTransition === work) backgroundTransition = null
+  })
 }
 async function releaseBackgroundKeepAlive(): Promise<void> {
   backgroundKeepAliveDesired = false
-  if (backgroundTransition) await backgroundTransition
-  if (backgroundKeepAliveDesired || !backgroundKeepAliveRequested) return
-  const work = (async () => {
-    try { await BackgroundKeeper.stopKeepAlive(); backgroundKeepAliveRequested = false; backgroundState = "未申请" }
-    catch (error) { backgroundState = "释放失败"; log(safeError(error)) }
-  })()
-  backgroundTransition = work
-  await work
-  if (backgroundTransition === work) backgroundTransition = null
+  backgroundGeneration++
+  await queueBackground(async () => {
+    if (backgroundKeepAliveDesired) return
+    try {
+      if (backgroundKeepAliveRequested) await BackgroundKeeper.stopKeepAlive()
+      backgroundKeepAliveRequested = false
+      backgroundState = "未申请"
+    } catch (error) { backgroundState = "释放失败"; log(safeError(error)) }
+  })
 }
 function handleScenePhase(phase: ScenePhase): void {
   if ((phase === "active" || phase === "background") && (running || starting)) void requestBackgroundKeepAlive()
@@ -1061,7 +1068,7 @@ function startRuntimeHeartbeat(): void {
         if (!runtimeHeartbeatRunning || generation !== runtimeHeartbeatGeneration) break
 
         pruneChangePreviews()
-        if (Date.now() - lastBackgroundCheck >= 5000) { lastBackgroundCheck = Date.now(); void refreshBackgroundState() }
+        if (!backgroundTransition && Date.now() - lastBackgroundCheck >= 5000) { lastBackgroundCheck = Date.now(); void refreshBackgroundState() }
         const lease = readRuntimeLease()
         if (!lease || lease.instance_id !== CLIENT_INSTANCE_ID) {
           if (running || starting) stopTunnel()
@@ -1088,13 +1095,13 @@ function startRuntimeHeartbeat(): void {
   })()
 }
 
-function releaseRuntimeOwnership(): void {
+async function releaseRuntimeOwnership(): Promise<void> {
   stopRuntimeHeartbeat()
   clearOwnedRuntimeLease()
   commandQueue.length = 0
   pendingChangePreviews.clear()
   backgroundKeepAliveDesired = false
-  void releaseBackgroundKeepAlive()
+  await releaseBackgroundKeepAlive()
 }
 
 type RoutingState = {
@@ -5535,7 +5542,9 @@ async function postTunnelResponse(
 
       if (response.status === 401 || response.status === 403) {
         log(`response ${command.request_id}: ${response.status} 鉴权失败`)
+        setRuntimeStatus("auth_failed")
         running = false
+        abortControlRequest()
         return "failed"
       }
 
@@ -5552,7 +5561,7 @@ async function postTunnelResponse(
       }
       continue
     } catch (error) {
-      if (!running) return "failed"
+      if (!running && !stopRequested) return "failed"
       if (deadlineExpired(deadlineMs)) {
         log(`response ${command.request_id}: deadline 已过，丢弃`)
         return "expired"
@@ -5640,10 +5649,10 @@ async function processCommand(
   let dispatched: DispatchResult
   try {
     const args = isPlainObject(message.params?.arguments) ? message.params.arguments : {}
-    if (typeof name === "string") assertToolTarget(name, args)
+    if (hasId && typeof name === "string") assertToolTarget(name, args)
     // Serialize preview/apply transactions; ordinary script runs retain concurrency
     // so interactive scripts do not block every other project. They are not a sandbox.
-    const mutating = typeof name === "string" && !READ_ONLY_TOOLS.has(name) && (name !== "scripting_run" || args.project === "@github")
+    const mutating = hasId && typeof name === "string" && !READ_ONLY_TOOLS.has(name) && (name !== "scripting_run" || args.project === "@github")
     dispatched = mutating ? await withWriteGate(() => dispatchMcp(message, command.headers)) : await dispatchMcp(message, command.headers)
   } catch (error) {
     const modern = isModernCandidate(message, command.headers)
@@ -5700,6 +5709,7 @@ function enqueueTunnelCommands(
   controlPlaneRequestID: string | null,
 ): void {
   for (const command of commands) {
+    if (!running || stopRequested) break
     if (commandQueue.length >= MAX_QUEUED_COMMANDS) {
       log("Tunnel returned more commands than the bounded queue can accept")
       break
@@ -5845,195 +5855,157 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
   startRuntimeHeartbeat()
   starting = true
   stopRequested = false
-  const config = readConfig()
-  if (!config) {
-    starting = false
-    setStatus("missing_config")
-    log("缺少 Tunnel ID 或 Runtime API Key")
-    releaseRuntimeOwnership()
-    return
-  }
-
-  await requestBackgroundKeepAlive()
-  const authOk = !stopRequested && await verifyTunnelAccess(setStatus)
-  if (!authOk) {
-    const stoppedByUser = stopRequested
-    starting = false
-    stopRequested = false
-    if (stoppedByUser) {
-      setStatus("stopped")
-      log("Tunnel 已停止")
+  try {
+    const config = readConfig()
+    if (!config) {
+      setStatus("missing_config")
+      log("缺少 Tunnel ID 或 Runtime API Key")
+      return
     }
-    releaseRuntimeOwnership()
-    return
-  }
-
-  if (stopRequested) {
+    await requestBackgroundKeepAlive()
+    if (stopRequested || !await verifyTunnelAccess(setStatus) || stopRequested) return
+    running = true
     starting = false
-    stopRequested = false
-    setStatus("stopped")
-    log("Tunnel 已停止")
-    releaseRuntimeOwnership()
-    return
-  }
+    if (readRuntimeLease()?.instance_id !== CLIENT_INSTANCE_ID) { stopTunnel(); return }
+    writeOwnedRuntimeLease("online", true)
+    const controlPlaneReady = await warmupControlPlane(config, setStatus)
+    if (!controlPlaneReady || stopRequested || !running) return
+    setStatus("polling")
+    log("Tunnel 已连接")
+    let backoffMs = 1000
 
-  running = true
-  starting = false
-  writeOwnedRuntimeLease("online", true)
+    while (running) {
+      if (commandQueue.length > MAX_QUEUED_COMMANDS - POLL_LIMIT) { await sleep(100); continue }
+      const attemptToken = routingState.token
+      const controller = beginControlRequest()
+      try {
+        const response = await fetch(pollURL(config.tunnelId, 30000), {
+          method: "GET",
+          headers: pollHeaders(config.apiKey),
+          // Keep a 5s guardrail beyond the requested poll wait.
+          timeout: 35,
+          signal: controller.signal as any,
+          debugLabel: "Tunnel long-poll",
+        })
+        // Anchor response_timeout when response headers arrive, before body decode.
+        const receiptMs = monotonicNowMs()
 
-  const controlPlaneReady = await warmupControlPlane(config, setStatus)
-  if (!controlPlaneReady || stopRequested || !running) {
+        if (!running) break
+
+        if (response.status === 204) {
+          setStatus("polling")
+          recordPollAvailable()
+          backoffMs = 1000
+          continue
+        }
+
+        if (response.status === 409) {
+          const raw = await response.text()
+          const correction = parseRoutingCorrection(response, raw)
+          if (!correction) {
+            log("poll 409：无效 wrong_cluster 路由修正，停止")
+            setStatus("poll_409")
+            running = false
+            break
+          }
+          applyRoutingCorrection(correction)
+          setStatus("reconnecting")
+          const delay = backoffMs + Math.floor(Math.random() * 300)
+          log(`poll 409 wrong_cluster：已接受路由修正 · revision=${correction.revision} · ${Math.ceil(delay / 1000)} 秒后重试`)
+          await sleep(delay)
+          backoffMs = Math.min(backoffMs * 2, 15000)
+          continue
+        }
+
+        if (response.status === 401 || response.status === 403) {
+          const detail = await controlPlaneErrorSummary(response)
+          log(`poll = ${response.status}：鉴权/权限失败${detail ? ` · ${detail}` : ""}`)
+          setStatus("auth_failed")
+          running = false
+          break
+        }
+
+        if (response.status !== 200) {
+          if (response.status === 408 || response.status >= 500) {
+            recordPollDestinationFailure(attemptToken)
+          }
+          const retryable = response.status === 408 || response.status === 429 || response.status >= 500
+          const detail = await controlPlaneErrorSummary(response)
+          if (!retryable) {
+            log(`poll HTTP ${response.status}：${detail || "非可重试控制面错误"}，停止`)
+            setStatus(`poll_${response.status}`)
+            running = false
+            break
+          }
+
+          setStatus("reconnecting")
+          const delay = Math.max(backoffMs + Math.floor(Math.random() * 300), retryAfterMs(response) ?? 0)
+          log(`poll HTTP ${response.status}${detail ? ` · ${detail}` : ""}，${Math.ceil(delay / 1000)} 秒后重试`)
+          await sleep(delay)
+          backoffMs = Math.min(backoffMs * 2, 15000)
+          continue
+        }
+
+        recordPollAvailable()
+        const controlPlaneRequestID = tunnelServiceRequestID(response)
+        let envelope: PollEnvelope
+        try {
+          envelope = (await response.json()) as PollEnvelope
+        } catch (error) {
+          setStatus("reconnecting")
+          log(`poll 200 但 JSON 无法解析：${safeError(error)}`)
+          await sleep(backoffMs)
+          backoffMs = Math.min(backoffMs * 2, 15000)
+          continue
+        }
+
+        if (!envelope || !Array.isArray(envelope.commands)) {
+          setStatus("reconnecting")
+          log("poll 200 但 payload 缺少 commands[]，按协议错误退避")
+          await sleep(backoffMs)
+          backoffMs = Math.min(backoffMs * 2, 15000)
+          continue
+        }
+
+        if (!running || stopRequested) break
+        setStatus("polling")
+        backoffMs = 1000
+        enqueueTunnelCommands(config, envelope.commands, receiptMs, controlPlaneRequestID)
+      } catch (error) {
+        if (!running || stopRequested || controller.signal.aborted) break
+
+        setStatus("reconnecting")
+        recordPollDestinationFailure(attemptToken)
+        log(`poll 网络错误：${safeError(error)}`)
+        await sleep(backoffMs + Math.floor(Math.random() * 300))
+        backoffMs = Math.min(backoffMs * 2, 15000)
+      } finally {
+        finishControlRequest(controller)
+      }
+    }
+
+  } catch (error) {
+    if (!stopRequested) { setStatus("network_error"); log(safeError(error)) }
+  } finally {
     const stoppedByUser = stopRequested
     running = false
     starting = false
     stopRequested = true
     commandQueue.length = 0
+    abortControlRequest()
+    if (readRuntimeLease()?.instance_id === CLIENT_INSTANCE_ID) writeOwnedRuntimeLease("stopping", false)
     while (inFlightCommandCount > 0) await sleep(100)
-    stopRequested = false
-    if (stoppedByUser) {
-      setStatus("stopped")
-      log("Tunnel 已停止")
-    }
-    releaseRuntimeOwnership()
-    return
-  }
-
-  setStatus("polling")
-  writeOwnedRuntimeLease("online", true)
-  log("Tunnel 已连接")
-
-  let backoffMs = 1000
-
-  while (running) {
-    if (commandQueue.length > MAX_QUEUED_COMMANDS - POLL_LIMIT) { await sleep(100); continue }
-    const attemptToken = routingState.token
-    const controller = beginControlRequest()
-    try {
-      const response = await fetch(pollURL(config.tunnelId, 30000), {
-        method: "GET",
-        headers: pollHeaders(config.apiKey),
-        // Keep a 5s guardrail beyond the requested poll wait.
-        timeout: 35,
-        signal: controller.signal as any,
-        debugLabel: "Tunnel long-poll",
-      })
-      // Anchor response_timeout when response headers arrive, before body decode.
-      const receiptMs = monotonicNowMs()
-
-      if (!running) break
-
-      if (response.status === 204) {
-        setStatus("polling")
-        recordPollAvailable()
-        backoffMs = 1000
-        continue
-      }
-
-      if (response.status === 409) {
-        const raw = await response.text()
-        const correction = parseRoutingCorrection(response, raw)
-        if (!correction) {
-          log("poll 409：无效 wrong_cluster 路由修正，停止")
-          setStatus("poll_409")
-          running = false
-          break
-        }
-        applyRoutingCorrection(correction)
-        setStatus("reconnecting")
-        const delay = backoffMs + Math.floor(Math.random() * 300)
-        log(`poll 409 wrong_cluster：已接受路由修正 · revision=${correction.revision} · ${Math.ceil(delay / 1000)} 秒后重试`)
-        await sleep(delay)
-        backoffMs = Math.min(backoffMs * 2, 15000)
-        continue
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        const detail = await controlPlaneErrorSummary(response)
-        log(`poll = ${response.status}：鉴权/权限失败${detail ? ` · ${detail}` : ""}`)
-        setStatus("auth_failed")
-        running = false
-        break
-      }
-
-      if (response.status !== 200) {
-        if (response.status === 408 || response.status >= 500) {
-          recordPollDestinationFailure(attemptToken)
-        }
-        const retryable = response.status === 408 || response.status === 429 || response.status >= 500
-        const detail = await controlPlaneErrorSummary(response)
-        if (!retryable) {
-          log(`poll HTTP ${response.status}：${detail || "非可重试控制面错误"}，停止`)
-          setStatus(`poll_${response.status}`)
-          running = false
-          break
-        }
-
-        setStatus("reconnecting")
-        const delay = Math.max(backoffMs + Math.floor(Math.random() * 300), retryAfterMs(response) ?? 0)
-        log(`poll HTTP ${response.status}${detail ? ` · ${detail}` : ""}，${Math.ceil(delay / 1000)} 秒后重试`)
-        await sleep(delay)
-        backoffMs = Math.min(backoffMs * 2, 15000)
-        continue
-      }
-
-      recordPollAvailable()
-      const controlPlaneRequestID = tunnelServiceRequestID(response)
-      let envelope: PollEnvelope
-      try {
-        envelope = (await response.json()) as PollEnvelope
-      } catch (error) {
-        setStatus("reconnecting")
-        log(`poll 200 但 JSON 无法解析：${safeError(error)}`)
-        await sleep(backoffMs)
-        backoffMs = Math.min(backoffMs * 2, 15000)
-        continue
-      }
-
-      if (!envelope || !Array.isArray(envelope.commands)) {
-        setStatus("reconnecting")
-        log("poll 200 但 payload 缺少 commands[]，按协议错误退避")
-        await sleep(backoffMs)
-        backoffMs = Math.min(backoffMs * 2, 15000)
-        continue
-      }
-
-      setStatus("polling")
-      backoffMs = 1000
-      enqueueTunnelCommands(config, envelope.commands, receiptMs, controlPlaneRequestID)
-    } catch (error) {
-      if (!running || stopRequested || controller.signal.aborted) break
-
-      setStatus("reconnecting")
-      recordPollDestinationFailure(attemptToken)
-      log(`poll 网络错误：${safeError(error)}`)
-      await sleep(backoffMs + Math.floor(Math.random() * 300))
-      backoffMs = Math.min(backoffMs * 2, 15000)
-    } finally {
-      finishControlRequest(controller)
+    try { await releaseRuntimeOwnership() }
+    finally {
+      stopRequested = false
+      if (stoppedByUser) { setStatus("stopped"); log("Tunnel 已停止") }
     }
   }
-
-  const stoppedByUser = stopRequested
-  running = false
-  starting = false
-  stopRequested = true
-  commandQueue.length = 0
-  writeOwnedRuntimeLease("stopping", false)
-  while (inFlightCommandCount > 0) await sleep(100)
-  stopRequested = false
-  if (stoppedByUser) {
-    setStatus("stopped")
-    log("Tunnel 已停止")
-  }
-  releaseRuntimeOwnership()
 }
 
 function stopTunnel(): void {
   if (stopRequested) return
-  if (!running && !starting) {
-    releaseRuntimeOwnership()
-    return
-  }
+  if (!running && !starting) return
 
   stopRequested = true
   const lease = readRuntimeLease()
@@ -6102,7 +6074,7 @@ function InfoRow({title,value}:{title:string;value:string}){
   return <HStack spacing={12}><Text font={13} foregroundStyle={UI.muted}>{title}</Text><Spacer/><Text font={13} fontWeight="semibold" foregroundStyle={UI.text}>{value}</Text></HStack>
 }
 
-function TunnelView({ onHide }: { onHide: () => void }) {
+function TunnelView({ onHide }: { onHide: () => () => void }) {
   const dismiss = Navigation.useDismiss()
   const [tunnelId, setTunnelId] = useState(Storage.get<string>(STORAGE_TUNNEL_ID) ?? "")
   const [apiKeyInput, setApiKeyInput] = useState("")
@@ -6273,7 +6245,7 @@ function TunnelView({ onHide }: { onHide: () => void }) {
   const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
   const statusNames:Record<string,string>={reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
   const statusDetail=statusNames[status]??status
-  const hide=()=>{try{onHide();dismiss()}catch(e){setFeedback("收起失败："+safeError(e))}}
+  const hide=()=>{const cancel=onHide();try{dismiss()}catch(e){cancel();setFeedback("收起失败："+safeError(e))}}
   return (
     <NavigationStack>
       <ScrollView scrollIndicator="never" background={UI.bg} foregroundStyle={UI.text}>
@@ -6362,7 +6334,7 @@ function TunnelView({ onHide }: { onHide: () => void }) {
 // dismissal resolves Navigation.present; onResume opens a new view of the
 // same runtime, without touching the lease, poll loop, keys or config.
 async function runControlPageLoop({present,active,wait,register,detach,onError}: {
-  present: (markHiding: () => void) => Promise<unknown>;
+  present: (markHiding: () => () => void) => Promise<unknown>;
   active: () => boolean;
   wait: (ms: number) => Promise<void>;
   register: (resume: () => void) => (() => void) | undefined;
@@ -6370,7 +6342,7 @@ async function runControlPageLoop({present,active,wait,register,detach,onError}:
   onError: (error: unknown) => void;
 }) {
   let state="opening", resumePending=false, disposed=false;
-  const markHiding=()=>{if(state==="visible")state="hiding"};
+  const markHiding=()=>{if(state==="visible")state="hiding";return ()=>{if(state==="hiding"){state="visible";resumePending=false}}};
   const remove=register(()=>{if(!disposed&&(state==="hiding"||state==="hidden"))resumePending=true});
   try {
     while(!disposed) {
@@ -6400,9 +6372,8 @@ async function main() {
       onError: error => log(`控制页呈现失败：${safeError(error)}`),
     })
   } finally {
-    releaseRuntimeOwnership()
+    await releaseRuntimeOwnership()
     removeScenePhaseListener()
-    await releaseBackgroundKeepAlive()
     Script.exit()
   }
 }
