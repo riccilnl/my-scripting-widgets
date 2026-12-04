@@ -1,12 +1,17 @@
 import {
   AppEvents,
   Button,
-  List,
+  Circle,
+  HStack,
+  Image,
+  RoundedRectangle,
+  ScrollView,
+  Spacer,
+  VStack,
   Navigation,
   NavigationStack,
   Path,
   Script,
-  Section,
   SecureField,
   Text,
   TextField,
@@ -15,7 +20,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.4.5"
+const VERSION = "1.4.6"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -5962,6 +5967,64 @@ function stopTunnel(): void {
   log("正在停止 Tunnel")
 }
 
+const adaptive=(light:string,dark:string):any=>({light,dark})
+const UI={
+  bg:adaptive("#F2F5F7","#101316"),
+  card:adaptive("#FFFFFF","#1C2227"),
+  inset:adaptive("#F1F5F6","#262E34"),
+  text:adaptive("#162329","#F0F5F6"),
+  muted:adaptive("#586B73","#A0B0B7"),
+  line:adaptive("#E0E8EB","#303B42"),
+  teal:adaptive("#007D73","#62D8C5"),
+  tealSoft:adaptive("#E1F3EF","#193E3A"),
+  green:adaptive("#08764E","#71DCA4"),
+  greenSoft:adaptive("#E6F5EC","#18392B"),
+  amber:adaptive("#935B13","#F3BC6C"),
+  amberSoft:adaptive("#FFF2DD","#40321D"),
+  red:adaptive("#B52C3F","#FF9AA5"),
+  redSoft:adaptive("#FBE9EC","#41262D"),
+  white:"#FFFFFF",
+  button:"#087E73",
+  stop:"#B33546",
+}
+function Panel({children}:{children?:any}){
+  return <VStack alignment="leading" spacing={13} padding={16} frame={{maxWidth:"infinity",alignment:"leading"}} background={<RoundedRectangle cornerRadius={20} fill={UI.card}/>}>{children}</VStack>
+}
+function PanelHeader({icon,title,detail}:{icon:string;title:string;detail?:string}){
+  return <HStack spacing={10} frame={{maxWidth:"infinity",alignment:"leading"}}>
+    <Image systemName={icon} foregroundStyle={UI.teal} frame={{width:20,height:20}}/>
+    <Text font={17} bold foregroundStyle={UI.text}>{title}</Text><Spacer/>
+    {detail?<Text font={12} foregroundStyle={UI.muted}>{detail}</Text>:null}
+  </HStack>
+}
+function Rule(){return <RoundedRectangle cornerRadius={1} fill={UI.line} frame={{maxWidth:"infinity",height:1}}/>}
+function Badge({title,tone="neutral"}:{title:string;tone?:"neutral"|"green"|"amber"|"red"}){
+  const colors=tone==="green"?[UI.green,UI.greenSoft]:tone==="amber"?[UI.amber,UI.amberSoft]:tone==="red"?[UI.red,UI.redSoft]:[UI.muted,UI.inset]
+  return <HStack spacing={6} padding={{top:6,bottom:6,leading:10,trailing:10}} background={<RoundedRectangle cornerRadius={12} fill={colors[1]}/>}>
+    <Circle fill={colors[0]} frame={{width:7,height:7}}/>
+    <Text font={12} bold foregroundStyle={colors[0]}>{title}</Text>
+  </HStack>
+}
+function MainAction({title,icon,action,danger=false,disabled=false}:{title:string;icon:string;action:()=>void;danger?:boolean;disabled?:boolean}){
+  return <Button buttonStyle="plain" disabled={disabled} action={action}>
+    <HStack spacing={9} padding={13} frame={{maxWidth:"infinity",minHeight:49}}
+      background={<RoundedRectangle cornerRadius={15} fill={disabled?UI.inset:danger?UI.stop:UI.button}/>}>
+      <Image systemName={icon} foregroundStyle={disabled?UI.muted:UI.white} frame={{width:18,height:18}}/>
+      <Text font={16} bold foregroundStyle={disabled?UI.muted:UI.white}>{title}</Text>
+    </HStack>
+  </Button>
+}
+function Metric({label,value,tone}:{label:string;value:string;tone?:any}){
+  return <VStack alignment="leading" spacing={5} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}}
+    background={<RoundedRectangle cornerRadius={13} fill={UI.inset}/>}>
+    <Text font={23} bold monospacedDigit foregroundStyle={tone??UI.text}>{value}</Text>
+    <Text font={12} foregroundStyle={UI.muted}>{label}</Text>
+  </VStack>
+}
+function InfoRow({title,value}:{title:string;value:string}){
+  return <HStack spacing={12}><Text font={13} foregroundStyle={UI.muted}>{title}</Text><Spacer/><Text font={13} fontWeight="semibold" foregroundStyle={UI.text}>{value}</Text></HStack>
+}
+
 function TunnelView({ onHide }: { onHide: () => void }) {
   const dismiss = Navigation.useDismiss()
   const [tunnelId, setTunnelId] = useState(Storage.get<string>(STORAGE_TUNNEL_ID) ?? "")
@@ -5972,6 +6035,10 @@ function TunnelView({ onHide }: { onHide: () => void }) {
   const [debugLogging, setDebugLogging] = useState(debugLoggingEnabled)
   const [foreignLease, setForeignLease] = useState<TunnelRuntimeLease | null>(liveForeignRuntimeLease())
   const [githubStatusText, setGitHubStatusText] = useState("正在检查 GitHub…")
+  const [advanced,setAdvanced]=useState(false)
+  const [confirmClear,setConfirmClear]=useState(false)
+  const [feedback,setFeedback]=useState("")
+  const [,setTick]=useState(0)
 
   logSink = setLogText
   runtimeStatusSink = setStatus
@@ -6025,6 +6092,7 @@ function TunnelView({ onHide }: { onHide: () => void }) {
     let cancelled = false
 
     const refresh = () => {
+      setTick(x=>x+1)
       const foreign = liveForeignRuntimeLease()
       setForeignLease(foreign)
       if (foreign) {
@@ -6054,7 +6122,8 @@ function TunnelView({ onHide }: { onHide: () => void }) {
       setApiKeyInput("")
       setHasKey(true)
       setRuntimeStatus("configured")
-    }
+      setFeedback("连接配置已保存")
+    } else setFeedback("保存失败：请检查 Tunnel ID 与 Runtime API Key")
   }
 
   const toggleTunnel = () => {
@@ -6074,7 +6143,8 @@ function TunnelView({ onHide }: { onHide: () => void }) {
       return
     }
 
-    if (!saveConfig(tunnelId, apiKeyInput)) return
+    if (!saveConfig(tunnelId, apiKeyInput)) {setFeedback("请先填写有效的 Tunnel ID 与 Runtime API Key");return}
+    setFeedback("")
     setApiKeyInput("")
     setHasKey(true)
     void runTunnel(setRuntimeStatus)
@@ -6109,6 +6179,8 @@ function TunnelView({ onHide }: { onHide: () => void }) {
     Keychain.remove(KEYCHAIN_API_KEY)
     setApiKeyInput("")
     setHasKey(false)
+    setConfirmClear(false)
+    setFeedback("Runtime API Key 已删除")
     setRuntimeStatus("key_cleared")
     log("Runtime API Key 已从当前脚本 Keychain 删除")
   }
@@ -6138,51 +6210,95 @@ function TunnelView({ onHide }: { onHide: () => void }) {
       .catch(error => log(`复制日志失败：${safeError(error)}`))
   }
 
+  const locked=foreignActive||running||starting||stopRequested
+  const stopping=stopRequested||!!(foreignLease&&!foreignLease.desired)
+  const connected=running&&status==="polling"&&!stopping
+  const stateTone=connected?"green":locked?"amber":"neutral"
+  const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":starting?"正在连接":running?"连接维护中":"未运行"
+  const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
+  const statusNames:Record<string,string>={missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
+  const statusDetail=statusNames[status]??status
+  const hide=()=>{try{onHide();dismiss()}catch(e){setFeedback("收起失败："+safeError(e))}}
   return (
     <NavigationStack>
-      <List navigationTitle="ScriptingPlus">
-        <Section header={<Text>状态</Text>}>
-          <Text>v{VERSION} · {status}</Text>
-          <Text>{stateText}</Text>
-          <Button title={toggleTitle} action={toggleTunnel} />
-          {(running || starting) ? <Text>收起控制页后 Tunnel 继续运行，再次打开脚本可恢复控制页。</Text> : null}
-          {(running || starting) && typeof Script.onResume === "function"
-            ? <Button title="收起控制页 · 保持 Tunnel 运行" action={() => { onHide(); dismiss() }} />
-            : null}
-          {foreignActive ? <Text>这是另一个仍在运行的后台实例。</Text> : null}
-        </Section>
-
-        <Section header={<Text>连接设置</Text>}>
-          <TextField
-            title="Tunnel ID"
-            value={tunnelId}
-            onChanged={setTunnelId}
-            prompt="tunnel_..."
-            textInputAutocapitalization="never"
-          />
-          <SecureField
-            title="Runtime API Key"
-            value={apiKeyInput}
-            onChanged={setApiKeyInput}
-            prompt={hasKey ? "已保存；留空保持原值" : "粘贴 Runtime API Key"}
-          />
-          <Button title="保存配置" action={save} />
-          <Button title="删除 Runtime API Key" action={clearKey} />
-        </Section>
-
-        <Section header={<Text>GitHub</Text>}>
-          <Text>{githubStatusText}</Text>
-          <Button title="刷新 GitHub 状态" action={() => { void refreshGitHubStatus() }} />
-          <Button title="授权仓库读写" action={() => { void requestGitHubBasePermissions() }} />
-          <Text>Token 由 Scripting → 设置 → GitHub 管理；ScriptingPlus 不保存 Token。</Text>
-        </Section>
-
-        <Section header={<Text>调试日志</Text>}>
-          <Button title={debugLogging ? "关闭调试日志" : "开启调试日志"} action={toggleDebugLogging} />
-          {debugLogging ? <Button title="复制调试日志" action={copyLogs} /> : null}
-          {debugLogging ? <Text>{logText || "尚无调试日志"}</Text> : null}
-        </Section>
-      </List>
+      <ScrollView scrollIndicator="never" background={UI.bg} foregroundStyle={UI.text}>
+        <VStack alignment="leading" spacing={14} padding={16} frame={{maxWidth:"infinity",alignment:"leading"}}>
+          <HStack spacing={12}>
+            <VStack padding={12} background={<RoundedRectangle cornerRadius={17} fill={UI.tealSoft}/>}>
+              <Image systemName="network" foregroundStyle={UI.teal} frame={{width:27,height:27}}/>
+            </VStack>
+            <VStack alignment="leading" spacing={4}>
+              <Text font={21} bold foregroundStyle={UI.text}>ScriptingPlus</Text>
+              <Text font={12} foregroundStyle={UI.muted}>安全 MCP 隧道 · v{VERSION}</Text>
+            </VStack><Spacer/>
+          </HStack>
+          <Panel>
+            <HStack spacing={10}><Text font={14} bold foregroundStyle={UI.muted}>服务状态</Text><Spacer/><Badge title={stateLabel} tone={stateTone}/></HStack>
+            <Text font={29} bold foregroundStyle={UI.text}>{connected?"服务已连接":stopping?"正在停止":foreignActive?"后台实例运行中":starting?"正在启动":running?"连接维护中":"服务未启动"}</Text>
+            <Text font={13} foregroundStyle={UI.muted}>{description}</Text>
+            <HStack spacing={8}>
+              <Metric label="开放工具" value="19" tone={UI.teal}/>
+              <Metric label="待处理" value={foreignActive?"—":String(commandQueue.length)}/>
+              <Metric label="执行中" value={foreignActive?"—":String(inFlightCommandCount)}/>
+            </HStack>
+            <Rule/>
+            <InfoRow title="运行状态" value={statusDetail}/>
+            <InfoRow title="后台保活" value={foreignActive?"其他实例":backgroundKeepAliveRequested?"已申请":backgroundKeepAliveStarting?"申请中":"未申请"}/>
+            <MainAction title={stopping?"正在停止…":locked?"停止 Tunnel":"启动 Tunnel"} icon={stopping?"hourglass":locked?"stop.fill":"play.fill"} danger={locked} disabled={stopping} action={toggleTunnel}/>
+            {(running||starting)&&!stopping&&typeof Script.onResume==="function"?<Button title="收起控制页 · 保持 Tunnel 运行" systemImage="chevron.down" action={hide}/>:null}
+            {(running||starting)&&!stopping?<Text font={11} foregroundStyle={UI.muted}>再次打开脚本可恢复控制页。</Text>:null}
+            {foreignActive?<Text font={12} foregroundStyle={UI.amber}>另一实例正在运行。停止该实例后才能重新启动。</Text>:null}
+            {feedback?<Text font={12} foregroundStyle={UI.muted}>{feedback}</Text>:null}
+          </Panel>
+          <Panel>
+            <PanelHeader icon="link" title="连接配置" detail="Secure Tunnel"/>
+            <VStack alignment="leading" spacing={6} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}} background={<RoundedRectangle cornerRadius={13} fill={UI.inset}/>}>
+              <Text font={12} foregroundStyle={UI.muted}>Tunnel ID</Text>
+              {locked?<Text font={14} foregroundStyle={UI.text}>{tunnelId?"已配置":"未配置"}</Text>:<TextField title="Tunnel ID" value={tunnelId} onChanged={setTunnelId} prompt="tunnel_..." textInputAutocapitalization="never"/>}
+            </VStack>
+            <VStack alignment="leading" spacing={6} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}} background={<RoundedRectangle cornerRadius={13} fill={UI.inset}/>}>
+              <Text font={12} foregroundStyle={UI.muted}>Runtime API Key</Text>
+              {locked?<Text font={14} foregroundStyle={UI.text}>{hasKey?"已保存在 Keychain":"未配置"}</Text>:<SecureField title="Runtime API Key" value={apiKeyInput} onChanged={setApiKeyInput} prompt={hasKey?"已保存；留空保持原值":"粘贴 Runtime API Key"}/>}
+            </VStack>
+            {!locked?<Button title="保存配置" action={save}/>:<Text font={11} foregroundStyle={UI.muted}>停止 Tunnel 后可修改连接配置。</Text>}
+          </Panel>
+          <Panel>
+            <PanelHeader icon="chevron.left.forwardslash.chevron.right" title="GitHub"/>
+            <Text font={13} foregroundStyle={UI.text}>{githubStatusText}</Text>
+            <Rule/>
+            <Button title="刷新 GitHub 状态" systemImage="arrow.clockwise" action={()=>{void refreshGitHubStatus()}}/>
+            <Button title="授权仓库读写" systemImage="lock.shield" action={()=>{void requestGitHubBasePermissions()}}/>
+            <Text font={11} foregroundStyle={UI.muted}>Token 由 Scripting 设置管理，本脚本不保存。</Text>
+          </Panel>
+          <Panel>
+            <Button buttonStyle="plain" action={()=>{setAdvanced(!advanced);setConfirmClear(false)}}>
+              <HStack spacing={10} frame={{maxWidth:"infinity",minHeight:36,alignment:"leading"}}>
+                <Image systemName="gearshape" foregroundStyle={UI.teal} frame={{width:20,height:20}}/>
+                <Text font={17} bold foregroundStyle={UI.text}>高级设置</Text><Spacer/><Image systemName={advanced?"chevron.up":"chevron.down"} foregroundStyle={UI.muted}/>
+              </HStack>
+            </Button>
+            {advanced?<VStack alignment="leading" spacing={12}>
+              <Rule/>
+              <Button title={debugLogging?"关闭调试日志":"开启调试日志"} action={toggleDebugLogging}/>
+              {debugLogging?<Button title="复制调试日志" action={copyLogs}/>:null}
+              {debugLogging?<VStack alignment="leading" spacing={4} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}} background={<RoundedRectangle cornerRadius={13} fill={UI.inset}/>}><Text font={12} foregroundStyle={UI.muted}>{logText||"尚无调试日志"}</Text></VStack>:null}
+              <Rule/>
+              <Button title="删除 Runtime API Key" role="destructive" disabled={locked||!hasKey} action={()=>setConfirmClear(true)}/>
+              {confirmClear&&!locked?<VStack alignment="leading" spacing={8}>
+                <Text font={12} foregroundStyle={UI.red}>确认删除密钥？再次连接需要重新配置。</Text>
+                <HStack><Button title="取消" action={()=>setConfirmClear(false)}/><Spacer/><Button title="确认删除" role="destructive" action={clearKey}/></HStack>
+              </VStack>:null}
+            </VStack>:null}
+          </Panel>
+          <HStack alignment="top" spacing={9} padding={{leading:4,trailing:4,top:2,bottom:8}}>
+            <Image systemName="shield.lefthalf.filled" foregroundStyle={UI.muted} frame={{width:16,height:16}}/>
+            <VStack alignment="leading" spacing={5} frame={{maxWidth:"infinity",alignment:"leading"}}>
+              <Text font={12} bold foregroundStyle={UI.muted}>OpenAI Secure MCP Tunnel</Text>
+              <Text font={11} foregroundStyle={UI.muted}>密钥保存在 Keychain。收起页面不会停止 Tunnel；iOS 仍可能中断后台运行。</Text>
+            </VStack>
+          </HStack>
+        </VStack>
+      </ScrollView>
     </NavigationStack>
   )
 }
