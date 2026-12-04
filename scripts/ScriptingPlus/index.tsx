@@ -15,7 +15,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.4.4"
+const VERSION = "1.4.5"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -5962,7 +5962,8 @@ function stopTunnel(): void {
   log("正在停止 Tunnel")
 }
 
-function TunnelView() {
+function TunnelView({ onHide }: { onHide: () => void }) {
+  const dismiss = Navigation.useDismiss()
   const [tunnelId, setTunnelId] = useState(Storage.get<string>(STORAGE_TUNNEL_ID) ?? "")
   const [apiKeyInput, setApiKeyInput] = useState("")
   const [status, setStatus] = useState(runtimeStatus)
@@ -6144,7 +6145,10 @@ function TunnelView() {
           <Text>v{VERSION} · {status}</Text>
           <Text>{stateText}</Text>
           <Button title={toggleTitle} action={toggleTunnel} />
-          {(running || starting) ? <Text>关闭此页面后 Tunnel 会继续运行。</Text> : null}
+          {(running || starting) ? <Text>收起控制页后 Tunnel 继续运行，再次打开脚本可恢复控制页。</Text> : null}
+          {(running || starting) && typeof Script.onResume === "function"
+            ? <Button title="收起控制页 · 保持 Tunnel 运行" action={() => { onHide(); dismiss() }} />
+            : null}
           {foreignActive ? <Text>这是另一个仍在运行的后台实例。</Text> : null}
         </Section>
 
@@ -6183,20 +6187,48 @@ function TunnelView() {
   )
 }
 
+// Keep the active Tunnel independent from the control page. Programmatic
+// dismissal resolves Navigation.present; onResume opens a new view of the
+// same runtime, without touching the lease, poll loop, keys or config.
+async function runControlPageLoop({present,active,wait,register,detach,onError}: {
+  present: (markHiding: () => void) => Promise<unknown>;
+  active: () => boolean;
+  wait: (ms: number) => Promise<void>;
+  register: (resume: () => void) => (() => void) | undefined;
+  detach: () => void;
+  onError: (error: unknown) => void;
+}) {
+  let state="opening", resumePending=false, disposed=false;
+  const markHiding=()=>{if(state==="visible")state="hiding"};
+  const remove=register(()=>{if(!disposed&&(state==="hiding"||state==="hidden"))resumePending=true});
+  try {
+    while(!disposed) {
+      state="visible";
+      try { await present(markHiding); }
+      catch(error) { onError(error); }
+      finally { detach(); state="hidden"; }
+      if(!active())break;
+      while(active()&&!resumePending)await wait(250);
+      if(!active())break;
+      resumePending=false;
+    }
+  }finally{disposed=true;remove?.();}
+}
+
 async function main() {
   installScenePhaseListener()
   try {
-    await Navigation.present({ element: <TunnelView /> })
+    // Avoid the native minimized-page path: the page must actually dismiss.
+    if (typeof Script.enableMinimize === "function") Script.enableMinimize(false)
+    await runControlPageLoop({
+      present: onHide => Navigation.present({ element: <TunnelView onHide={onHide} />, modalPresentationStyle: "pageSheet" }),
+      active: () => running || starting || stopRequested,
+      wait: sleep,
+      register: resume => typeof Script.onResume === "function" ? Script.onResume(resume) : undefined,
+      detach: () => { logSink = null; runtimeStatusSink = null },
+      onError: error => log(`控制页呈现失败：${safeError(error)}`),
+    })
   } finally {
-    logSink = null
-    runtimeStatusSink = null
-
-    // Dismissing the control page must not terminate an active Tunnel.
-    // Keep this script context alive until its locally-owned Tunnel stops.
-    while (running || starting || stopRequested) {
-      await sleep(500)
-    }
-
     releaseRuntimeOwnership()
     removeScenePhaseListener()
     await releaseBackgroundKeepAlive()

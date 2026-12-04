@@ -1,4 +1,4 @@
-# ScriptingPlus 1.4.0
+# ScriptingPlus 1.4.5
 
 ScriptingPlus is a low-frequency project control plane for Scripting on iPhone. It is not a remote IDE.
 
@@ -42,7 +42,7 @@ The public MCP inventory remains the existing 19-tool contract. Read/tree/search
 
 ## Tunnel runtime
 
-Closing the control page does not intentionally stop an active Tunnel. A runtime lease and heartbeat prevent duplicate active instances, and background execution requests Scripting BackgroundKeeper support. iOS can still suspend or terminate the process under system limits.
+Closing the control page does not intentionally stop an active Tunnel. In 1.4.5 the explicit Hide control page action dismisses the UI, and Script.onResume restores a new control page on the same live Tunnel. Reopen the running script normally; do not use run_single. Stop the Tunnel before closing the page to terminate the instance. A runtime lease and heartbeat prevent duplicate active instances; the existing background execution and Tunnel transport are unchanged. iOS can still suspend or terminate the process. The stable remote update URL is https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/ScriptingPlus.scripting (3600-second check interval). Device hide/resume acceptance is pending.
 
 ## Design rules
 
