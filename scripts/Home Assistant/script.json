@@ -1,9 +1,9 @@
 {
   "name": "Home Assistant",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "description": "智能家居控制与设备管理",
   "icon": "house.fill",
-  "color": "rgba(3, 169, 244, 1.00)",
+  "color": "rgba(23, 107, 104, 1.00)",
   "runInApp": true,
   "intentInputTypes": [],
   "localizedNames": {

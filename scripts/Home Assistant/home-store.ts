@@ -1,5 +1,5 @@
 import {Snapshot,Entity,domain,name,areaID,stateFor,unavailable} from "./api";
-import {dashboardModel,dashboardPresentation} from "./dashboard";
+import {dashboardModel,dashboardPresentation,summaryCounts,roomCounts} from "./dashboard";
 import {DisplayPrefs,daily} from "./visibility";
 type Model=ReturnType<typeof dashboardModel>;
 type Room=ReturnType<typeof dashboardPresentation>["rooms"][number];
@@ -7,7 +7,7 @@ type Data={snapshot:Snapshot;model:Model;rooms:Room[];time:string};
 export function makeHomeStore(){
  let data:Data|null=null,prefs:DisplayPrefs={},stars:string[]=[],metaVersion=0;
  const listeners=new Map<string,Set<()=>void>>(),signatures=new Map<string,string>(),currentSignatures=new Map<string,string>();
- function computeSignature(key:string,d:Data|null){if(!d)return "";const m=d.model,s=d.snapshot;if(key.startsWith("entity:")){const id=key.slice(7),e=stateFor(s,id);return JSON.stringify([metaVersion,e,e?daily(s,e,prefs,stars):false]);}if(key.startsWith("room-tile:")){const id=key.slice(10),items=s.states.filter(e=>daily(s,e,prefs,stars)&&areaID(s,e)===id);return JSON.stringify([metaVersion,items.length,items.filter(e=>["light","switch","fan","humidifier","input_boolean"].includes(domain(e))&&e.state==="on").length,items.filter(unavailable).length]);}if(key==="list-structure")return JSON.stringify([metaVersion,s.states.map(e=>[e.entity_id,name(e),daily(s,e,prefs,stars)])]);if(key==="rooms")return JSON.stringify(d.rooms.map(r=>r.id));if(key==="header")return JSON.stringify([metaVersion,m.weather,m.outdoor,m.main.length,m.offline.length,m.appliances.length,m.appliances.filter(a=>a.offline).length,m.main.filter(e=>["light","switch","fan","humidifier","input_boolean"].includes(domain(e))&&e.state==="on").length]);if(key==="alerts")return JSON.stringify([metaVersion,m.alerts,m.lowBattery,m.alarmUnknown]);if(key==="time")return d.time;return JSON.stringify([metaVersion,d.rooms.find(r=>"room:"+r.id===key)]);}
+ function computeSignature(key:string,d:Data|null){if(!d)return "";const m=d.model,s=d.snapshot;if(key.startsWith("entity:")){const id=key.slice(7),e=stateFor(s,id);return JSON.stringify([metaVersion,e,e?daily(s,e,prefs,stars):false]);}if(key.startsWith("room-tile:")){const r=d.rooms.find(r=>r.id===key.slice(10));return JSON.stringify([metaVersion,roomCounts(r),r?.environment]);}if(key.startsWith("appliance:"))return JSON.stringify([metaVersion,m.appliances.find(a=>a.id===key.slice(10))]);if(key==="list-structure")return JSON.stringify([metaVersion,s.states.map(e=>[e.entity_id,name(e),daily(s,e,prefs,stars)])]);if(key==="rooms")return JSON.stringify(d.rooms.map(r=>r.id));if(key==="header")return JSON.stringify([metaVersion,m.weather,m.outdoor,summaryCounts(m)]);if(key==="alerts")return JSON.stringify([metaVersion,m.alerts,m.lowBattery,m.alarmUnknown]);if(key==="time")return d.time;return JSON.stringify([metaVersion,d.rooms.find(r=>"room:"+r.id===key)]);}
  function update(snapshot:Snapshot|null,time?:string){
   const previous=data;
   if(snapshot===previous?.snapshot&&time===undefined)return;
