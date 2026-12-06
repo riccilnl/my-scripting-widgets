@@ -198,7 +198,7 @@ export async function transferH5600(port:H5600Port,progress:(s:string)=>void,can
    if(m?.channel===24&&equal(m.bytes,READY)){ready=true;break}
    if(m?.channel===24&&prefix(m.bytes,0,1)&&m.bytes[2]===1)throw Error("手表电量不足")
    // Busy replies can arrive continuously; poll at most once each second.
-   await new Promise(r=>setTimeout(r,1000))
+   await new Promise<void>(resolve=>{setTimeout(()=>resolve(),1000)})
   }
   if(!ready)throw Error("手表未准备好 LifeLog；可能有待传输训练")
   await send(24,[4,...Array(9).fill(0)])

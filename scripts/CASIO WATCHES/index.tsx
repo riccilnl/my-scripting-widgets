@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.17.4
+ * CASIO WATCHES for Scripting 0.17.5
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.17.4"
+const APP_VERSION = "0.17.5"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -5446,7 +5446,7 @@ function App() {
       }}
     >
       {tab !== "devices" && modules.length > 1 ? <Section>
-        <Picker title="当前手表" value={module ?? modules[0]} onChanged={(value: WatchModule) => setFocusedModule(value)}>
+        <Picker title="当前手表" value={String(module ?? modules[0] ?? "")} onChanged={(value: string) => { if ((value === "3506" || value === "3516") && modules.includes(value)) setFocusedModule(value) }}>
           {modules.map(m => <Text key={m} tag={m}>{MODULE_TARGETS[m].family}</Text>)}
         </Picker>
       </Section> : null}
