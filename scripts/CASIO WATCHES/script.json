@@ -1,0 +1,8 @@
+{
+  "name": "CASIO WATCHES",
+  "icon": "watch.analog",
+  "color": "rgba(35, 35, 35, 1)",
+  "version": "0.17.4",
+  "description": "CASIO client with persistent GBD-200 connection and evidence-preserving activity sync.",
+  "entry": "index.tsx"
+}
