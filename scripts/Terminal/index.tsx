@@ -1,4 +1,7 @@
 import { PTY_SOURCE } from "./pty_source"
+import { normalizeTerminalInput, terminalInput, textTerminalSelfTest } from "./text_terminal"
+import { useAnsiDisplay, TerminalDisplay, TerminalControls, TerminalInputQueue, inputQueueSelfTest } from "./terminal_display"
+import { canMinimize, minimizeUI, installUILifecycle, lifecycleSelfTest, uiVisibility } from "./ui_lifecycle"
 import { JOB_SOURCE, JOB_SOURCE_SHA256 } from "./job_source"
 import { UPLOAD_SOURCE, UPLOAD_SOURCE_SHA256 } from "./upload_source"
 import { Button, List, Section, Text, TextField, SecureField, Navigation, NavigationStack, useState, useEffect, useRef, VStack, HStack, Spacer, Image, Picker, ProgressView, ImageRenderer, ScrollView, Script } from "scripting"
@@ -181,7 +184,7 @@ async function approveAction(h:Host,description:string,run:()=>Promise<any>){
  return (phase as string)==="running"?{ok:false,error:"授权界面在执行期间关闭，远端结果未知",remote_state_unknown:true}:result
 }
 
-const BUILD="0.4.9", REQUEST_PROTOCOL=3, LEGACY_REQUEST_PREFIX="terminal.request.v1.", V2_REQUEST_PREFIX="terminal.request.v2.", REQUEST_PREFIX="terminal.request.v3.", REQUEST_TTL=15*60*1000, RESULT_TTL=24*60*60*1000, REQUEST_LIMIT=20
+const BUILD="0.6.6", REQUEST_PROTOCOL=3, LEGACY_REQUEST_PREFIX="terminal.request.v1.", V2_REQUEST_PREFIX="terminal.request.v2.", REQUEST_PREFIX="terminal.request.v3.", REQUEST_TTL=15*60*1000, RESULT_TTL=24*60*60*1000, REQUEST_LIMIT=20
 type RequestKind="exec"|"exec_stream"|"sftp_list"|"sftp_read"|"sftp_write"|"job_start"|"acceptance"|"pty_start"|"pty_input"|"pty_start_v2"|"pty_input_v2"
 type RequestState="pending"|"running"|"done"|"denied"|"expired"|"invalid"
 type TerminalRequest={id:string,host:Host,kind:RequestKind,params:Record<string,string>,state:RequestState,created:number,expires:number,updated:number,approvedAt?:number,result?:any,jobCleaned?:boolean,cleanupEvidence?:{creation_fenced:boolean,process_state_unknown:boolean},progress?:AcceptanceProgress,protocol?:2|3,executorVersion?:string,approvedScope?:"full"|"cancel"}
@@ -335,7 +338,7 @@ async function ptyAction(r:TerminalRequest,op:"read"|"inspect"|"close",local=fal
  const h=record&&(local?localJobHost(record):currentGrant(record))
  if(!record||!h)return {ok:false,error:"会话不存在或授权失效"}
  const result=await remotePty(h,op,record.id,etag?[etag]:[])
- if(result.ok&&result.state==="closed"&&result.endpoint_absent===true&&result.creation_fenced===true){try{const actual=getRequest(record.id);if(!actual||actual.approvedAt!==record.approvedAt)throw Error("request changed");putRequest({...actual,jobCleaned:true,cleanupEvidence:{creation_fenced:true,process_state_unknown:false},updated:Date.now()})}catch{return {...result,local_record_update_failed:true}}}
+ if(result.ok&&result.state==="closed"&&result.endpoint_absent===true&&result.creation_fenced===true){try{const actual=getRequest(record.id);if(!actual||actual.approvedAt!==record.approvedAt)throw Error("request changed");putRequest(cleanedRecord(actual,false))}catch{return {...result,local_record_update_failed:true}}}
  return result
 }
 async function ptyAcceptance(h:Host,id:string,transport:(h:Host,op:"start"|"read"|"input"|"close",sid:string,args?:string[])=>Promise<any>=remotePty,delay:(ms:number)=>Promise<void>=ms=>new Promise(r=>setTimeout(r,ms))){
@@ -569,6 +572,7 @@ async function runQueued(id:string,approve:boolean,displayed?:TerminalRequest){
  try{const actual=getRequest(r.id);if(!actual||actual.approvedAt!==claimed.approvedAt)throw Error("request changed");putRequest({...actual,state:"done",result,...((isPtyStart(r.kind)&&result.session_closed===true)||((r.kind==="job_start"||isPtyStart(r.kind))&&!result.ok&&result.dispatched===false)?{jobCleaned:true}:{}),updated:Date.now()})}catch{return {ok:false,error:"操作已提交，审批结果保存失败",remote_state_unknown:true,request_id:r.id}}
  return result
 }
+function cleanedRecord(r:TerminalRequest,processUnknown:boolean):TerminalRequest{const now=Date.now();return {...r,jobCleaned:true,cleanupEvidence:{creation_fenced:true,process_state_unknown:processUnknown},updated:r.state==="running"?r.updated:now}}
 function requestStatus(r:TerminalRequest){
  const expired=r.state==="pending"&&Date.now()>=r.expires
  const stale=r.state==="running"&&Date.now()-r.updated>180000
@@ -587,7 +591,7 @@ function localJobHost(r:TerminalRequest){const h=load().find(x=>x.id===r.host.id
 async function jobAction(r:TerminalRequest,op:"poll"|"cancel"|"cleanup",offset=0,local=false){
  const h=local?localJobHost(r):currentGrant(r)
  if(r.kind!=="job_start"||!r.approvedAt||r.jobCleaned||!h||(r.state!=="done"&&requestStatus(r).state!=="unknown"))return {ok:false,error:"任务未获批准、启动尚未确认、已清理或连接配置已变化"};const result=await remoteJob(h,op,r.id,op==="poll"?[String(offset)]:[])
- if(op==="cleanup"&&result.ok&&result.state==="cleaned"&&result.creation_fenced===true){try{const actual=getRequest(r.id);if(!actual||actual.approvedAt!==r.approvedAt)throw Error("request changed");putRequest({...actual,jobCleaned:true,cleanupEvidence:{creation_fenced:true,process_state_unknown:!!result.process_state_unknown},updated:Date.now()})}catch{return {...result,local_record_update_failed:true}}}
+ if(op==="cleanup"&&result.ok&&result.state==="cleaned"&&result.creation_fenced===true){try{const actual=getRequest(r.id);if(!actual||actual.approvedAt!==r.approvedAt)throw Error("request changed");putRequest(cleanedRecord(actual,!!result.process_state_unknown))}catch{return {...result,local_record_update_failed:true}}}
  return result
 }
 function forgetRequest(r:TerminalRequest){
@@ -653,34 +657,39 @@ function EditHost({initial,onSave}:{initial?:Host,onSave:(h:Host)=>void}){
 function decodePTY(tail:number[],chunk:number[]){const bytes=tail.concat(chunk);let end=bytes.length;let i=end-1;while(i>=0&&end-i<=3&&(bytes[i]&0xc0)===0x80)i--;if(i>=0){const b=bytes[i];const needed=b>=0xc2&&b<=0xdf?2:b>=0xe0&&b<=0xef?3:b>=0xf0&&b<=0xf4?4:0;if(needed&&end-i<needed)end=i}return {text:end?Data.fromIntArray(bytes.slice(0,end)).toDecodedString("utf8"):"",tail:bytes.slice(end)}}
 function PTYPage({h,onEdit}:{h:Host,onEdit?:(h:Host)=>void}){
  const dismiss=Navigation.useDismiss()
- const [state,SS]=useState("未连接");const [out,SO]=useState("");const [cmd,SC]=useState("");const [hist,SH]=useState<string[]>([]);const [histIndex,SI]=useState(-1)
+ const [state,SS]=useState("未连接");const [cmd,SC]=useState("");const [inputError,SIE]=useState("");const [preferAnsi,SPA]=useState(true);const queue=useRef(new TerminalInputQueue());const sendGate=useRef(false);const [hist,SH]=useState<string[]>([]);const [histIndex,SI]=useState(-1)
  const session=useRef<{c:SSHClient|null,w:TTYStdinWriter|null,epoch:number,starting:boolean,sending:boolean,tail:number[]}>({c:null,w:null,epoch:0,starting:false,sending:false,tail:[]});const draft=useRef("");const editLock=useRef(false)
- async function close(){const x=session.current;x.epoch++;const c=x.c;x.c=null;x.w=null;x.starting=false;x.sending=false;if(c)await closeBounded(c)}
- useEffect(()=>{void start();return ()=>{void close()}},[])
+ const display=useAnsiDisplay(write, message=>{void close();SS("ANSI 渲染异常，已断开");SIE(message)})
+ async function close(update=true){const x=session.current;x.epoch++;queue.current.reset();if(update){if(x.starting)display.cancelPrepare();else display.deactivate();}const c=x.c;x.c=null;x.w=null;x.starting=false;x.sending=false;if(c)await closeBounded(c)}
+ useEffect(()=>{void start();return ()=>{void close(false)}},[])
  async function start(){
   const x=session.current;if(x.starting||x.w)return
-  const old=x.c;x.epoch++;const epoch=x.epoch;x.c=null;x.w=null;x.starting=true;x.tail=[];SS("连接中");let timer:any
+  const old=x.c;x.epoch++;const epoch=x.epoch;x.c=null;x.w=null;x.starting=true;x.tail=[];SS("连接中");SIE("");let timer:any
   const work=async()=>{
    if(old)await closeBounded(old)
+   if(x.epoch!==epoch)throw Error("cancelled");const geometry=await display.prepare(preferAnsi)
    if(x.epoch!==epoch)throw Error("cancelled")
    const c=await connectHost(h)
    if(x.epoch!==epoch){await closeBounded(c);throw Error("cancelled")}
    x.c=c
-   c.onDisconnect=()=>{if(x.epoch===epoch){x.epoch++;x.c=null;x.w=null;x.starting=false;x.sending=false;SS("连接已断开")}}
-   const writer=await c.withPTY({term:"dumb",onOutput:(d)=>{if(x.epoch!==epoch)return false;const decoded=decodePTY(x.tail,d.toIntArray());x.tail=decoded.tail;const str=decoded.text;SO(prev=>(prev+str.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g,"")).slice(-60000));return true},onError:()=>{if(x.epoch===epoch){SS("终端错误");void close()}}})
+   c.onDisconnect=()=>{if(x.epoch===epoch){x.epoch++;x.c=null;x.w=null;x.starting=false;x.sending=false;queue.current.reset();display.deactivate();SS("连接已断开")}}
+   const writer=await c.withPTY({term:geometry?"xterm-256color":"dumb",terminalCharacterWidth:geometry?.cols??80,terminalRowHeight:geometry?.rows??24,onOutput:(d)=>{if(x.epoch!==epoch)return false;const decoded=decodePTY(x.tail,d.toIntArray());x.tail=decoded.tail;display.receive(decoded.text);return true},onError:()=>{if(x.epoch===epoch){SS("终端错误");void close()}}})
    if(x.epoch!==epoch){await closeBounded(c);throw Error("cancelled")}
-   return writer
+   x.w=writer;await display.activate();if(x.epoch!==epoch)throw Error("cancelled");return writer
   }
   try{const writer=await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),12000)})]);if(x.epoch!==epoch)return;x.w=writer;x.starting=false;SS("已连接")}
   catch{if(x.epoch===epoch){await close();SS("连接失败或超时")}}finally{clearTimeout(timer)}
  }
- async function write(value:string){const x=session.current,w=x.w,epoch=x.epoch;if(!w||x.sending)return false;x.sending=true;let timer:any;try{await Promise.race([w.write(value),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),10000)})]);return x.epoch===epoch}catch{if(x.epoch===epoch){await close();SS("写入失败，连接已关闭；远端结果未知")}return false}finally{clearTimeout(timer);if(x.epoch===epoch)x.sending=false}}
- async function send(){if(state!=="已连接")return;const value=cmd;if(await write(value+"\n")){if(value.trim())SH(prev=>[value,...prev.filter(v=>v!==value)].slice(0,30));SC(prev=>prev===value?"":prev);SI(-1);draft.current=""}}
+ async function write(value:string){const x=session.current,epoch=x.epoch;const ok=await queue.current.enqueue(value,v=>x.epoch===epoch?writeRaw(v):Promise.resolve(false));if(!ok&&x.epoch===epoch)SIE("输入未确认发送或已被中断，请检查终端后重试");return ok}
+ async function writeRaw(value:string){const x=session.current,w=x.w,epoch=x.epoch;if(!w||x.sending)return false;x.sending=true;let timer:any;try{await Promise.race([w.write(value),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),10000)})]);return x.epoch===epoch}catch{if(x.epoch===epoch){await close();SS("写入失败，连接已关闭；远端结果未知")}return false}finally{clearTimeout(timer);if(x.epoch===epoch)x.sending=false}}
+ async function paste(){try{const value=await Pasteboard.getString();if(typeof value!=="string"){SIE("剪贴板没有文本");return}SC(normalizeTerminalInput(value));SIE("")}catch{SIE("无法读取剪贴板")}}
+ async function send(){if(state!=="已连接"||sendGate.current)return;sendGate.current=true;try{const value=cmd;let payload:string;try{payload=terminalInput(value);SIE("")}catch(e){SIE(e instanceof Error?e.message:"输入无效");return}if(await write(payload)){if(value.trim())SH(prev=>[value,...prev.filter(v=>v!==value)].slice(0,30));SC(prev=>prev===value?"":prev);SI(-1);draft.current=""}}finally{sendGate.current=false}}
  function history(delta:number){if(!hist.length)return;if(histIndex<0&&delta>0)draft.current=cmd;const next=Math.max(-1,Math.min(hist.length-1,histIndex+delta));SI(next);SC(next<0?draft.current:hist[next])}
- return <NavigationStack><VStack preferredColorScheme="dark" spacing={0} navigationTitle={h.name} navigationBarTitleDisplayMode="inline" toolbar={{cancellationAction:<Button title="退出" action={async()=>{await close();dismiss()}}/>,confirmationAction:<Button title={state==="已连接"?"断开":state==="连接中"?"取消":"连接"} action={async()=>{if(state==="已连接"||state==="连接中"){await close();SS("未连接")}else await start()}}/>}}>
+ return <NavigationStack><VStack preferredColorScheme="dark" spacing={0} navigationTitle={h.name} navigationBarTitleDisplayMode="inline" toolbar={{topBarLeading:[<Button key="close" title="关闭" action={async()=>{await close();dismiss()}}/>,...(canMinimize()?[<Button key="minimize" title="后台" action={async()=>{if(!await minimizeUI())SIE("最小化未执行")}}/>]:[])],confirmationAction:<Button title={state==="已连接"?"断开":state==="连接中"?"取消":"连接"} action={async()=>{if(state==="已连接"||state==="连接中"){const closing=close();const epoch=session.current.epoch;await closing;if(session.current.epoch===epoch)SS("未连接")}else await start()}}/>}}>
  <HStack spacing={8} padding={{horizontal:14,vertical:10}} background="secondarySystemBackground"><Image systemName="circle.fill" font={9} foregroundStyle={state==="已连接"?"systemGreen":state==="连接中"?"systemOrange":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel">{state}</Text><Spacer/><Text font="caption" fontDesign="monospaced" foregroundStyle="secondaryLabel" lineLimit={1}>{h.user+"@"+h.host}</Text></HStack>{onEdit&&state!=="已连接"&&state!=="连接中"&&state!=="未连接"?<HStack padding={10}><Text font="caption" foregroundStyle="secondaryLabel">检查连接配置</Text><Spacer/><Button title="编辑连接" action={async()=>{if(editLock.current)return;editLock.current=true;await close();onEdit(h);dismiss()}}/></HStack>:null}
- <ScrollView defaultScrollAnchor="bottom" frame={{maxWidth:"infinity",maxHeight:"infinity"}} background="#101114"><VStack alignment="leading" spacing={6} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font={13} fontDesign="monospaced" foregroundStyle="#E5E7EB">{out||(state==="连接中"?"正在连接…":"连接后在这里显示终端输出。")}</Text>{out.length>=60000?<Text font="caption" foregroundStyle="#9CA3AF">仅保留最近 60,000 个字符</Text>:null}</VStack></ScrollView>
- <VStack spacing={8} padding={{horizontal:12,vertical:10}} background="secondarySystemBackground"><HStack spacing={6}><Button title="Ctrl-C" buttonStyle="bordered" disabled={state!=="已连接"} action={()=>write("\x03")}/><Button title="Ctrl-D" buttonStyle="bordered" disabled={state!=="已连接"} action={()=>write("\x04")}/><Button title="制表符" buttonStyle="bordered" disabled={state!=="已连接"} action={()=>SC(prev=>prev+"\t")}/><Spacer/><Button title="复制" disabled={!out} action={()=>Pasteboard.setString(out)}/><Button title="清屏" disabled={!out} action={()=>SO("")}/></HStack><HStack spacing={8}><Button title="上一条" systemImage="chevron.up" disabled={!hist.length||histIndex>=hist.length-1} action={()=>history(1)}/><Button title="下一条" systemImage="chevron.down" disabled={histIndex<0} action={()=>history(-1)}/><Spacer/><Text font="caption" foregroundStyle="secondaryLabel">本次会话历史</Text></HStack><HStack spacing={10}><Text fontDesign="monospaced" foregroundStyle="systemGreen">$</Text><TextField title="输入命令" key={state==="已连接"?"connected":"disconnected"} autofocus={state==="已连接"} value={cmd} onChanged={SC} onSubmit={send} textInputAutocapitalization="never" autocorrectionDisabled={true} disabled={state!=="已连接"}/><Button title="发送" buttonStyle="borderedProminent" disabled={state!=="已连接"} action={send}/></HStack></VStack>
+ <HStack padding={{horizontal:12,vertical:4}}><Text font="caption" foregroundStyle="secondaryLabel">{display.controller?"ANSI · "+display.size:"文本模式 · TERM=dumb"}</Text><Spacer/><Button title={preferAnsi?"改用文本":"改用 ANSI"} disabled={state==="已连接"||state==="连接中"} action={()=>SPA(v=>!v)}/></HStack>{display.notice?<Text font="caption" foregroundStyle="systemOrange">{display.notice}</Text>:null}
+ <TerminalDisplay controller={display.controller} text={display.text} placeholder={state==="连接中"?"正在连接…":"连接后在这里显示终端输出。"}/>
+ <VStack spacing={5} padding={{horizontal:12,vertical:7}} background="secondarySystemBackground"><TerminalControls ready={state==="已连接"} hasOutput={!!display.text||!!display.controller} canPrevious={hist.length>0&&histIndex<hist.length-1} canNext={histIndex>=0} lines={normalizeTerminalInput(cmd).split("\n").length} write={write} arrow={display.arrow} paste={paste} copy={display.copy} clear={display.clear} history={history}/>{inputError?<Text font="caption" foregroundStyle="systemOrange">{inputError}</Text>:null}<HStack spacing={10}><Text fontDesign="monospaced" foregroundStyle="systemGreen">$</Text><TextField title="输入或粘贴多行命令" axis="vertical" key={state==="已连接"?"connected":"disconnected"} autofocus={state==="已连接"&&!display.controller} value={cmd} onChanged={SC} textInputAutocapitalization="never" autocorrectionDisabled={true} disabled={state!=="已连接"}/><Button title="发送" buttonStyle="borderedProminent" disabled={state!=="已连接"} action={send}/></HStack></VStack>
  </VStack></NavigationStack>
 }
 function parentPath(path:string){const parts=path.split("/").filter(Boolean);parts.pop();return "/"+parts.join("/")}
@@ -788,12 +797,14 @@ function RequestPage(){
 }
 
 function Main(){
- const [hosts,SH]=useState(load());const [refresh,RF]=useState(0)
+ const dismiss=Navigation.useDismiss();const [hosts,SH]=useState(load());const [refresh,RF]=useState(0);const [adbError,SAE]=useState("")
  function update(h:Host){const a=load();const next=a.some(x=>x.id===h.id)?a.map(x=>x.id===h.id?h:x):[...a,h];save(next);SH(next);RF(v=>v+1)}
  function remove(id:string){const all=load();const target=all.find(h=>h.id===id);if(!target)return;if(hostResourceBlockers(id).length)throw Error("请先在「审批与任务」关闭终端并清理后台任务");const off=all.map(h=>h.id===id?{...h,mode:"off" as const}:h);save(off);SH(off);if(Keychain.get(credentialKey(target))!=null&&!Keychain.remove(credentialKey(target)))throw Error("credential remove failed");const remaining=off.filter(h=>h.id!==id);save(remaining);try{Storage.set(directoryKey(id),"/")}catch{}SH(remaining);RF(v=>v+1)}
  const routeLock=useRef(false)
+ async function openAdb(){if(routeLock.current)return;routeLock.current=true;SAE("");try{const {AdbDevices}=await import("./adb_page");await Navigation.present({element:<AdbDevices/>,modalPresentationStyle:"fullScreen"})}catch{SAE("ADB 无法打开，请确认 Scripting 支持本地 TCP 接口。")}finally{routeLock.current=false;refreshAll()}}
  async function openRequests(){if(routeLock.current)return;routeLock.current=true;try{await Navigation.present({element:<RequestPage/>,modalPresentationStyle:"fullScreen"})}finally{routeLock.current=false;refreshAll()}}
  function refreshAll(){SH(load());RF(v=>v+1)}
+ useEffect(()=>uiVisibility.subscribe(hidden=>{if(!hidden)refreshAll()}),[])
  async function show(h:Host,route:"terminal"|"files"|"settings"){
   if(routeLock.current)return;routeLock.current=true
   try{const latest=load().find(x=>x.id===h.id);if(!latest)return
@@ -807,11 +818,12 @@ function Main(){
   try{await Navigation.present({element:<EditHost onSave={h=>{update(h);added=h}}/>})}finally{routeLock.current=false;refreshAll()}
   if(added)await show(added,"terminal")
  }
- return <NavigationStack><List preferredColorScheme="dark" navigationTitle="终端" onAppear={()=>{SH(load());RF(v=>v+1)}} toolbar={{cancellationAction:<Button title="退出" action={()=>Script.exit()}/>,confirmationAction:<Button title="添加" systemImage="plus" action={add}/>}}>
+ return <NavigationStack><VStack preferredColorScheme="dark" spacing={0} navigationBarTitleDisplayMode="inline" toolbar={{topBarLeading:<Button title="关闭" action={dismiss}/>,confirmationAction:canMinimize()?<Button title="后台" action={async()=>{if(!await minimizeUI())SAE("最小化未执行")}}/>:undefined}}><HStack alignment="center" padding={{horizontal:20,top:6,bottom:8}}><Text font="largeTitle" fontWeight="bold" frame={{height:44,alignment:"center"}}>终端</Text><Spacer/><Button buttonStyle="plain" action={add}><Image systemName="plus" font={30} fontWeight="medium" foregroundStyle="systemBlue" frame={{width:44,height:44,alignment:"center"}}/></Button></HStack><List onAppear={()=>{SH(load());RF(v=>v+1)}}>
  <Section title={"主机 · "+hosts.length+"  /  已授权 "+hosts.filter(h=>h.mode!=="off").length}>{hosts.length===0?<VStack spacing={10} padding={16}><Image systemName="terminal" font={32} foregroundStyle="secondaryLabel"/><Text font="headline">添加 SSH 主机</Text><Text font="caption" foregroundStyle="secondaryLabel">连接服务器、执行命令和管理远程访问。</Text></VStack>:hosts.map(h=><HostQuickRow key={h.id} h={h} onOpen={route=>show(h,route)}/>)}</Section>
+ <Section title="ADB"><Button buttonStyle="plain" action={openAdb}><HStack spacing={10}><Image systemName="tv" foregroundStyle="systemBlue"/><VStack alignment="leading" spacing={3}><Text font="headline">ADB 设备</Text><Text font="caption" foregroundStyle="secondaryLabel">Android 手机、电视 · 局域网直连</Text></VStack><Spacer/><Image systemName="chevron.right" font="caption" foregroundStyle="secondaryLabel"/></HStack></Button>{adbError?<Text font="caption" foregroundStyle="systemOrange">{adbError}</Text>:null}</Section>
  <Section title="远程请求"><Button buttonStyle="plain" action={openRequests}><HStack spacing={10}><Image systemName="lock.shield" foregroundStyle="systemBlue"/><Text font="headline">审批与任务</Text><Spacer/><Text font="caption" foregroundStyle="secondaryLabel">{requestRows().filter(r=>r.state==="pending"&&Date.now()<r.expires).length+" 待批准"}</Text><Image systemName="chevron.right" font="caption" foregroundStyle="secondaryLabel"/></HStack></Button></Section>
  <Section title="最近活动"><AuditRows key={String(refresh)} hosts={hosts}/><Button title="刷新记录" systemImage="arrow.clockwise" action={()=>{SH(load());RF(v=>v+1)}}/></Section><Section><Text font="caption" foregroundStyle="secondaryLabel">{"运行版本 "+BUILD+" · 审批协议 v"+REQUEST_PROTOCOL}</Text></Section>
- </List></NavigationStack>
+ </List></VStack></NavigationStack>
 }
 function Approve({host,cmd,run,onStart,onResult}:{host:Host,cmd:string,run:()=>Promise<any>,onStart:()=>void,onResult:(result:any)=>void}){
  const dismiss=Navigation.useDismiss()
@@ -838,7 +850,14 @@ function Approve({host,cmd,run,onStart,onResult}:{host:Host,cmd:string,run:()=>P
 }
 async function main(){
  const q=Script.queryParameters??{}
- if(!q.op){await Navigation.present({element:<Main/>,modalPresentationStyle:"fullScreen"});return}
+ if(!q.op){const dispose=installUILifecycle();try{await Navigation.present({element:<Main/>,modalPresentationStyle:"fullScreen",...(canMinimize()?{swipeBackBehavior:"minimize" as const}:{})})}finally{dispose()}return}
+ if(q.op==="lifecycle_ui_test")return lifecycleSelfTest()
+ if(q.op==="terminal_queue_test")return await inputQueueSelfTest()
+ if(q.op==="ansi_selftest")return await (await import("./ansi_surface")).ansiSelfTest()
+ if(q.op==="terminal_text_test")return textTerminalSelfTest()
+ if(q.op==="adb_selftest"){try{return await (await import("./adb")).adbSelfTest()}catch(e){return {ok:false,error:String(e).slice(0,250)}}}
+ if(q.op==="adb_recoverytest"){try{return await (await import("./adb")).adbRecoveryTest()}catch(e){return {ok:false,error:String(e).slice(0,250)}}}
+ if(q.op==="adb_ui_check"){try{const mod=await import("./adb_page");return {ok:typeof mod.AdbDevices==="function"&&typeof mod.AdbTerminal==="function",lazy_import:true}}catch(e){return {ok:false,error:String(e).slice(0,250)}}}
  if(q.op==="retentioncheck"){
  const h:Host={id:"fixture_"+nonce(),name:"fixture",host:"localhost",port:22,user:"u",key:"",auth:"password",mode:"approve"},now=Date.now(),id=nonce()+nonce(),checks:any[]=[]
  const test=(name:string,ok:boolean)=>checks.push({name,ok:!!ok})
@@ -863,6 +882,7 @@ async function main(){
   putRequest(expired);test("expired_clear",forgetRequest(expired)&&!getRequest(id))
   const stale={...base,state:"running" as const,updated:now-190000}
   test("stale_running_retained",!recordCanClear(stale)&&canForgetUncertain(stale))
+  const staleJob:TerminalRequest={...stale,kind:"job_start"};const cleaned=cleanedRecord(staleJob,false);putRequest(cleaned);const status=requestStatus(getRequest(id)!);test("stale_cleanup_keeps_unknown",status.state==="unknown"&&status.remote_state_unknown&&status.job_cleaned&&canForgetUncertain(getRequest(id)!));test("stale_cleanup_removable",forgetUncertain(getRequest(id)!)&&!getRequest(id))
   test("active_running_retained",!recordCanClear({...base,state:"running"})&&!canForgetUncertain({...base,state:"running"}))
   putRequest(base);test("confirmed_delete",forgetRequest(base)&&!getRequest(id))
  }finally{Storage.remove(REQUEST_PREFIX+id)}
@@ -903,7 +923,7 @@ async function main(){
   <VStack spacing={12} padding={16} preferredColorScheme="dark" background="systemBackground" frame={{width:360,height:140}}><HostSummary h={h}/><OutputText value={"Linux debian\nuid=1000(ricci)"}/></VStack>,
   <VStack spacing={12} padding={16} preferredColorScheme="dark" background="systemBackground" frame={{width:360,height:180}}><Field label="主机地址" hint="IP 或主机名" value={h.host} onChanged={()=>{}}/><Picker title="认证方式" pickerStyle="segmented" value="password" onChanged={()=>{}}><Text tag="password">密码</Text><Text tag="ed25519">Ed25519</Text></Picker></VStack>,
   <VStack spacing={8} padding={12} preferredColorScheme="dark" background="systemBackground" frame={{width:360,height:180}}><OutputText value={"terminal-probe\nricci"}/><HStack><Button title="Ctrl-C" buttonStyle="bordered" action={()=>{}}/><Button title="Ctrl-D" buttonStyle="bordered" action={()=>{}}/><Spacer/><Button title="发送" buttonStyle="borderedProminent" action={()=>{}}/></HStack></VStack>
- ];const checks:any[]=[];for(const view of views){try{const image=await ImageRenderer.toPNGData(view);checks.push({ok:!!image,bytes:image?.size??0,...(q.preview==="1"&&image?{png:image.toBase64String()}:{})})}catch(e){checks.push({ok:false,error:String(e)})}}return {ok:checks.every(x=>x.ok),checks}
+ ];const controlProps={ready:true,hasOutput:true,canPrevious:true,canNext:true,lines:3,write:()=>{},arrow:()=>{},paste:()=>{},copy:()=>{},clear:()=>{},history:()=>{}};views.push(<VStack padding={12} background="systemBackground" preferredColorScheme="dark" frame={{width:360,height:100}}><TerminalControls {...controlProps}/></VStack>,<VStack padding={12} background="systemBackground" preferredColorScheme="dark" frame={{width:360,height:190}}><TerminalControls {...controlProps} initialExpanded={true}/></VStack>);const checks:any[]=[];for(const view of views){try{const image=await ImageRenderer.toPNGData(view);checks.push({ok:!!image,bytes:image?.size??0,...(q.preview==="1"&&image?{png:image.toBase64String()}:{})})}catch(e){checks.push({ok:false,error:String(e)})}}return {ok:checks.every(x=>x.ok),checks}
  }
  if(q.op==="ptytest"){
  const h:Host={id:"fixture_"+nonce(),name:"fixture",host:"localhost",port:22,user:"u",key:"",auth:"password",mode:"approve"},id=nonce()+nonce(),checks:any[]=[]

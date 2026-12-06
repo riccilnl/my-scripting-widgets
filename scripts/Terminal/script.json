@@ -1,7 +1,7 @@
 {
   "name": "Terminal",
-  "version": "0.4.9",
-  "description": "SSH terminal and authorized MCP command runner",
+  "version": "0.6.6",
+  "description": "SSH and ADB terminal with authorized MCP command runner",
   "icon": "terminal",
   "color": "rgba(0, 122, 255, 1.00)",
   "runInApp": true,
@@ -11,8 +11,8 @@
     "en": "Terminal"
   },
   "localizedDescriptions": {
-    "zh": "SSH 主机管理、交互终端与受控远程命令",
-    "en": "SSH hosts, interactive terminal and authorized remote commands"
+    "zh": "SSH 主机、ADB 设备、交互终端与受控远程命令",
+    "en": "SSH hosts, ADB devices, interactive terminal and authorized remote commands"
   },
   "entry": "index.tsx",
   "remoteResource": {
