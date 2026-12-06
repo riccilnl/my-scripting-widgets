@@ -15,6 +15,7 @@ import type { KeyDefinition } from "./contracts/key";
 import type { ChineseLayoutId, KeyboardRuntimeSettings } from "./contracts/preferences";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
+import { hostInputKind, hostReturnKey } from "./keyboard/runtime/HostInputTraits";
 import { recordClipboardText } from "./keyboard/runtime/AuxiliaryStorage";
 import { FROZEN_NUMERIC_SYMBOLS } from "./layout/numeric";
 import { FROZEN_COMMON_SYMBOLS, FROZEN_SYMBOL_CATEGORIES } from "./layout/symbols";
@@ -46,7 +47,7 @@ import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordi
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
 import { clearKeyboardActionQueue, dispatchKeyboardAction } from "./keyboard/input/actionQueue";
 import { executeUnreadyInputFallback } from "./keyboard/input/UnreadyInputFallback";
-import { createT9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
+import { createT9ProbeDiagnostics, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
 import { executeHostCommand, isHostCommand } from "./keyboard/toolbar/hostCommand";
 import { KeyboardEditController } from "./keyboard/edit/EditController";
@@ -62,7 +63,7 @@ import {
   type KeyboardKeyCatalog
 } from "./keyboard/layout/KeyCatalog";
 
-const EXPANDED_CANDIDATE_BATCH = 96;
+const EXPANDED_CANDIDATE_BATCH = 32;
 const EDIT_EFFECTS = { clipboardText: recordClipboardText } as const;
 
 function keyboardBackgroundStyle(style: SkinShapeStyle): SkinShapeStyle {
@@ -103,6 +104,7 @@ function KeyboardRoot(props: {
   const metricsResolverRef = useRef<ReturnType<typeof createKeyboardMetricsResolver> | null>(null);
   if (!metricsResolverRef.current) metricsResolverRef.current = createKeyboardMetricsResolver();
   const engineRef = useRef<RimeEngine | null>(null);
+  const touchDiagnosticsRef = useRef<T9ProbeDiagnostics | null>(null);
   const controllerRef = useRef<InputController | null>(null);
   const rimeFailedRef = useRef(false);
   const candidateStoreRef = useRef<CandidateViewStore | null>(null);
@@ -115,6 +117,7 @@ function KeyboardRoot(props: {
   if (!editControllerRef.current) editControllerRef.current = new KeyboardEditController();
   const editController = editControllerRef.current;
   const markedTextActiveRef = useRef(false);
+  const lastT9ActiveRef = useRef(false);
 
   const initialSettings = props.initialSettings;
   const showToolbar = initialSettings.showToolbar;
@@ -145,13 +148,19 @@ function KeyboardRoot(props: {
   // Only root-level space-gesture thresholds 0, 1, 2, 3+ need a rerender.
   // Candidate texts and highlight are published to the separate candidate bar.
   const [candidateActionCount, setCandidateActionCount] = useState(0);
-  const [asciiMode, setAsciiMode] = useState(false);
+  const traits = CustomKeyboard.useTraits();
+  const hostKind = hostInputKind(traits?.keyboardType);
+  const appliedHostKindRef = useRef(hostKind);
+  const [hostAscii, setHostAscii] = useState(hostKind === "ascii");
+  const hostAsciiRef = useRef(hostKind === "ascii");
+  const [rimeAsciiMode, setAsciiMode] = useState(false);
+  const asciiMode = hostAscii || rimeAsciiMode;
   const [shifted, setShifted] = useState(false);
   const shiftedRef = useRef(false);
   const [capsLocked, setCapsLocked] = useState(false);
   const capsLockedRef = useRef(false);
   const lastShiftTapRef = useRef(0);
-  const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>("main");
+  const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
   const effectiveLayout = asciiMode ? "qwerty" : chineseLayoutRef.current;
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
@@ -160,8 +169,25 @@ function KeyboardRoot(props: {
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
+  const [expandedRevision, setExpandedRevision] = useState(-1);
   const expandedLoadLimitRef = useRef(EXPANDED_CANDIDATE_BATCH);
   const expandedLoadTriggerCountRef = useRef(-1);
+
+  useEffect(() => {
+    if (appliedHostKindRef.current === hostKind || compositionActive || engineRef.current?.hasComposition()) return;
+    appliedHostKindRef.current = hostKind;
+    const nextAscii = hostKind === "ascii";
+    hostAsciiRef.current = nextAscii;
+    setHostAscii(nextAscii);
+    setSurfaceLayer(hostKind === "numeric" ? "numeric" : "main");
+    setAuxiliarySurface(null);
+    resetExpandedCandidates();
+    shiftedRef.current = false;
+    capsLockedRef.current = false;
+    lastShiftTapRef.current = 0;
+    setShifted(false);
+    setCapsLocked(false);
+  }, [hostKind, compositionActive]);
 
   if (startupRenderMarked.current === "started") {
     props.startupTrace?.mark("ui.root.hooksReady");
@@ -175,6 +201,7 @@ function KeyboardRoot(props: {
     const chineseLayout = chineseLayoutRef.current;
     const preferredSchemaId = initialSettings.schemes[chineseLayout];
     const t9ProbeDiagnostics = chineseLayout === "t9" ? createT9ProbeDiagnostics() : null;
+    touchDiagnosticsRef.current = t9ProbeDiagnostics;
 
     void prepareKeyboardRimeRuntime({
       chineseLayout,
@@ -211,6 +238,7 @@ function KeyboardRoot(props: {
       disposed = true;
       startupTrace?.finish("cancelled");
       controllerRef.current = null;
+      touchDiagnosticsRef.current = null;
       t9ProbeDiagnostics?.flush();
       candidateStore.dispose();
       t9PinyinStore.dispose();
@@ -243,30 +271,40 @@ function KeyboardRoot(props: {
     expandedLoadTriggerCountRef.current = -1;
   }
 
-  function publish(snapshot: RimeSnapshot) {
-    const context = snapshot.context;
-    const nextPreedit = context?.preedit ?? "";
-    setCompositionActive(Boolean(nextPreedit));
-    const nextCandidates = currentPageEntries(context);
-    candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-    // Preserve swipe-up (>1) and swipe-down (>2) availability on the space key.
-    setCandidateActionCount(Math.min(3, nextCandidates.length));
-
+  function publish(snapshot: RimeSnapshot, finalStep = true) {
     const engine = engineRef.current;
-    // F23 is essential after mutations, but the same mode/schema should not
-    // be re-read just to derive the visible preedit later in this publish.
-    const t9Active = Boolean(engine && !engine.asciiMode && engine.isT9BridgeTargetSchema());
-    let t9Options: string[] = [];
-    if (t9Active && engine) t9Options = engine.queryT9PinyinOptions();
-    // Nine-key pinyin choices only repaint their own subscribed column.
-    // Rendering the root again on each choice list change recreates unaffected key rows.
-    t9PinyinStore.publish(t9Options);
+    const t9Active = Boolean(engine && !hostAsciiRef.current && !engine.asciiMode && engine.isT9BridgeTargetSchema());
+    // F23 may reconcile constraints and refresh Rime's menu. Publish only
+    // the final context, preserving the commit already drained by the mutation.
+    // Probe after real composition changes, including the transition back to
+    // idle (which clears bridge constraints). Idle-to-idle needs no Lua work.
+    const needsProbe = Boolean(finalStep && t9Active && engine &&
+      (!lastT9ActiveRef.current || snapshot.context?.preedit || t9PinyinStore.getSnapshot().compositionActive));
+    if (finalStep) lastT9ActiveRef.current = t9Active;
+    const t9Options = needsProbe && engine ? engine.queryT9PinyinOptions() : [];
+    const context = needsProbe && engine ? engine.peek().context : snapshot.context;
+    snapshot = { context, commit: snapshot.commit };
+    const nextPreedit = context?.preedit ?? "";
+    if (finalStep) {
+      setCompositionActive(Boolean(nextPreedit));
+      const nextCandidates = currentPageEntries(context);
+      candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
+      setCandidateActionCount(Math.min(3, nextCandidates.length));
 
-    if (!nextPreedit) {
-      resetExpandedCandidates();
+      const active = Boolean(t9Active && nextPreedit);
+      const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
+      t9PinyinStore.publish({
+        options: active ? t9Options : [],
+        ...constraints,
+        compositionActive: active,
+        canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
+        revision: candidateStore.getSnapshot().revision
+      });
+
+      if (!nextPreedit || candidateExpanded) resetExpandedCandidates();
     }
 
-    const visiblePreedit = t9Active
+    const visiblePreedit = finalStep && t9Active
       ? t9DisplayedPreedit(nextPreedit, t9Options)
       : nextPreedit;
     markedTextActiveRef.current = applyRimeHostText({
@@ -280,7 +318,7 @@ function KeyboardRoot(props: {
       insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
       host: CustomKeyboard
     });
-    if (engine) setAsciiMode(engine.asciiMode);
+    if (finalStep && engine) setAsciiMode(engine.asciiMode);
   }
 
   function dispatch(command: KeyboardCommand) {
@@ -318,9 +356,24 @@ function KeyboardRoot(props: {
     if (command.type === "insertLiteral" && surfaceLayer === "symbols") {
       setRecentSymbols((history) => rememberRecentSymbol(history, command.text));
     }
+    // An explicit language-key press leaves host-only ASCII mode. Only
+    // toggle the native session if it was itself in ASCII.
+    if (command.type === "toggleAscii" && hostAsciiRef.current) {
+      hostAsciiRef.current = false;
+      setHostAscii(false);
+      setSurfaceLayer("main");
+      if (!engineRef.current?.asciiMode) {
+        shiftedRef.current = false;
+        capsLockedRef.current = false;
+        lastShiftTapRef.current = 0;
+        setShifted(false);
+        setCapsLocked(false);
+        return;
+      }
+    }
     const controller = controllerRef.current;
     if (!controller) {
-      const handled = executeUnreadyInputFallback(command, rimeFailedRef.current, {
+      const handled = executeUnreadyInputFallback(command, rimeFailedRef.current || hostAsciiRef.current, {
         insertText: (text) => editController.insertTextReplacingSelectAll(text),
         deleteBackward: () => {
           if (!editController.consumeSelectionForDeletion()) CustomKeyboard.deleteBackward();
@@ -335,12 +388,14 @@ function KeyboardRoot(props: {
     const effect = controller.dispatch(command, {
       shifted: shiftedRef.current,
       capsLocked: capsLockedRef.current,
-      lastShiftTapAt: lastShiftTapRef.current
+      lastShiftTapAt: lastShiftTapRef.current,
+      forceAscii: hostAsciiRef.current
     });
     if (effect.steps) {
-      for (const step of effect.steps) {
+      for (let index = 0; index < effect.steps.length; index++) {
+        const step = effect.steps[index];
         if (step.insertText) editController.insertTextReplacingSelectAll(step.insertText);
-        publish(step.snapshot);
+        publish(step.snapshot, index === effect.steps.length - 1);
       }
     } else if (effect.insertText) {
       editController.insertTextReplacingSelectAll(effect.insertText);
@@ -368,13 +423,13 @@ function KeyboardRoot(props: {
     if (!effect.steps && command.type !== "toggleShift") publish(effect.snapshot);
   }
 
-  function moveSpaceDrag(steps: number) {
+  function moveSpaceDrag(steps: number, mode: "candidate" | "cursor") {
     const requested = Math.trunc(steps);
     if (requested === 0) return;
 
-    if (compositionActive && candidateActionCount > 0) {
+    if (mode === "candidate") {
       const engine = engineRef.current;
-      if (!engine) return;
+      if (!engine || !engine.hasComposition()) return;
       const result = engine.moveHighlightedCandidate(requested);
       if (result.movedSteps === 0) return;
       playKeyboardHaptic(hapticsEnabled);
@@ -382,6 +437,9 @@ function KeyboardRoot(props: {
       return;
     }
 
+    // Never move the host cursor through a composition created by another
+    // finger while this cursor gesture is in flight.
+    if (engineRef.current?.hasComposition()) return;
     const before = CustomKeyboard.textBeforeCursor ?? "";
     const after = CustomKeyboard.textAfterCursor ?? "";
     const available = requested < 0 ? before.length : after.length;
@@ -400,9 +458,29 @@ function KeyboardRoot(props: {
     dispatchKeyboardAction(() => dispatch(command));
   }
 
-  function pressT9Pinyin(option: string) {
-    playKeyboardHaptic(hapticsEnabled);
-    dispatchKeyboardAction(() => selectT9Pinyin(option));
+  function pressT9Pinyin(option: string, revision: number) {
+    dispatchKeyboardAction(() => {
+      const current = t9PinyinStore.getSnapshot();
+      if (current.revision !== revision || candidateStore.getSnapshot().revision !== revision ||
+          !current.compositionActive || !current.options.includes(option)) return;
+      playKeyboardHaptic(hapticsEnabled);
+      selectT9Pinyin(option);
+    });
+  }
+
+  function undoT9Pinyin(revision: number) {
+    dispatchKeyboardAction(() => {
+      const current = t9PinyinStore.getSnapshot();
+      const engine = engineRef.current;
+      if (!engine || engine.asciiMode || !engine.isT9BridgeTargetSchema() ||
+          current.revision !== revision || candidateStore.getSnapshot().revision !== revision ||
+          (!current.partial && current.selected.length === 0)) return;
+      const result = engine.undoT9Selection();
+      if (result.consumed) {
+        playKeyboardHaptic(hapticsEnabled);
+        publish(result);
+      }
+    });
   }
 
   function pressRimeText(text: string) {
@@ -418,10 +496,10 @@ function KeyboardRoot(props: {
     dispatch({ type: "rimeText", text });
   }
 
-  function selectCandidate(index: number) {
+  function selectCandidate(index: number, revision: number) {
     dispatchKeyboardAction(() => {
       const engine = engineRef.current;
-      if (!engine) return;
+      if (!engine || revision !== candidateStore.getSnapshot().revision) return;
       playKeyboardHaptic(hapticsEnabled);
       resetExpandedCandidates();
       publish(engine.selectCandidate(index));
@@ -430,17 +508,33 @@ function KeyboardRoot(props: {
 
   function selectT9Pinyin(option: string) {
     const engine = engineRef.current;
-    if (!engine || asciiMode || effectiveLayout !== "t9") return;
+    if (!engine || hostAsciiRef.current || engine.asciiMode || !engine.isT9BridgeTargetSchema()) return;
     const result = engine.selectT9Pinyin(option);
     if (result.consumed) publish(result);
+  }
+
+  function candidateMenuStillMatches(engine: RimeEngine): boolean {
+    const published = candidateStore.getSnapshot();
+    const context = engine.peek().context;
+    const live = currentPageEntries(context);
+    return published.highlightedIndex === Math.max(0, context?.menu?.highlightedIndex ?? 0) &&
+      live.length === published.candidates.length &&
+      live.every((entry, index) => entry.originalIndex === published.candidates[index].originalIndex &&
+        entry.candidate.text === published.candidates[index].candidate.text);
   }
 
   function openExpandedCandidates() {
     const engine = engineRef.current;
     if (!engine) return false;
     const batch = engine.collectCandidateBatch(EXPANDED_CANDIDATE_BATCH);
+    if (!candidateMenuStillMatches(engine)) {
+      resetExpandedCandidates();
+      publish(engine.peek());
+      return false;
+    }
     expandedLoadLimitRef.current = EXPANDED_CANDIDATE_BATCH;
     expandedLoadTriggerCountRef.current = -1;
+    setExpandedRevision(candidateStore.getSnapshot().revision);
     setExpandedCandidates(batch.items);
     setExpandedHasMore(batch.hasMore);
     return batch.items.length > 0;
@@ -456,7 +550,8 @@ function KeyboardRoot(props: {
 
   function loadMoreExpandedCandidates() {
     const engine = engineRef.current;
-    if (!engine || !candidateExpanded || !expandedHasMore) return;
+    if (!engine || !candidateExpanded || !expandedHasMore ||
+        expandedRevision !== candidateStore.getSnapshot().revision) return;
     const currentCount = expandedCandidates.length;
     if (expandedLoadTriggerCountRef.current === currentCount) return;
     expandedLoadTriggerCountRef.current = currentCount;
@@ -465,6 +560,11 @@ function KeyboardRoot(props: {
     // Native Rime pages still need traversing, but avoid rebuilding all
     // previously rendered candidate wrappers on every incremental load.
     const batch = engine.collectCandidateBatch(nextLimit, currentCount);
+    if (!candidateMenuStillMatches(engine)) {
+      resetExpandedCandidates();
+      publish(engine.peek());
+      return;
+    }
     expandedLoadLimitRef.current = nextLimit;
     const madeProgress = batch.items.length > 0;
     setExpandedHasMore(batch.hasMore && madeProgress);
@@ -491,7 +591,7 @@ function KeyboardRoot(props: {
     return (
       <KeyView
         key={definition.id}
-        definition={definition}
+        definition={hostReturnKey(definition, traits?.returnKeyType, compositionActive)}
         preferences={keyFacePreferences}
         actionHints={keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined}
         skin={skin}
@@ -510,12 +610,16 @@ function KeyboardRoot(props: {
             stepSize: compositionActive && candidateActionCount > 0
               ? SPACE_CANDIDATE_DRAG_STEP
               : SPACE_CURSOR_DRAG_STEP,
-            onSteps: (steps: number) => dispatchKeyboardAction(() => moveSpaceDrag(steps))
+            onSteps: (steps: number) => dispatchKeyboardAction(() => moveSpaceDrag(steps,
+              compositionActive && candidateActionCount > 0 ? "candidate" : "cursor"))
           }
           : undefined}
         repeatBackspace={definition.actions.tap.type === "backspace"}
         keyPopupEnabled={keyPopupEnabled}
         onTouchStart={() => playKeyboardHaptic(hapticsEnabled)}
+        onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
+          ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
+          : undefined}
         onCommand={executeKeyCommand}
       />
     );
@@ -665,6 +769,7 @@ function KeyboardRoot(props: {
                 width={metrics.t9.leftWidth}
                 height={metrics.t9.panelHeight}
                 onSelect={pressT9Pinyin}
+                onUndo={undoT9Pinyin}
                 onPunctuation={pressRimeText}
               />
             </VStack>
@@ -709,7 +814,7 @@ function KeyboardRoot(props: {
           )}
           <ZStack frame={{ width: metrics.t9.rightWidth, height: enterTouchHeight, alignment: "topLeading" as any }}>
             <KeyView
-              definition={keyCatalog.t9.enter}
+              definition={hostReturnKey(keyCatalog.t9.enter, traits?.returnKeyType, compositionActive)}
               preferences={keyFacePreferences}
               skin={skin}
               colors={colors}
@@ -723,6 +828,9 @@ function KeyboardRoot(props: {
               asciiMode={asciiMode}
               keyPopupEnabled={keyPopupEnabled}
               onTouchStart={() => playKeyboardHaptic(hapticsEnabled)}
+        onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
+          ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
+          : undefined}
               onCommand={executeKeyCommand}
             />
           </ZStack>
@@ -972,7 +1080,7 @@ function KeyboardRoot(props: {
                     width={metrics.width}
                     height={metrics.bodyHeight}
                     hasMore={expandedHasMore}
-                    onSelect={selectCandidate}
+                    onSelect={(index) => selectCandidate(index, expandedRevision)}
                     onLoadMore={loadMoreExpandedCandidates}
                   />
                 )

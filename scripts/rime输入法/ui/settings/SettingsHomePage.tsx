@@ -1,4 +1,5 @@
 import {
+  Button,
   List,
   NavigationLink,
   Picker,
@@ -31,6 +32,7 @@ import { ClipboardSettingsPage } from "./ClipboardSettingsPage";
 import { CommonPhrasesSettingsPage } from "./CommonPhrasesSettingsPage";
 import { WanxiangManagerPage } from "./WanxiangManagerPage";
 import { StartupDiagnosticsPage } from "./StartupDiagnosticsPage";
+import { deployWanxiangRime } from "../../settings/wanxiang/WanxiangInstall";
 
 function availableFor(
   layout: ChineseLayoutId,
@@ -45,6 +47,21 @@ export function SettingsHomePage() {
   const [schemes, setSchemes] = useState<SchemePreferences>({ ...initial.schemes });
   const [installedSchemes, setInstalledSchemes] = useState<RimeSchemeDescriptor[]>([]);
   const [schemeStatus, setSchemeStatus] = useState("读取可用方案中…");
+  const [deploying, setDeploying] = useState(false);
+  const [deployStatus, setDeployStatus] = useState("");
+
+  async function deployRime() {
+    if (deploying) return;
+    setDeploying(true);
+    try {
+      await deployWanxiangRime(setDeployStatus);
+      setDeployStatus("部署完成。重新唤起键盘即可使用。");
+    } catch (error) {
+      setDeployStatus("部署失败：" + String((error as Error)?.message ?? error));
+    } finally {
+      setDeploying(false);
+    }
+  }
 
   useEffect(() => {
     let disposed = false;
@@ -171,7 +188,9 @@ export function SettingsHomePage() {
       <Section header={<Text>其他</Text>}>
         <NavigationLink title="功能指令" destination={<FunctionInstructionsPage />} />
         <NavigationLink title="性能诊断" destination={<StartupDiagnosticsPage />} />
-        <Text>Rime部署</Text>
+        <Button title={deploying ? "正在部署 Rime…" : "部署 Rime"} disabled={deploying}
+          action={() => { void deployRime(); }} />
+        {deployStatus ? <Text foregroundStyle="secondaryLabel">{deployStatus}</Text> : null}
       </Section>
     </List>
   );

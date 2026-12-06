@@ -28,7 +28,8 @@ type Props = {
   width: number;
   expanded: boolean;
   height: number;
-  onSelect: (originalIndex: number) => void;
+  onSelect: (originalIndex: number, revision: number) => void;
+  revision: number;
   onToggleExpanded: () => void;
   onDismissKeyboard: () => void;
   onCommand: (command: KeyboardCommand) => void;
@@ -64,6 +65,7 @@ export function CandidateBar(props: Props) {
       : "chevron.down.circle"
     : "keyboard.chevron.compact.down";
   const candidateScrollProxyRef = useRef<any>(null);
+  const userScrollingRef = useRef(false);
   const candidateScrollTimerRef = useRef<any>(null);
   const highlightedEntry = props.candidates[props.highlightedIndex];
   const highlightedKey = highlightedEntry
@@ -75,10 +77,10 @@ export function CandidateBar(props: Props) {
       clearTimeout(candidateScrollTimerRef.current);
       candidateScrollTimerRef.current = null;
     }
-    if (!highlightedKey) return;
+    if (!highlightedKey || userScrollingRef.current) return;
     candidateScrollTimerRef.current = setTimeout(() => {
       candidateScrollTimerRef.current = null;
-      candidateScrollProxyRef.current?.scrollTo(highlightedKey, "center");
+      if (!userScrollingRef.current) candidateScrollProxyRef.current?.scrollTo(highlightedKey, "center");
     }, 0);
     return () => {
       if (candidateScrollTimerRef.current != null) {
@@ -136,6 +138,13 @@ export function CandidateBar(props: Props) {
                     scrollEdgeEffectHidden={true}
                     axes="horizontal"
                     scrollIndicator="hidden"
+                    onScrollPhaseChange={(_, next) => {
+                      userScrollingRef.current = next === "tracking" || next === "interacting" || next === "decelerating";
+                      if (userScrollingRef.current && candidateScrollTimerRef.current != null) {
+                        clearTimeout(candidateScrollTimerRef.current);
+                        candidateScrollTimerRef.current = null;
+                      }
+                    }}
                     frame={{ width: centerWidth, height: props.height }}
                     background={edgeHitSurface as any}
                     contentShape="rect"
@@ -159,7 +168,7 @@ export function CandidateBar(props: Props) {
                         return (
                           <Button
                             key={candidateKey}
-                            action={() => props.onSelect(entry.originalIndex)}
+                            action={() => props.onSelect(entry.originalIndex, props.revision)}
                             buttonStyle="plain"
                             frame={{ minWidth: cellMinWidth, height: props.height }}
                             contentShape="rect"

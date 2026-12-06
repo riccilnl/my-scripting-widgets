@@ -22,3 +22,35 @@ export function currentPageEntries(context: Rime.Context | null): CandidateEntry
     originalIndex: base + index
   }));
 }
+
+export type CandidateRow = {
+  key: number;
+  cells: Array<{ entry: CandidateEntry; slots: number }>;
+  usedSlots: number;
+};
+
+/** Preserve native candidate order; use more columns for longer labels. */
+export function packCandidateRows(
+  entries: readonly CandidateEntry[], width: number, fontSize: number, padding: number
+): CandidateRow[] {
+  const columns = candidateColumnCount(width);
+  const slotWidth = Math.max(1, width / columns);
+  const result: CandidateRow[] = [];
+  let row: CandidateRow | null = null;
+  for (const entry of entries) {
+    const chars = Array.from(firstDisplayLine(entry.candidate.text));
+    const measured = chars.reduce((sum, ch) => sum + (ch.charCodeAt(0) <= 127 ? 0.62 : 1), 0) * fontSize;
+    const slots = Math.min(columns, Math.max(1, Math.ceil((measured + padding) / slotWidth)));
+    if (!row || row.usedSlots + slots > columns) {
+      row = { key: entry.originalIndex, cells: [], usedSlots: 0 };
+      result.push(row);
+    }
+    row.cells.push({ entry, slots });
+    row.usedSlots += slots;
+  }
+  return result;
+}
+
+export function candidateColumnCount(width: number): number {
+  return Math.max(1, Math.min(4, Math.floor(width / 58)));
+}

@@ -31,6 +31,7 @@ import {
 import { createSpaceDragController } from "../input/SpaceDragController";
 import { createNativeTouchAdapter, type NativeKeyTouchEvent } from "../input/NativeTouchAdapter";
 import type { ScriptingNativeTouchViewProps } from "../input/ScriptingNativeTouchTypes";
+import { t9ProbeNow, type NativeTouchTiming } from "../runtime/T9ProbeDiagnostics";
 import { keyPressVisualState } from "../feedback/keyPressVisual";
 import { projectBaseKeyFace } from "../keyface/BaseKeyFaceProjector";
 
@@ -59,13 +60,16 @@ type Props = {
   repeatBackspace?: boolean;
   keyPopupEnabled: boolean;
   onTouchStart?: () => void;
+  onNativeTiming?: (timing: NativeTouchTiming) => void;
   onCommand: (command: KeyboardCommand, options?: { feedback?: boolean }) => void;
 };
 
 function dragTranslation(details: any): TouchTranslation {
   return {
     dx: Number(details?.translation?.width ?? 0),
-    dy: Number(details?.translation?.height ?? 0)
+    dy: Number(details?.translation?.height ?? 0),
+    vx: Number(details?.velocity?.width ?? 0),
+    vy: Number(details?.velocity?.height ?? 0)
   };
 }
 
@@ -109,13 +113,19 @@ export function KeyView(props: Props) {
   const longPressTimerRef = useRef<any>(null);
   const actionsRef = useRef(definition.actions);
   const horizontalDragRef = useRef(props.horizontalDrag);
+  const activeHorizontalDragRef = useRef<typeof props.horizontalDrag>(undefined);
   const onCommandRef = useRef(props.onCommand);
   const onTouchStartRef = useRef(props.onTouchStart);
+  const nativeTimingRef = useRef(props.onNativeTiming);
+  nativeTimingRef.current = props.onNativeTiming;
   actionsRef.current = definition.actions;
   horizontalDragRef.current = props.horizontalDrag;
   onCommandRef.current = props.onCommand;
   onTouchStartRef.current = props.onTouchStart;
-  if (!machineRef.current) machineRef.current = createTouchIntentMachine();
+  if (!machineRef.current) machineRef.current = createTouchIntentMachine({
+    adaptiveSwipe: USE_NATIVE_KEY_TOUCH && definition.semantic.kind === "t9",
+    supportsSwipe: (gesture) => Boolean(actionsRef.current[gesture])
+  });
   if (!spaceDragRef.current) spaceDragRef.current = createSpaceDragController();
   if (!backspaceRepeatRef.current) backspaceRepeatRef.current = createBackspaceRepeatController();
   const pressVisual = keyPressVisualState(pressed, skin.visuals.keyPressScale);
@@ -215,7 +225,7 @@ export function KeyView(props: Props) {
         const spaceDrag = spaceDragRef.current;
         if (!machine || !spaceDrag) return;
         const translation = dragTranslation(details);
-        const horizontalDrag = horizontalDragRef.current;
+        const horizontalDrag = activeHorizontalDragRef.current;
 
         if (horizontalDrag && spaceDrag.isConsumed()) {
           const drag = spaceDrag.update(translation, horizontalDrag.stepSize);
@@ -231,20 +241,22 @@ export function KeyView(props: Props) {
         if (machine.begin()) {
           setPressedVisual(true);
           onTouchStartRef.current?.();
+          activeHorizontalDragRef.current = horizontalDragRef.current;
           spaceDrag.begin();
           scheduleLongPress();
           scheduleBackspaceRepeatStart();
           backspaceRepeatConsumedRef.current = false;
         }
 
-        if (horizontalDrag) {
-          const drag = spaceDrag.update(translation, horizontalDrag.stepSize);
+        const activeDrag = activeHorizontalDragRef.current;
+        if (activeDrag) {
+          const drag = spaceDrag.update(translation, activeDrag.stepSize);
           if (drag.consumed) {
             clearLongPressTimer();
             clearBackspaceRepeatStartTimer();
             stopBackspaceRepeat();
             machine.cancel();
-            if (drag.steps !== 0) horizontalDrag.onSteps(drag.steps);
+            if (drag.steps !== 0) activeDrag.onSteps(drag.steps);
             return;
           }
         }
@@ -254,7 +266,8 @@ export function KeyView(props: Props) {
         if (snapshot.state !== "pending" || !snapshot.longPressEligible) {
           clearLongPressTimer();
         }
-        if (snapshot.state !== "pending" || snapshot.exceededSwipeThreshold) {
+        if (snapshot.state !== "pending" || snapshot.exceededSwipeThreshold ||
+            (props.repeatBackspace && shouldCancelBackspaceRepeat(details))) {
           clearBackspaceRepeatStartTimer();
         }
   }
@@ -267,7 +280,8 @@ export function KeyView(props: Props) {
         const spaceDrag = spaceDragRef.current;
         if (!machine || !spaceDrag) return;
         const translation = dragTranslation(details);
-        const horizontalDrag = horizontalDragRef.current;
+        const horizontalDrag = activeHorizontalDragRef.current;
+        activeHorizontalDragRef.current = undefined;
 
         if (backspaceRepeatConsumedRef.current) {
           backspaceRepeatConsumedRef.current = false;
@@ -301,6 +315,7 @@ export function KeyView(props: Props) {
     backspaceRepeatConsumedRef.current = false;
     machineRef.current?.cancel();
     spaceDragRef.current?.reset();
+    activeHorizontalDragRef.current = undefined;
     setPressedVisual(false);
   }
 
@@ -317,11 +332,28 @@ export function KeyView(props: Props) {
       moved: (event) => nativeCallbacksRef.current.moved(event),
       ended: (event) => nativeCallbacksRef.current.ended(event),
       cancelled: () => nativeCallbacksRef.current.cancelled()
-    }, props.repeatBackspace ? BACKSPACE_REPEAT_SAFETY_DURATION + 100 : undefined);
+    }, props.repeatBackspace ? BACKSPACE_LONG_PRESS_DURATION + BACKSPACE_REPEAT_SAFETY_DURATION + 100 : undefined);
   }
   const nativeTouchProps: ScriptingNativeTouchViewProps = useMemo(() => ({
     onTouchGesture: {
-      onEvent: (event: NativeKeyTouchEvent) => nativeTouchAdapterRef.current?.receive(event)
+      onEvent: (event: NativeKeyTouchEvent) => {
+        const observe = nativeTimingRef.current;
+        if (!observe || event.phase === "moved") {
+          nativeTouchAdapterRef.current?.receive(event);
+          return;
+        }
+        const started = t9ProbeNow();
+        try { nativeTouchAdapterRef.current?.receive(event); }
+        finally {
+          // Uptime timestamps share a native clock; JS uses only its own elapsed time.
+          try { observe({
+            phase: event.phase,
+            deliveryMs: event.receivedAt - event.timestamp,
+            nativeMs: event.dispatchAt - event.receivedAt,
+            jsMs: Math.max(0, t9ProbeNow() - started)
+          }); } catch {}
+        }
+      }
     }
   }), []);
   // Keep DragGesture on iOS 17 only. Never attach both gesture systems.

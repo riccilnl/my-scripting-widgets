@@ -9,7 +9,15 @@ const FILTER_COMPONENT = "lua_filter@*t9_bridge*filter";
 const PROCESSOR_PATCH_PREFIX = "engine/processors/@before ";
 const FILTER_PATCH_PREFIX = "engine/filters/@before ";
 const RUNTIME_MARKER_KEY = "rime_input_method_t9_bridge_runtime_v1";
-const RUNTIME_MARKER_VERSION = 1;
+const RUNTIME_MARKER_VERSION = 2;
+// Detect bundled Lua changes even when the installed files have not changed.
+function assetFingerprint(): string {
+  let hash = 2166136261;
+  for (let i = 0; i < T9_BRIDGE_LUA.length; i++) {
+    hash = Math.imul(hash ^ T9_BRIDGE_LUA.charCodeAt(i), 16777619);
+  }
+  return `${T9_BRIDGE_LUA.length}:${(hash >>> 0).toString(16)}`;
+}
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
 export type T9BridgeRuntimeResult = {
@@ -24,6 +32,7 @@ type FileStamp = {
 
 type RuntimeMarker = {
   version: number;
+  asset: string;
   lua: FileStamp;
   custom: FileStamp;
 };
@@ -48,7 +57,7 @@ function readRuntimeMarker(): RuntimeMarker | null {
       ? storage.getString(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
       : null;
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION) return null;
+    if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION || value.asset !== assetFingerprint()) return null;
     const lua = value.lua;
     const custom = value.custom;
     if (!lua || !custom) return null;
@@ -56,6 +65,7 @@ function readRuntimeMarker(): RuntimeMarker | null {
     if (!Number.isFinite(custom.size) || !Number.isFinite(custom.modificationDate)) return null;
     return {
       version: RUNTIME_MARKER_VERSION,
+      asset: value.asset,
       lua: { size: Number(lua.size), modificationDate: Number(lua.modificationDate) },
       custom: { size: Number(custom.size), modificationDate: Number(custom.modificationDate) }
     };
@@ -231,7 +241,7 @@ function ensureRegistration(customText: string): { changed: boolean; text: strin
   };
 }
 
-export async function prepareT9BridgeRuntime(trace?: StartupTrace | null): Promise<T9BridgeRuntimeResult> {
+export async function prepareT9BridgeRuntime(trace?: StartupTrace | null, options?: { forceDeploy?: boolean }): Promise<T9BridgeRuntimeResult> {
   const fm = (globalThis as any).FileManager;
   const rime = (globalThis as any).Rime;
   if (!fm || !rime) return { ready: false, changed: false };
@@ -253,7 +263,7 @@ export async function prepareT9BridgeRuntime(trace?: StartupTrace | null): Promi
       fileStamp(fm, luaPath),
       fileStamp(fm, customPath)
     ]);
-    if (sameStamp(luaStamp, marker.lua) && sameStamp(customStamp, marker.custom)) {
+    if (!options?.forceDeploy && sameStamp(luaStamp, marker.lua) && sameStamp(customStamp, marker.custom)) {
       trace?.mark("t9.fastpath");
       return { ready: true, changed: false };
     }
@@ -280,12 +290,15 @@ export async function prepareT9BridgeRuntime(trace?: StartupTrace | null): Promi
     return { ready: false, changed: false };
   }
 
-  const changed = luaChanged || registration.changed;
-  if (changed) {
+  let changed = luaChanged || registration.changed;
+  // A missing/stale marker may also mean a previous deploy was interrupted
+  // after writing files. Re-deploy before recording a successful marker.
+  if (options?.forceDeploy || changed || !marker || !(sameStamp(await fileStamp(fm, luaPath), marker.lua) && sameStamp(await fileStamp(fm, customPath), marker.custom))) {
     if (typeof rime.deploy !== "function") throw new Error("当前 Scripting Rime API 不支持 deploy，无法启用九键输入桥");
     trace?.mark("t9.deploy.begin");
-    await rime.deploy();
+    await rime.deploy({ fullCheck: false });
     trace?.mark("t9.deploy.end");
+    changed = true;
   }
 
   const [luaStamp, customStamp] = await Promise.all([
@@ -295,6 +308,7 @@ export async function prepareT9BridgeRuntime(trace?: StartupTrace | null): Promi
   if (luaStamp && customStamp) {
     writeRuntimeMarker({
       version: RUNTIME_MARKER_VERSION,
+      asset: assetFingerprint(),
       lua: luaStamp,
       custom: customStamp
     });

@@ -15,6 +15,8 @@ export type TouchIntentState =
 export type TouchTranslation = {
   dx: number;
   dy: number;
+  vx?: number;
+  vy?: number;
 };
 
 export type TouchIntentResolution =
@@ -33,6 +35,11 @@ export const SWIPE_TRIGGER_DISTANCE = 50;
 export const SWIPE_TANGENT_THRESHOLD = 0.577;
 export const LONG_PRESS_DURATION = 520;
 export const LONG_PRESS_CANCEL_DISTANCE = 4;
+// Initial native T9 tuning; validate on device before further adjustment.
+export const T9_SWIPE_DISTANCE = 32;
+export const T9_FAST_SWIPE_DISTANCE = 20;
+export const T9_FAST_SWIPE_VELOCITY = 450;
+export const T9_LONG_PRESS_CANCEL_DISTANCE = 8;
 
 const NONE: TouchIntentResolution = { type: "none" };
 
@@ -43,19 +50,29 @@ function finite(value: number): number {
 function normalizedTranslation(translation: TouchTranslation): TouchTranslation {
   return {
     dx: finite(translation.dx),
-    dy: finite(translation.dy)
+    dy: finite(translation.dy),
+    vx: finite(translation.vx ?? 0),
+    vy: finite(translation.vy ?? 0)
   };
 }
 
 export function swipeGestureForTranslation(
-  translation: TouchTranslation
+  translation: TouchTranslation,
+  adaptive = false
 ): SwipeGesture | null {
-  const { dx, dy } = normalizedTranslation(translation);
+  const { dx, dy, vx = 0, vy = 0 } = normalizedTranslation(translation);
   const absDx = Math.abs(dx);
   const absDy = Math.abs(dy);
-  if (absDx < SWIPE_TRIGGER_DISTANCE && absDy < SWIPE_TRIGGER_DISTANCE) {
-    return null;
-  }
+  const vertical = absDy >= absDx;
+  const distance = vertical ? absDy : absDx;
+  const primaryDelta = vertical ? dy : dx;
+  const primaryVelocity = vertical ? vy : vx;
+  const crossVelocity = vertical ? vx : vy;
+  const fast = adaptive && distance >= T9_FAST_SWIPE_DISTANCE &&
+    Math.sign(primaryDelta) === Math.sign(primaryVelocity) &&
+    Math.abs(primaryVelocity) >= T9_FAST_SWIPE_VELOCITY &&
+    Math.abs(crossVelocity) <= Math.abs(primaryVelocity) * SWIPE_TANGENT_THRESHOLD;
+  if (distance < (adaptive ? T9_SWIPE_DISTANCE : SWIPE_TRIGGER_DISTANCE) && !fast) return null;
 
   if (absDy >= absDx) {
     if (absDy <= 0 || absDx / absDy > SWIPE_TANGENT_THRESHOLD) return null;
@@ -65,7 +82,10 @@ export function swipeGestureForTranslation(
   return dx < 0 ? "swipeLeft" : "swipeRight";
 }
 
-export function createTouchIntentMachine() {
+export function createTouchIntentMachine(options: {
+  adaptiveSwipe?: boolean;
+  supportsSwipe?: (gesture: SwipeGesture) => boolean;
+} = {}) {
   let state: TouchIntentState = "idle";
   let lockedSwipe: SwipeGesture | null = null;
   let longPressEligible = false;
@@ -84,15 +104,18 @@ export function createTouchIntentMachine() {
     const absDx = Math.abs(dx);
     const absDy = Math.abs(dy);
 
-    if (absDx >= LONG_PRESS_CANCEL_DISTANCE || absDy >= LONG_PRESS_CANCEL_DISTANCE) {
+    const longPressDistance = options.adaptiveSwipe ? T9_LONG_PRESS_CANCEL_DISTANCE : LONG_PRESS_CANCEL_DISTANCE;
+    if (absDx >= longPressDistance || absDy >= longPressDistance) {
       longPressEligible = false;
     }
     if (absDx >= SWIPE_TRIGGER_DISTANCE || absDy >= SWIPE_TRIGGER_DISTANCE) {
       exceededSwipeThreshold = true;
     }
 
-    const swipe = swipeGestureForTranslation({ dx, dy });
-    if (!swipe) return;
+    const swipe = swipeGestureForTranslation(translation, options.adaptiveSwipe);
+    // Small incidental swipes on an unbound direction must not eat a tap.
+    // Large deliberate movements still cancel rather than inserting a digit.
+    if (!swipe || (options.supportsSwipe && !options.supportsSwipe(swipe))) return;
     lockedSwipe = swipe;
     longPressEligible = false;
     state = "swipeLocked";

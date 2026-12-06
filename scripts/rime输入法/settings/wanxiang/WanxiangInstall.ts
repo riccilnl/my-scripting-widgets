@@ -1,5 +1,8 @@
 import { Path, fetch } from "scripting";
-import { sharedRimeDataDir } from "../../core/rime/SchemeCatalog";
+import { sharedRimeDataDir, listInstalledRimeSchemes } from "../../core/rime/SchemeCatalog";
+import { prepareT9BridgeRuntime } from "../../core/rime/T9BridgeRuntime";
+import { T9_SCHEMA_ID } from "../../core/rime/schema";
+import { RimeEngine } from "../../core/rime/RimeEngine";
 import {
   readWanxiangUpdaterMetadata,
   wanxiangAssetMark,
@@ -390,8 +393,24 @@ export async function deployWanxiangRime(onStage?: (value: string) => void): Pro
 
   onStage?.("初始化 Rime…");
   await rime.setup({ appName: "rime输入法" });
-  onStage?.("部署 Rime…");
-  await rime.deploy({ fullCheck: false });
+  if (rime.isDeploying) throw new Error("Rime 正在部署，请稍后重试");
+  const installed = await listInstalledRimeSchemes();
+  if (installed.some(scheme => scheme.id === T9_SCHEMA_ID)) {
+    onStage?.("准备九键输入桥并部署 Rime…");
+    const bridge = await prepareT9BridgeRuntime(undefined, { forceDeploy: true });
+    if (!bridge.ready) throw new Error("九键输入桥准备失败，未完成部署");
+    onStage?.("验证九键输入桥…");
+    const engine = new RimeEngine(new rime.Session());
+    try {
+      if (!engine.selectSchema(T9_SCHEMA_ID) || !engine.probeT9Bridge() ||
+          !engine.supportsT9ConstraintUndo()) {
+        throw new Error("新版九键输入桥未生效；请检查方案部署结果后重试");
+      }
+    } finally { engine.close(); }
+  } else {
+    onStage?.("部署 Rime…");
+    await rime.deploy({ fullCheck: false });
+  }
   onStage?.("部署完成");
 }
 

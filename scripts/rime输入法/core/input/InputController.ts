@@ -6,6 +6,8 @@ type InputState = {
   shifted: boolean;
   capsLocked: boolean;
   lastShiftTapAt: number;
+  /** Host email/URL override; does not change the Rime session's saved mode. */
+  forceAscii?: boolean;
 };
 
 type InputEffect = {
@@ -23,6 +25,7 @@ type InputEnginePort = {
   hasComposition(): boolean;
   processKey(keyCode: number, modifiers?: number): RimeProcessResult;
   clearComposition(): RimeSnapshot;
+  commitComposition(): RimeProcessResult;
   toggleAsciiMode(): RimeSnapshot;
   readonly asciiMode: boolean;
 };
@@ -58,10 +61,22 @@ export class InputController {
       }
 
       case "toggleAscii": {
-        if (this.engine.hasComposition()) this.engine.clearComposition();
+        let committed: string | null = null;
+        if (this.engine.hasComposition()) {
+          const before = this.engine.peek();
+          // Do not discard unfinished pinyin or commit unresolved numeric codes.
+          if (!before.context?.menu?.candidates?.length || !before.context.commitTextPreview) {
+            return { ...state, snapshot: before };
+          }
+          const result = this.engine.commitComposition();
+          if (!result.commit || hasComposition(result)) {
+            return { ...state, snapshot: result };
+          }
+          committed = result.commit;
+        }
         const snapshot = this.engine.toggleAsciiMode();
         return {
-          snapshot,
+          snapshot: { ...snapshot, commit: committed ?? snapshot.commit },
           shifted: false,
           capsLocked: false,
           lastShiftTapAt: state.lastShiftTapAt,
@@ -73,7 +88,7 @@ export class InputController {
           ? command.text.toUpperCase()
           : command.text;
         // Frozen 4.6.24 semantics: English/ascii input bypasses Rime entirely.
-        if (this.engine.asciiMode) {
+        if ((this.engine.asciiMode || state.forceAscii)) {
           return {
             snapshot: this.engine.peek(),
             shifted: state.capsLocked ? true : false,
@@ -106,7 +121,7 @@ export class InputController {
         const before = this.engine.peek();
         // Frozen pressSymbol/pressNumericDigit/T9 delimiter contract:
         // no live composition => host literal; live Chinese composition => Rime.
-        if (this.engine.asciiMode || !hasComposition(before)) {
+        if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
             snapshot: before,
             shifted: state.shifted,
@@ -129,7 +144,7 @@ export class InputController {
         // Frozen configured-action contract: Chinese text is offered to Rime one
         // code point at a time. This also supports verified multi-character Wanxiang
         // shortcuts such as `onl`, `orc`, and `osj`. English remains direct.
-        if (this.engine.asciiMode) {
+        if ((this.engine.asciiMode || state.forceAscii)) {
           return {
             snapshot: this.engine.peek(),
             shifted: state.shifted,
@@ -164,7 +179,7 @@ export class InputController {
 
       case "space": {
         const before = this.engine.peek();
-        if (this.engine.asciiMode || !hasComposition(before)) {
+        if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
             snapshot: before,
             shifted: state.shifted,
@@ -184,7 +199,7 @@ export class InputController {
       }
 
       case "return": {
-        if (this.engine.asciiMode) {
+        if ((this.engine.asciiMode || state.forceAscii)) {
           return {
             snapshot: this.engine.peek(),
             shifted: state.shifted,
@@ -205,7 +220,7 @@ export class InputController {
 
       case "backspace": {
         const before = this.engine.peek();
-        if (this.engine.asciiMode || !hasComposition(before)) {
+        if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
             snapshot: before,
             shifted: state.shifted,

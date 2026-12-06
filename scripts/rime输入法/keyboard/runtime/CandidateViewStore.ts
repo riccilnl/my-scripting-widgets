@@ -3,11 +3,13 @@ import type { CandidateEntry } from "../../core/rime/CandidateView";
 export type CandidateViewSnapshot = {
   candidates: CandidateEntry[];
   highlightedIndex: number;
+  revision: number;
 };
 
 const EMPTY_SNAPSHOT: CandidateViewSnapshot = {
   candidates: [],
-  highlightedIndex: 0
+  highlightedIndex: 0,
+  revision: 0
 };
 
 function sameDisplayedCandidates(left: readonly CandidateEntry[], right: readonly CandidateEntry[]): boolean {
@@ -32,10 +34,10 @@ export class CandidateViewStore {
     const previous = this.current;
     const sameCandidates = sameDisplayedCandidates(previous.candidates, candidates);
     const index = Math.max(0, highlightedIndex);
-    if (sameCandidates && previous.highlightedIndex === index) return false;
     const snapshot = {
       candidates: sameCandidates ? previous.candidates : candidates,
-      highlightedIndex: index
+      highlightedIndex: index,
+      revision: previous.revision + 1
     };
     this.current = snapshot;
     for (const listener of this.listeners) listener(snapshot);

@@ -6,6 +6,11 @@ local kProbeKey = 0xffd4 -- F23: publish next-pinyin options from CURRENT filter
 local kApplySelectionKey = 0xffd5 -- F24: append one user-confirmed pinyin constraint
 local kPrepareCandidateKey = 0xffd6 -- F25: inspect the CURRENT Rime candidate about to be selected
 local kFinalizeCandidateKey = 0xffd7 -- F26: consume the selected pinyin prefix after Rime selects it
+local kUndoSelectionKey = 0xffd8 -- F27: remove the most recent pinyin constraint without deleting digits
+local kCandidateBatchKey = 0xffd9 -- F28: read a bounded candidate range without paging
+local kBatchRequestProperty = "t9_bridge_batch_request"
+local kBatchResultProperty = "t9_bridge_batch_result"
+local kBatchCapabilityProperty = "t9_bridge_batch_capability"
 
 local kReadyProperty = "t9_bridge_ready"
 local kOptionsProperty = "t9_bridge_options"
@@ -365,18 +370,54 @@ local function menu_candidate_count(menu)
   return tonumber(count or 0) or 0
 end
 
+-- Encode transient candidate strings losslessly; delimiters never occur in hex.
+local function hex_string(value)
+  return (tostring(value or ""):gsub(".", function(ch)
+    return string.format("%02x", string.byte(ch))
+  end))
+end
+
+local function read_candidate_batch(context)
+  local request = get_property(context, kBatchRequestProperty)
+  set_property(context, kBatchRequestProperty, "")
+  set_property(context, kBatchResultProperty, "")
+  local base, anchor_count, start, count = request:match("^(%d+),(%d+),(%d+),(%d+)$")
+  base, anchor_count, start, count = tonumber(base), tonumber(anchor_count), tonumber(start), tonumber(count)
+  if not base or not anchor_count or not start or not count or
+     anchor_count < 1 or anchor_count > 64 or count < 1 or count > 64 or
+     start < base or start + count > 2048 or base + anchor_count > 2048 then return false end
+  local menu = active_menu(context)
+  if not menu or not menu.prepare or not menu.get_candidate_at then return false end
+  if not pcall(function() menu:prepare(math.max(base + anchor_count, start + count + 1)) end) then
+    return false
+  end
+  local available = menu_candidate_count(menu)
+  local function records(first, last)
+    local result = {}
+    for index = first, last do
+      local candidate = menu:get_candidate_at(index)
+      if candidate == nil then return nil end
+      result[#result + 1] = tostring(index) .. ":" .. hex_string(candidate.text) .. ":" .. hex_string(candidate.comment)
+    end
+    return table.concat(result, ",")
+  end
+  local anchor = records(base, base + anchor_count - 1)
+  if anchor == nil then return false end
+  local batch = records(start, math.min(start + count, available) - 1)
+  if batch == nil then return false end
+  return set_property(context, kBatchResultProperty, "v1|" .. anchor .. "|" .. batch .. "|" ..
+    (available > start + count and "1" or "0"))
+end
+
 local function collect_option_records(context)
   local selected = decode_selected(context)
   local partial = read_partial_prefix(context)
   local tail = unresolved_tail(context, selected)
-  local menu = active_menu(context, kMenuPrepareLimit)
-  local candidate_count = menu_candidate_count(menu)
   local result = {}
   local by_label = {}
-
-  if tail == nil or tail == "" then
-    return result, candidate_count
-  end
+  if tail == nil or tail == "" then return result, 0 end
+  local menu = active_menu(context, kMenuPrepareLimit)
+  local candidate_count = math.min(kMenuPrepareLimit, menu_candidate_count(menu))
 
   -- Preserve the original one-digit initial behavior; for longer tails,
   -- Rime-provided spellings keep their priority over canonical fallbacks.
@@ -575,6 +616,30 @@ local function apply_selection(env)
   return refresh_context(context)
 end
 
+local function undo_selection(env)
+  local context = env.engine.context
+  if context == nil or tostring(context.input or "") == "" then return false end
+  local previous_selected = decode_selected(context)
+  local previous_partial = read_partial_prefix(context)
+  if previous_partial == "" and #previous_selected == 0 then return false end
+
+  if previous_partial ~= "" then
+    if not write_partial_prefix(context, "") then return false end
+  else
+    local selected = decode_selected(context)
+    table.remove(selected)
+    if not write_selected(context, selected) then return false end
+  end
+
+  set_property(context, kOptionsProperty, "")
+  if refresh_context(context) then return true end
+  -- Restore the constraint if the native refresh fails.
+  write_selected(context, previous_selected)
+  write_partial_prefix(context, previous_partial)
+  refresh_context(context)
+  return false
+end
+
 local function prepare_candidate_selection(env)
   local context = env.engine.context
   local raw_index = tonumber(get_property(context, kCandidateIndexProperty) or "")
@@ -644,6 +709,7 @@ local function processor_func(key, env)
   if key:release() then return kNoop end
   if key.keycode == kProbeKey then
     publish_options(env.engine.context)
+    set_property(env.engine.context, kBatchCapabilityProperty, "v1")
     if set_property(env.engine.context, kReadyProperty, "1") then return kAccepted end
     return kNoop
   end
@@ -659,8 +725,17 @@ local function processor_func(key, env)
     if finalize_candidate_selection(env) then return kAccepted end
     return kNoop
   end
+  if key.keycode == kUndoSelectionKey then
+    if undo_selection(env) then return kAccepted end
+    return kNoop
+  end
+  if key.keycode == kCandidateBatchKey then
+    -- Never pass private query keys to the scheme even on a failed read.
+    pcall(function() read_candidate_batch(env.engine.context) end)
+    return kAccepted
+  end
   -- Ordinary digits, BackSpace, apostrophe, selection keys and commits remain
-  -- Rime/Wanxiang-owned. The bridge only handles the four private control keys.
+  -- Rime/Wanxiang-owned. The bridge only handles the private control keys.
   return kNoop
 end
 

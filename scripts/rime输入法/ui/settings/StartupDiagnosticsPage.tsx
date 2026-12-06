@@ -98,7 +98,7 @@ export function StartupDiagnosticsPage() {
     try {
       // Fixed aggregate fields only; no keys, input, pinyin or candidates.
       await Pasteboard.setString(JSON.stringify(latest, null, 2));
-      setProbeNotice("F23 汇总已复制。");
+      setProbeNotice("输入性能汇总已复制。");
     } catch { setProbeNotice("复制失败。"); }
   }
 
@@ -136,12 +136,12 @@ export function StartupDiagnosticsPage() {
         : <Section><Text foregroundStyle="secondaryLabel">还没有启动记录；请先开启诊断、唤起键盘，再回到此处刷新。</Text></Section>}
       {report ? <Section><Button title="清除上次记录" role="destructive" action={clear} /></Section> : null}
       <Section
-        header={<Text>九键 F23 处理耗时</Text>}
-        footer={<Text>默认关闭。只统计 F23 查询次数、原生处理/属性读取/解析的耗时，不记录输入文字、拼音或候选词。每 32 次查询保存一次，退出键盘时也会保存；异常强制退出可能丢失最后不足 32 次的记录。</Text>}
+        header={<Text>九键输入性能</Text>}
+        footer={<Text>默认关闭。统计 F23 和原生触摸的匿名聚合耗时，不记录输入内容、键位或手指 ID。每 32 次探测或 64 次触摸采样保存一次；退出时补存。触摸数据不代表屏幕绘制延迟。</Text>}
       >
-        <Toggle title="启用九键 F23 耗时诊断" value={probeEnabled} onChanged={toggleProbe} />
-        <Button title="刷新 F23 记录" action={refreshProbe} />
-        <Button title="复制 F23 诊断数据" systemImage="doc.on.doc" action={() => { void copyProbe(); }} />
+        <Toggle title="启用九键输入耗时诊断" value={probeEnabled} onChanged={toggleProbe} />
+        <Button title="刷新输入性能记录" action={refreshProbe} />
+        <Button title="复制输入性能数据" systemImage="doc.on.doc" action={() => { void copyProbe(); }} />
         {probeNotice ? <Text foregroundStyle="secondaryLabel">{probeNotice}</Text> : null}
         {probeReport
           ? (
@@ -151,7 +151,15 @@ export function StartupDiagnosticsPage() {
               <Text>{ "最慢耗时：" + probeReport.maxMs.toFixed(2) + " ms" }</Text>
               <Text>{ "超过 8ms：" + probeReport.slowCount + " 次；失败：" + probeReport.failures + " 次" }</Text>
               <Text>{ "原生/属性/解析累计：" + probeReport.processMs.toFixed(1) + " / " + probeReport.propertyMs.toFixed(1) + " / " + probeReport.parseMs.toFixed(1) + " ms" }</Text>
-              <Button title="清除 F23 记录" role="destructive" action={clearProbe} />
+              {probeReport.touch ? (
+                <VStack alignment="leading" spacing={4}>
+                  <Text>{"原生触摸样本：" + probeReport.touch.count + "；取消：" + probeReport.touch.cancelled}</Text>
+                  <Text>{"平均送达/原生/JS：" + [probeReport.touch.deliveryMs, probeReport.touch.nativeMs, probeReport.touch.jsMs].map(value => (value / Math.max(1, probeReport.touch!.count)).toFixed(2)).join(" / ") + " ms"}</Text>
+                  <Text>{"最大送达/原生/JS：" + [probeReport.touch.deliveryMaxMs, probeReport.touch.nativeMaxMs, probeReport.touch.jsMaxMs].map(value => value.toFixed(2)).join(" / ") + " ms"}</Text>
+                  <Text>{"JS 同步回调 ≥8ms：" + probeReport.touch.jsSlowCount + " 次"}</Text>
+                </VStack>
+              ) : null}
+              <Button title="清除输入性能记录" role="destructive" action={clearProbe} />
             </VStack>
           )
           : <Text foregroundStyle="secondaryLabel">尚无九键探测记录。</Text>}

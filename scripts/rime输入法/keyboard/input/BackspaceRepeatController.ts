@@ -1,8 +1,9 @@
 export const BACKSPACE_LONG_PRESS_DURATION = 520;
 export const BACKSPACE_REPEAT_INTERVAL = 82;
 export const BACKSPACE_REPEAT_SAFETY_DURATION = 4200;
-export const BACKSPACE_REPEAT_CANCEL_DISTANCE = 5;
-export const BACKSPACE_REPEAT_CANCEL_VELOCITY = 8;
+export const BACKSPACE_REPEAT_CANCEL_DISTANCE = 8;
+export const BACKSPACE_REPEAT_CANCEL_VELOCITY = 180;
+export const BACKSPACE_REPEAT_CANCEL_PREDICTED_DISTANCE = 12;
 
 function absoluteNumber(value: unknown): number {
   const number = Number(value ?? 0);
@@ -22,8 +23,8 @@ export function shouldCancelBackspaceRepeat(details: any): boolean {
     dy >= BACKSPACE_REPEAT_CANCEL_DISTANCE ||
     vx >= BACKSPACE_REPEAT_CANCEL_VELOCITY ||
     vy >= BACKSPACE_REPEAT_CANCEL_VELOCITY ||
-    predictedDx >= BACKSPACE_REPEAT_CANCEL_VELOCITY ||
-    predictedDy >= BACKSPACE_REPEAT_CANCEL_VELOCITY
+    predictedDx >= BACKSPACE_REPEAT_CANCEL_PREDICTED_DISTANCE ||
+    predictedDy >= BACKSPACE_REPEAT_CANCEL_PREDICTED_DISTANCE
   );
 }
 

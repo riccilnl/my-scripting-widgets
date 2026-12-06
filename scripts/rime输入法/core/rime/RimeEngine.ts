@@ -20,6 +20,11 @@ const T9_BRIDGE_PROBE_KEY = 0xffd4;
 const T9_BRIDGE_APPLY_SELECTION_KEY = 0xffd5;
 const T9_BRIDGE_PREPARE_CANDIDATE_KEY = 0xffd6;
 const T9_BRIDGE_FINALIZE_CANDIDATE_KEY = 0xffd7;
+const T9_BRIDGE_UNDO_SELECTION_KEY = 0xffd8;
+const T9_BRIDGE_BATCH_KEY = 0xffd9;
+const T9_BRIDGE_BATCH_CAPABILITY = "t9_bridge_batch_capability";
+const T9_BRIDGE_BATCH_REQUEST = "t9_bridge_batch_request";
+const T9_BRIDGE_BATCH_RESULT = "t9_bridge_batch_result";
 const T9_BRIDGE_READY_PROPERTY = "t9_bridge_ready";
 const T9_BRIDGE_OPTIONS_PROPERTY = "t9_bridge_options";
 const T9_BRIDGE_SELECTION_REQUEST_PROPERTY = "t9_bridge_selection_request";
@@ -36,6 +41,24 @@ function parseBridgeOptions(value: string): string[] {
     result.push(label);
   }
   return result;
+}
+
+function decodeBatchRows(raw: string, start: number, limit: number): IndexedRimeCandidate[] {
+  if (!raw) return [];
+  const rows = raw.split(",");
+  if (rows.length > limit) throw new Error("candidate batch overflow");
+  const decode = (hex: string) => {
+    if (!/^(?:[0-9a-f]{2})*$/.test(hex)) throw new Error("invalid candidate encoding");
+    return decodeURIComponent(hex.replace(/../g, value => "%" + value));
+  };
+  return rows.map((row, offset) => {
+    const fields = row.split(":");
+    if (fields.length !== 3 || fields[0] !== String(start + offset)) {
+      throw new Error("invalid candidate index");
+    }
+    return { originalIndex: start + offset,
+      candidate: { text: decode(fields[1]), comment: decode(fields[2]) || null } };
+  });
 }
 
 export class RimeEngine {
@@ -143,14 +166,61 @@ export class RimeEngine {
   }
 
   /**
-   * Enumerate the same Rime pages as the full query, but materialize only
-   * indices at or after skip. The caller retains earlier immutable items.
-   * This does NOT skip native paging: the public Session API has no seek.
+   * Optional T9 bridge fast path. Check its index alignment against the entire
+   * native current page before trusting any returned absolute indices.
+   * Unknown/older bridges and malformed responses use normal Rime paging.
+   */
+  private collectT9CandidateBatch(limit: number, skip: number): {
+    items: IndexedRimeCandidate[]; hasMore: boolean;
+  } | null {
+    if (!this.isT9BridgeTargetSchema() || this.asciiMode) return null;
+    const menu = this.session.context?.menu;
+    if (!menu || !menu.candidates.length) return null;
+    const base = Math.max(0, menu.pageNo ?? 0) * Math.max(1, menu.pageSize ?? 1);
+    const start = base + Math.max(0, Math.floor(skip));
+    const count = Math.floor(limit) - Math.max(0, Math.floor(skip));
+    if (count < 1 || count > 64 || start + count > 2048 || menu.candidates.length > 64) return null;
+    try {
+      if (this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) !== "v1") return null;
+      this.session.setProperty(T9_BRIDGE_BATCH_RESULT, "");
+      this.session.setProperty(T9_BRIDGE_BATCH_REQUEST, [base, menu.candidates.length, start, count].join(","));
+      if (!this.session.processKey(T9_BRIDGE_BATCH_KEY)) return null;
+      const fields = String(this.session.getProperty(T9_BRIDGE_BATCH_RESULT) ?? "").split("|");
+      if (fields.length !== 4 || fields[0] !== "v1" || !/^[01]$/.test(fields[3])) return null;
+      const anchor = decodeBatchRows(fields[1], base, menu.candidates.length);
+      if (anchor.length !== menu.candidates.length ||
+          anchor.some((entry, i) => entry.candidate.text !== menu.candidates[i].text ||
+            (entry.candidate.comment ?? "") !== (menu.candidates[i].comment ?? ""))) return null;
+      const items = decodeBatchRows(fields[2], start, count);
+      const after = this.session.context?.menu;
+      if (!after || after.pageNo !== menu.pageNo || after.pageSize !== menu.pageSize ||
+          after.highlightedIndex !== menu.highlightedIndex ||
+          after.candidates.length !== menu.candidates.length ||
+          after.candidates.some((item, i) => item.text !== menu.candidates[i].text ||
+            (item.comment ?? "") !== (menu.candidates[i].comment ?? ""))) return null;
+      if (fields[3] === "1" && items.length !== count) return null;
+      if (skip === 0 && !items.length) return null;
+      return { items, hasMore: fields[3] === "1" };
+    } catch { return null; }
+    finally {
+      // No candidate text is retained in the Lua property after a query.
+      try {
+        this.session.setProperty(T9_BRIDGE_BATCH_REQUEST, "");
+        this.session.setProperty(T9_BRIDGE_BATCH_RESULT, "");
+      } catch {}
+    }
+  }
+
+  /**
+   * The public Session API has no seek. Non-T9 or unsupported bridges fall
+   * back to native page traversal with a bounded restoration guard.
    */
   collectCandidateBatch(limit = 96, skip = 0): {
     items: IndexedRimeCandidate[];
     hasMore: boolean;
   } {
+    const direct = this.collectT9CandidateBatch(limit, skip);
+    if (direct) return direct;
     const initial = this.session.context?.menu;
     if (!initial || limit <= 0) {
       return { items: [], hasMore: false };
@@ -187,7 +257,10 @@ export class RimeEngine {
           break;
         }
         if (menu.isLastPage) break;
+        const pageBefore = menu.pageNo ?? 0;
         if (!this.session.processKey(KEY_PAGE_DOWN)) break;
+        const pageAfter = this.session.context?.menu?.pageNo ?? pageBefore;
+        if (pageAfter <= pageBefore) break;
         guard += 1;
       }
       if (!hasMore) hasMore = !(this.session.context?.menu?.isLastPage ?? true);
@@ -251,6 +324,7 @@ export class RimeEngine {
     if (!this.isT9BridgeTargetSchema()) return false;
     try {
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
+      this.session.setProperty(T9_BRIDGE_BATCH_CAPABILITY, "");
       const consumed = Boolean(this.session.processKey(T9_BRIDGE_PROBE_KEY));
       const ready = this.session.getProperty(T9_BRIDGE_READY_PROPERTY) === "1";
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
@@ -265,7 +339,7 @@ export class RimeEngine {
     const observer = this.t9ProbeObserver;
     if (!observer) {
       try {
-        this.session.processKey(T9_BRIDGE_PROBE_KEY);
+        if (!this.session.processKey(T9_BRIDGE_PROBE_KEY)) return [];
         return parseBridgeOptions(
           String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "")
         );
@@ -278,7 +352,7 @@ export class RimeEngine {
     let failed = false;
     let options: string[] = [];
     try {
-      this.session.processKey(T9_BRIDGE_PROBE_KEY);
+      if (!this.session.processKey(T9_BRIDGE_PROBE_KEY)) throw new Error("T9 probe not consumed");
       processed = t9ProbeNow();
       const raw = String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "");
       read = t9ProbeNow();
@@ -301,12 +375,43 @@ export class RimeEngine {
     return options;
   }
 
+  readT9Constraints(): { selected: string[]; partial: string } {
+    if (!this.isT9BridgeTargetSchema()) return { selected: [], partial: "" };
+    try {
+      const selected = String(this.session.getProperty("t9_bridge_selected") ?? "")
+        .split("'").filter(item => /^[a-zv]+$/.test(item));
+      const rawPartial = String(this.session.getProperty("t9_bridge_partial_prefix") ?? "");
+      return { selected, partial: /^[a-zv]+$/.test(rawPartial) ? rawPartial : "" };
+    } catch { return { selected: [], partial: "" }; }
+  }
+
+  supportsT9ConstraintUndo(): boolean {
+    // F28 capability v1 is the first deployed bridge revision that guarantees F27.
+    if (!this.isT9BridgeTargetSchema()) return false;
+    try { return this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1"; }
+    catch { return false; }
+  }
+
+  undoT9Selection(): RimeProcessResult {
+    if (!this.supportsT9ConstraintUndo()) return { ...this.peek(), consumed: false };
+    return this.processKey(T9_BRIDGE_UNDO_SELECTION_KEY);
+  }
+
   selectT9Pinyin(label: string): RimeProcessResult {
     if (!this.isT9BridgeTargetSchema()) return { ...this.peek(), consumed: false };
     const normalized = label.trim().toLowerCase();
     if (!/^[a-zv]+$/.test(normalized)) return { ...this.peek(), consumed: false };
     this.session.setProperty(T9_BRIDGE_SELECTION_REQUEST_PROPERTY, normalized);
     return this.processKey(T9_BRIDGE_APPLY_SELECTION_KEY);
+  }
+
+  commitComposition(): RimeProcessResult {
+    // The native API owns the composition commit. Never synthesize it from digits.
+    if (typeof this.session.commitComposition !== "function") {
+      return { ...this.peek(), consumed: false };
+    }
+    const consumed = Boolean(this.session.commitComposition());
+    return { ...this.captureMutation(), consumed };
   }
 
   clearComposition(): RimeSnapshot {
