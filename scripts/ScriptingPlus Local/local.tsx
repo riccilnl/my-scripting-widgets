@@ -1,6 +1,6 @@
 import { Button, Circle, HStack, Image, Navigation, NavigationStack, RoundedRectangle, ScrollView, Spacer, Text, TextField, VStack, useState, useEffect, Script, Device, fetch, AppEvents } from "scripting"
 
-const VERSION = "1.0.5"
+const VERSION = "1.0.6"
 const KEY = "scriptingplus_local_bearer_v1"
 const PORT_KEY = "scriptingplus_local_port_v1"
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]
@@ -219,6 +219,11 @@ class LocalService {
 }
 
 // Pure recovery policy; native APIs and UI do not own the service lifecycle.
+function hasPrivateWiFi(ips:string[],path:any,observedAt:number,now=Date.now()):boolean{
+  if(!ips.length)return false
+  if(!path||now-observedAt>=30000)return true
+  return path.status==="satisfied"&&Array.isArray(path.interfaces)&&path.interfaces.includes("wifi")
+}
 function networkPlan(x:{wifi:boolean;listener:boolean;running:boolean;changed:boolean;busy:boolean;retryDue:boolean;probeDue:boolean}){
   if(!x.wifi)return x.listener?(x.busy?"drain":"close"):"wait"
   if(x.listener&&(!x.running||x.changed))return x.busy?"drain":"close"
@@ -435,13 +440,18 @@ export async function localMain(core:Core) {
   let keepTransition:Promise<void>|null=null
   let closing=false
   let transition=false
+  let stopIntent=false
   let lastKeepCheck=0
+  let lastKeepRetry=0
+  let keepCheckPending=false
   let networkBusy=false
   let networkEpoch=0
   let networkPath:any=null
+  let networkObservedAt=0
   let networkKey=""
   let listenerRegistered=false
-  let pathQuery:Promise<void>|null=null
+  let pathQueryPending=0
+  let pathQuerySequence=0
   let lastPathQuery=0
   let pathRevision=0
   let lastMonitor=0
@@ -477,9 +487,9 @@ export async function localMain(core:Core) {
       try{
         if(Script.env!=="index"){keepStatus="当前环境不支持";return}
         const granted=await BackgroundKeeper.keepAlive()
-        keep=granted===true
-        keepStatus=keep?"已激活":"系统拒绝"
-        if(!keep)keepFailure="保活未获批准"
+        if(granted===true)keep=true
+        keepStatus=granted===true?"已激活":"系统拒绝"
+        if(!granted)keepFailure="保活未获批准"
         await refreshKeep()
       }catch(e){keepStatus="申请失败";keepFailure=String(e).slice(0,180)}
     })().finally(()=>{keepTransition=null})
@@ -495,7 +505,7 @@ export async function localMain(core:Core) {
     keepStatus="未申请";keepFailure=""
   }
   const scene=async(phase:string)=>{
-    if(!service||!keepDesired||closing||transition)return
+    if(!service||!keepDesired||closing||transition||stopIntent)return
     if(phase==="active"||phase==="background"){
       if(phase==="active"&&service){service.lastVerifiedAt=0;service.networkStatus="正在验证监听";lastPathQuery=0}
       if(keepTransition)await keepTransition
@@ -505,34 +515,35 @@ export async function localMain(core:Core) {
   }
   AppEvents.scenePhase.addListener(scene)
   const recordNetwork=(state:any)=>{
-    if(closing||!state)return
+    if(closing||!state||typeof state.status!=="string")return
     const key=String(state?.status??"unknown")+":"+([...new Set<string>(Array.isArray(state?.interfaces)?state.interfaces:[])].sort().join(","))
     if(networkKey&&key!==networkKey){
       networkEpoch++
       if(service){service.drain();service.lastVerifiedAt=0;service.retryAt=0;service.failures=0;service.networkStatus="网络切换中"}
     }
-    networkKey=key;networkPath=state
+    networkKey=key;networkPath=state;networkObservedAt=Date.now()
   }
   const onNetworkChange=(state:any)=>{pathRevision++;recordNetwork(state)}
   try{if(typeof Device.addNetworkChangeListener==="function"){Device.addNetworkChangeListener(onNetworkChange);listenerRegistered=true}}catch{}
   const queryNetwork=()=>{
-    if(pathQuery||closing||typeof Device.getNetworkState!=="function")return
-    const revision=pathRevision
-    lastPathQuery=Date.now()
-    pathQuery=(async()=>{
-      try{const state=await Device.getNetworkState();if(!closing&&revision===pathRevision)recordNetwork(state)}
-      catch{ /* retain last real snapshot; interface and HTTP checks remain active */ }
-    })().finally(()=>{pathQuery=null})
+    if(closing||pathQueryPending>=2||pathQueryPending>0&&Date.now()-lastPathQuery<10000||typeof Device.getNetworkState!=="function")return
+    const revision=pathRevision,sequence=++pathQuerySequence
+    lastPathQuery=Date.now();pathQueryPending++
+    void(async()=>{
+      try{const state=await Device.getNetworkState();if(!closing&&revision===pathRevision&&sequence===pathQuerySequence)recordNetwork(state)}
+      catch{ /* a stale path is not a permanent gate; private en0 and ping remain required */ }
+      finally{pathQueryPending=Math.max(0,pathQueryPending-1)}
+    })()
   }
   const currentNetwork=()=>{
     const ips=addresses().sort()
-    const wifi=ips.length>0&&(!networkPath||(networkPath.status==="satisfied"&&Array.isArray(networkPath.interfaces)&&networkPath.interfaces.includes("wifi")))
+    const wifi=hasPrivateWiFi(ips,networkPath,networkObservedAt)
     return {wifi,ip:ips[0]??"",key:ips.join(",")+"|"+networkEpoch}
   }
   const recover=async(current:LocalService)=>{
     const valid=()=>service===current&&!transition&&!closing&&!current.stopped
     const n=currentNetwork(),now=Date.now()
-    const changed=current.boundNetwork!==n.key
+    const changed=current.boundNetwork!==n.key||!current.accepting
     const running=current.server?.state==="running"
     const starting=current.server?.state==="starting"&&now<current.retryAt
     const action=networkPlan({wifi:n.wifi,listener:!!current.server,running:running||starting,changed,busy:current.busy,retryDue:now>=current.retryAt,probeDue:!current.lastVerifiedAt||now-current.lastVerifiedAt>=10000})
@@ -541,7 +552,7 @@ export async function localMain(core:Core) {
       current.drain();current.lastVerifiedAt=0
       current.networkStatus=n.wifi?"正在恢复监听":"等待 Wi-Fi"
       current.networkDetail=current.busy?"等待正在执行的工具完成":n.wifi?"重新建立 HTTP 监听":"已离开 Wi-Fi"
-      if(action==="close"){current.closeListener();current.retryAt=now+500}
+      if(action==="close"&&now>=current.retryAt){current.closeListener();current.retryAt=now+500}
       return
     }
     if(action==="backoff"){current.networkStatus="等待重试";return}
@@ -575,13 +586,20 @@ export async function localMain(core:Core) {
   const monitor=async()=>{
     while(!closing){
       const current=service
-      if(current&&!transition){
+      if(current&&!transition&&!stopIntent){
         networkBusy=true
         try{
           if(lastMonitor&&Date.now()-lastMonitor>5000){current.lastVerifiedAt=0;current.networkStatus="正在验证监听";lastPathQuery=0}
-          if(Date.now()-lastPathQuery>=15000)queryNetwork()
+          if(Date.now()-lastPathQuery>=10000)queryNetwork()
           core.prune()
-          if(Date.now()-lastKeepCheck>=5000&&!keepTransition){lastKeepCheck=Date.now();void refreshKeep()}
+          if(Date.now()-lastKeepCheck>=5000&&!keepTransition&&!keepCheckPending){
+            lastKeepCheck=Date.now();keepCheckPending=true
+            void refreshKeep().then(()=>{
+              if(service===current&&keepDesired&&!closing&&!transition&&!keepTransition&&keepStatus!=="已激活"&&keepStatus!=="已申请 · 已激活"&&Date.now()-lastKeepRetry>=15000){
+                lastKeepRetry=Date.now();void acquire()
+              }
+            }).finally(()=>{keepCheckPending=false})
+          }
           await recover(current)
         }catch(e){
           if(service===current&&!closing&&!transition){current.lastVerifiedAt=0;current.networkStatus="等待重试";current.networkDetail=String(e).slice(0,160);current.retryAt=Date.now()+3000}
@@ -592,7 +610,7 @@ export async function localMain(core:Core) {
     }
   }
   const monitorTask=monitor()
-  const displayStatus=()=>service?(service.networkStatus==="运行中"&&(!service.lastVerifiedAt||Date.now()-service.lastVerifiedAt>15000)?"正在验证监听":service.networkStatus):"未启动"
+  const displayStatus=()=>service?(stopIntent?"停止待完成":service.networkStatus==="运行中"&&(!service.lastVerifiedAt||Date.now()-service.lastVerifiedAt>15000)?"正在验证监听":service.networkStatus):"未启动"
   function View(){
     const dismiss=Navigation.useDismiss()
     const [port,setPort]=useState(String(service?.port??Storage.get<number>(PORT_KEY)??8766))
@@ -622,7 +640,7 @@ export async function localMain(core:Core) {
     }
     const start=async()=>{
       if(service||transition||closing)return
-      transition=true;setPending(true)
+      stopIntent=false;transition=true;setPending(true)
       try{
         await requireFiles()
         if(closing)return
@@ -632,7 +650,7 @@ export async function localMain(core:Core) {
         const s=new LocalService(core,t,mode,n)
         s.backgroundStatus=()=>keepStatus
         s.uiStatus=()=>({state:pageState,resume_count:resumeCount})
-        Storage.set(PORT_KEY,n);service=s;lastMonitor=Date.now();lastPathQuery=0;setToken(t);setActive(true);setStatus("正在检测网络");setMessage("");keepDesired=true;await acquire();setBackground({status:keepStatus,failure:keepFailure})
+        Storage.set(PORT_KEY,n);service=s;lastMonitor=Date.now();lastPathQuery=0;setToken(t);setActive(true);setStatus("正在检测网络");setMessage("");keepDesired=true;lastKeepRetry=Date.now();void acquire();setBackground({status:keepStatus,failure:keepFailure})
       }catch(e){setMessage(String(e))}finally{transition=false;setPending(false)}
     }
     const test=async()=>{
@@ -642,13 +660,13 @@ export async function localMain(core:Core) {
     }
     const stop=async()=>{
       if(!service||transition)return
-      transition=true;setPending(true)
+      stopIntent=true;transition=true;setPending(true)
       const current=service
       current.drain();setStatus("正在停止");setMessage("已拒绝新请求，等待当前工具完成")
       try{
         while(current.busy||networkBusy)await pause(100)
-        current.stop();service=null;await release();setBackground({status:keepStatus,failure:keepFailure});setActive(false);setStatus("未启动");setMessage("")
-      }catch(e){setMessage(String(e))}finally{transition=false;setPending(false)}
+        current.stop();service=null;setActive(false);setStatus("未启动");setMessage("");await release();setBackground({status:keepStatus,failure:keepFailure})
+      }catch(e){setStatus("停止失败");setMessage("停止失败，请重试："+String(e))}finally{transition=false;setPending(false)}
     }
     const rotate=()=>{if(service||transition||closing)return;try{const t=secret();if(!validToken(t)||!Keychain.set(KEY,t))throw new Error("密钥保存失败");setToken(t);setRotateConfirm(false);setMessage("密钥已更新，请重新配置客户端")}catch(e){setMessage(String(e))}}
     const portNumber=Number(port)
@@ -661,7 +679,7 @@ export async function localMain(core:Core) {
     const stateTone=live?"green":pending||active?"amber":"neutral"
     const switchMode=(m:Mode)=>{if(!service&&!transition&&!closing){setMode(m);setRotateConfirm(false)}}
     const showAdvanced=()=>{setAdvanced(!advanced);setRotateConfirm(false)}
-    const hide=()=>{if(!service||!canResume||transition||pageState!=="visible")return;pageState="hiding";try{dismiss("hide")}catch(e){pageState="visible";setMessage(String(e))}}
+    const hide=()=>{if(!service||!canResume||transition||pageState!=="visible")return;pageState="hiding";try{dismiss("hide")}catch(e){pageState="visible";reopenRequested=false;setMessage(String(e))}}
     return <NavigationStack>
       <ScrollView scrollIndicator="never" background={UI.bg} foregroundStyle={UI.text}>
         <VStack alignment="leading" spacing={14} padding={16} frame={{maxWidth:"infinity",alignment:"leading"}}>
@@ -799,6 +817,6 @@ export async function localMain(core:Core) {
     if(listenerRegistered)try{Device.removeNetworkChangeListener(onNetworkChange)}catch{}
     await monitorTask
     while(transition||service?.busy||networkBusy)await pause(100)
-    service?.stop();service=null;await release();Script.exit()
+    try{service?.stop()}finally{service=null;await release();Script.exit()}
   }
 }

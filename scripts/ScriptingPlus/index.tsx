@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.1"
+const VERSION = "1.5.2"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -106,7 +106,7 @@ const SCRIPTING_STATUS_TOOL = {
 
 const SCRIPTING_PROJECTS_TOOL = {
   description:
-    "List Scripting projects from FileManager.scriptsDirectory. Read-only; returns project names and detected entry files only.",
+    "List Scripting projects and connector recovery directory names (active or retained transactions). Read-only.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -117,6 +117,7 @@ const SCRIPTING_PROJECTS_TOOL = {
     properties: {
       ok: { type: "boolean" },
       count: { type: "integer" },
+      recovery_transactions: { type: "array", items: { type: "string" } },
       projects: {
         type: "array",
         items: {
@@ -707,6 +708,7 @@ const SCRIPTING_CHANGE_APPLY_TOOL = {
       moved: { type: "boolean" },
       copied: { type: "boolean" },
       destination_path: { type: "string" },
+      warning: { type: "string" },
     },
     required: [
       "ok",
@@ -849,6 +851,27 @@ let stopRequested = false
 let inFlightCommandCount = 0
 const MAX_INFLIGHT_COMMANDS = 8
 const MAX_QUEUED_COMMANDS = 40
+const MAX_SEEN_COMMANDS=2048
+const SEEN_COMMAND_TTL_MS=10*60*1000
+const seenCommands=new Map<string,{active:boolean;expiresAt:number}>()
+function commandIdentity(config:{tunnelId:string},command:TunnelCommand):string{
+  return JSON.stringify([config.tunnelId,command.channel??"main",command.request_id])
+}
+function pruneSeenCommands(now=Date.now()):void{
+  for(const [key,value] of seenCommands)if(!value.active&&value.expiresAt<=now)seenCommands.delete(key)
+}
+function admitCommand(key:string):boolean{
+  pruneSeenCommands()
+  if(seenCommands.has(key)||seenCommands.size>=MAX_SEEN_COMMANDS)return false
+  seenCommands.set(key,{active:true,expiresAt:0});return true
+}
+function completeCommand(key:string):void{
+  if(seenCommands.has(key))seenCommands.set(key,{active:false,expiresAt:Date.now()+SEEN_COMMAND_TTL_MS})
+}
+function discardQueuedCommands():void{
+  for(const item of commandQueue)seenCommands.delete(commandIdentity(item.config,item.command))
+  commandQueue.length=0
+}
 const commandQueue: Array<{
   config: { tunnelId: string; apiKey: string }
   command: TunnelCommand
@@ -866,7 +889,8 @@ let networkObservedAt=0
 let networkListenerInstalled=false
 let networkObserverGeneration=0
 let networkEventRevision=0
-let networkQueryPending=false
+let networkQueryPending=0
+let networkQuerySequence=0
 let lastNetworkQuery=0
 let lastHeartbeatAt=0
 let lastKeeperRetry=0
@@ -1022,15 +1046,15 @@ function onNetworkChange(state:any):void{
   recordNetworkPath(state)
 }
 function queryNetworkPath():void{
-  if(networkQueryPending||typeof Device.getNetworkState!=="function")return
-  const generation=networkObserverGeneration,revision=networkEventRevision
-  networkQueryPending=true;lastNetworkQuery=Date.now()
+  if(networkQueryPending>=2||networkQueryPending>0&&Date.now()-lastNetworkQuery<10000||typeof Device.getNetworkState!=="function")return
+  const generation=networkObserverGeneration,revision=networkEventRevision,sequence=++networkQuerySequence
+  networkQueryPending++;lastNetworkQuery=Date.now()
   void (async()=>{
     try{
       const state=await Device.getNetworkState()
-      if(generation===networkObserverGeneration&&revision===networkEventRevision)recordNetworkPath(state)
+      if(generation===networkObserverGeneration&&revision===networkEventRevision&&sequence===networkQuerySequence)recordNetworkPath(state)
     }catch{}
-    finally{if(generation===networkObserverGeneration)networkQueryPending=false}
+    finally{if(generation===networkObserverGeneration)networkQueryPending=Math.max(0,networkQueryPending-1)}
   })()
 }
 function installNetworkObserver():void{
@@ -1043,7 +1067,7 @@ function installNetworkObserver():void{
 }
 function removeNetworkObserver():void{
   networkObserverGeneration++
-  networkQueryPending=false
+  networkQueryPending=0
   const installed=networkListenerInstalled
   networkListenerInstalled=false
   if(installed)try{Device.removeNetworkChangeListener(onNetworkChange)}catch{}
@@ -1222,6 +1246,7 @@ function startRuntimeHeartbeat(): void {
         }
         lastHeartbeatAt=now
         pruneChangePreviews()
+        pruneSeenCommands()
         if (!backgroundTransition && now-lastBackgroundCheck>=5000) {
           lastBackgroundCheck=now
           if(backgroundKeepAliveDesired&&tunnelWanted()&&backgroundState!=="已激活"&&now-lastKeeperRetry>=15000){
@@ -1253,7 +1278,7 @@ async function releaseRuntimeOwnership(): Promise<void> {
   stopRuntimeHeartbeat()
   lastHealthyPoll=0
   clearOwnedRuntimeLease()
-  commandQueue.length = 0
+  discardQueuedCommands()
   pendingChangePreviews.clear()
   backgroundKeepAliveDesired = false
   await releaseBackgroundKeepAlive()
@@ -1609,6 +1634,7 @@ function pathInside(root: string, candidate: string): boolean {
 }
 
 function validateProjectName(project: string): string | null {
+  if(project.normalize("NFC").toLowerCase().startsWith("__scriptingplus_"))return "reserved connector recovery directory; inspect manually"
   if (!project || project.includes("\0") || project.includes("/") || project.includes("\\")) {
     return "project must be one top-level Scripting project name"
   }
@@ -1687,6 +1713,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
   const root = normalizedRoot()
   const entries = await FileManager.readDirectory(root, false)
   const projects: Array<Record<string, any>> = []
+  const recoveryTransactions:string[]=[]
   const entryCandidates = ["index.tsx", "index.ts", "index.js", "index.py", "widget.tsx", "intent.tsx"]
 
   for (const entry of entries) {
@@ -1697,6 +1724,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
     if (!(await FileManager.isDirectory(candidate))) continue
 
     const name = Path.basename(candidate)
+    if(name.toLowerCase().startsWith("__scriptingplus_")){recoveryTransactions.push(name);continue}
     const entrypoints: string[] = []
     for (const fileName of entryCandidates) {
       const file = Path.join(candidate, fileName)
@@ -1714,7 +1742,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
   }
 
   projects.sort((a, b) => String(a.name).localeCompare(String(b.name)))
-  return { ok: true, count: projects.length, projects }
+  return { ok: true, count: projects.length, projects, recovery_transactions:recoveryTransactions.sort() }
 }
 
 async function scriptingReadPayload(args: Record<string, any>): Promise<Record<string, any>> {
@@ -2310,19 +2338,10 @@ async function applyProjectDeployPreview(
     throw new Error("project_deploy preview is stale: archive metadata changed")
   }
 
-  const root = normalizedRoot()
-  const zipPath = temporaryArchivePath("deploy_apply", ".zip")
-  const stage = Path.join(
-    root,
-    `__ScriptingPlus_DeployStage_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
-  )
-  const backup = Path.join(
-    root,
-    `__ScriptingPlus_DeployBackup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
-  )
-  let backupCreated = false
-  let committed = false
-
+  const txn=await createWriteTransaction()
+  const zipPath=temporaryArchivePath("deploy_apply",".zip")
+  const stage=Path.join(txn,"stage")
+  let handedOff=false
   try {
     await FileManager.writeAsBytes(zipPath, archiveBytes)
     if (await FileManager.exists(stage)) throw new Error("deploy staging path collision")
@@ -2335,35 +2354,25 @@ async function applyProjectDeployPreview(
     }
     await validateDeployStage(stage, preview.project)
 
-    const latestExists = await FileManager.exists(projectPath)
-    if (latestExists !== targetExists || (latestExists && ((await FileManager.isLink(projectPath)) || !(await FileManager.isDirectory(projectPath))))) throw new Error("project_deploy target changed during staging")
-    if (latestExists) {
-      const latest = await capturePathSnapshot(projectPath, "directory")
-      if (!preview.expectedPathSnapshot || !samePathSnapshot(latest.entries, preview.expectedPathSnapshot)) throw new Error("project_deploy target changed during staging")
+    const verifyBefore=async()=>{
+      const latestExists=await FileManager.exists(projectPath)
+      if(latestExists!==targetExists||latestExists&&((await FileManager.isLink(projectPath))||!(await FileManager.isDirectory(projectPath))))throw new Error("project_deploy target changed during staging")
+      if(latestExists){
+        const latest=await capturePathSnapshot(projectPath,"directory")
+        if(!preview.expectedPathSnapshot||!samePathSnapshot(latest.entries,preview.expectedPathSnapshot))throw new Error("project_deploy target changed during staging")
+      }
+    }
+    const verifyAfter=async()=>{
+      const finalState=await capturePathSnapshot(projectPath,"directory")
+      if(!samePathSnapshot(finalState.entries,expectedAfter))throw new Error("deploy final verification failed")
     }
     pendingChangePreviews.delete(previewId)
-
-    if (targetExists) {
-      if (await FileManager.exists(backup)) throw new Error("deploy backup path collision")
-      await FileManager.rename(projectPath, backup)
-      backupCreated = true
-    }
-
-    await FileManager.rename(stage, projectPath)
-    committed = true
-
-    const finalState = await capturePathSnapshot(projectPath, "directory")
-    if (!samePathSnapshot(finalState.entries, expectedAfter)) {
-      throw new Error("deploy final verification failed")
-    }
-
-    if (backupCreated) {
-      try { await FileManager.remove(backup); backupCreated = false }
-      catch (error) { log(`Verified deployment: obsolete backup retained at ${Path.basename(backup)}: ${safeError(error)}`) }
-    }
-
+    handedOff=true
+    const warning=await commitStagedTarget(txn,projectPath,targetExists,verifyBefore,verifyAfter)
+    if(warning)log(warning)
     return {
       ok: true,
+      ...(warning?{warning}:{}),
       preview_id: previewId,
       operation: "project_deploy",
       project: preview.project,
@@ -2377,25 +2386,9 @@ async function applyProjectDeployPreview(
       copied: false,
       destination_path: "",
     }
-  } catch (error) {
-    try {
-      if (committed && (await FileManager.exists(projectPath))) {
-        await FileManager.remove(projectPath)
-      }
-      if (backupCreated && (await FileManager.exists(backup))) {
-        await FileManager.rename(backup, projectPath)
-        backupCreated = false
-      }
-    } catch (rollbackError) {
-      throw new Error(
-        `project_deploy failed: ${safeError(error)}; rollback failed: ${safeError(rollbackError)}; recovery backup (if present): ${Path.basename(backup)}`,
-      )
-    }
-    throw error
   } finally {
-    await removeIfExists(stage)
+    if(!handedOff)await removeIfExists(txn)
     await removeIfExists(zipPath)
-    // A failed rollback must never destroy the only remaining recovery backup.
   }
 }
 
@@ -4163,6 +4156,78 @@ async function scriptingResourceWritePreviewPayload(args: Record<string, any>): 
   }
 }
 
+// Identical transaction implementation in both connector packages. Never
+// overwrite an unknown destination or destroy a backup on an ambiguous failure.
+// The journal is written and read back BEFORE the first destructive rename.
+async function createWriteTransaction():Promise<string>{
+  const root=normalizedRoot()
+  const path=Path.join(root,"__ScriptingPlus_Txn_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,12))
+  if(await FileManager.exists(path))throw new Error("transaction path collision")
+  await FileManager.createDirectory(path,false)
+  return path
+}
+async function commitStagedTarget(txn:string,target:string,expectedExists:boolean,verifyBefore:()=>Promise<void>,verifyAfter:()=>Promise<void>):Promise<string|undefined>{
+  const stage=Path.join(txn,"stage"),backup=Path.join(txn,"backup"),journal=Path.join(txn,"transaction.json")
+  let attempted=false
+  try{
+    const record=JSON.stringify({version:1,target:target.slice(normalizedRoot().length+1),expected_exists:expectedExists,stage:"stage",backup:"backup",created_at:new Date().toISOString()})
+    await FileManager.writeAsString(journal,record)
+    if(await FileManager.readAsString(journal)!==record)throw new Error("transaction journal verification failed")
+    await verifyBefore()
+    attempted=true
+    if(expectedExists)await FileManager.rename(target,backup)
+    if(await FileManager.exists(target))throw new Error("destination occupied before commit")
+    await FileManager.rename(stage,target)
+    await verifyAfter()
+    try{await FileManager.remove(txn);return undefined}
+    catch{return "Commit verified; transaction cleanup incomplete: "+Path.basename(txn)}
+  }catch(error){
+    if(!attempted){await removeIfExists(txn);throw error}
+    // Roll back ONLY into an empty destination. Never erase a possibly
+    // externally modified target in order to restore our backup.
+    let restored=false
+    try{
+      const hasBackup=await FileManager.exists(backup),hasTarget=await FileManager.exists(target)
+      if(expectedExists&&hasBackup&&!hasTarget){
+        await FileManager.rename(backup,target)
+        await verifyBefore()
+        restored=true
+      }else if(!hasBackup&&await FileManager.exists(stage)){
+        await verifyBefore()
+        restored=true
+      }
+    }catch(rollbackError){
+      throw new Error("Commit failed: "+safeError(error)+"; recovery retained: "+Path.basename(txn)+"; "+safeError(rollbackError))
+    }
+    if(restored){
+      try{await FileManager.remove(txn)}
+      catch(cleanupError){throw new Error("Original retained; transaction cleanup incomplete: "+Path.basename(txn)+"; "+safeError(error))}
+      throw error
+    }
+    throw new Error("Commit failed: "+safeError(error)+"; recovery retained: "+Path.basename(txn))
+  }
+}
+async function verifyFileBytes(path:string,expected:Uint8Array|null):Promise<void>{
+  const exists=await FileManager.exists(path)
+  if(expected===null){if(exists)throw new Error("file target appeared");return}
+  if(!exists||await FileManager.isLink(path)||!await FileManager.isFile(path))throw new Error("file target missing or invalid")
+  const stat=await FileManager.stat(path)
+  if(stat.size!==expected.byteLength||!sameBytes(await FileManager.readAsBytes(path),expected))throw new Error("file bytes changed")
+}
+async function writeVerifiedFile(project:string,relativePath:string,target:string,bytes:Uint8Array,expected:Uint8Array|null):Promise<string|undefined>{
+  const txn=await createWriteTransaction(),stage=Path.join(txn,"stage")
+  try{
+    await FileManager.writeAsBytes(stage,bytes)
+    await verifyFileBytes(stage,bytes)
+  }catch(error){await removeIfExists(txn);throw error}
+  const verifyBefore=async()=>{
+    const resolved=await resolveMutationTarget(project,relativePath)
+    if(resolved.target!==target)throw new Error("target path changed")
+    await verifyFileBytes(target,expected)
+  }
+  return await commitStagedTarget(txn,target,expected!==null,verifyBefore,()=>verifyFileBytes(target,bytes))
+}
+
 async function applyResourceWritePreview(
   previewId: string,
   preview: PendingChangePreview,
@@ -4192,19 +4257,16 @@ async function applyResourceWritePreview(
   }
   const bytes = preview.binaryContent
   pendingChangePreviews.delete(previewId)
-  await FileManager.writeAsBytes(target, bytes)
-  if (!(await FileManager.exists(target)) || (await FileManager.isLink(target)) || !(await FileManager.isFile(target))) {
-    throw new Error("resource write verification failed: target is invalid")
-  }
-  const written = await FileManager.readAsBytes(target)
-  if (!sameBytes(written, bytes)) throw new Error("resource write verification failed: content mismatch")
+  const warning=await writeVerifiedFile(preview.project,preview.relativePath,target,bytes,expectedExists?preview.expectedDeleteBytes!:null)
+  if(warning)log(warning)
   return {
-    ok: true,
-    preview_id: previewId,
+      ok: true,
+      ...(warning?{warning}:{}),
+      preview_id: previewId,
     operation: "resource_write",
     project: preview.project,
     path: preview.relativePath,
-    size_bytes: written.byteLength,
+    size_bytes: bytes.byteLength,
     created: !expectedExists,
     replaced: expectedExists,
     directory_created: false,
@@ -4550,10 +4612,13 @@ async function applyArchivePreview(previewId: string, preview: PendingChangePrev
     parent,
     `__ScriptingPlus_Unzip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
   )
+  const zipSnapshot=temporaryArchivePath("verified_unzip",".zip")
   try {
     if (await FileManager.exists(stage)) throw new Error("unzip staging path collision")
     await FileManager.createDirectory(stage, false)
-    await FileManager.unzip(target, stage)
+    await FileManager.writeAsBytes(zipSnapshot,currentBytes)
+    if(!sameBytes(await FileManager.readAsBytes(zipSnapshot),currentBytes))throw new Error("ZIP snapshot verification failed")
+    await FileManager.unzip(zipSnapshot, stage)
     const staged = await capturePathSnapshot(stage, "directory")
     if (staged.totalBytes !== inspected.totalUncompressedBytes) {
       throw new Error("unzip verification failed: extracted size differs from ZIP metadata")
@@ -4573,7 +4638,7 @@ async function applyArchivePreview(previewId: string, preview: PendingChangePrev
   } catch (error) {
     await removeIfExists(stage)
     throw error
-  }
+  } finally { await removeIfExists(zipSnapshot) }
 }
 
 async function scriptingChangePreviewPayload(args: Record<string, any>): Promise<Record<string, any>> {
@@ -4845,16 +4910,14 @@ async function scriptingChangeApplyPayload(args: Record<string, any>): Promise<R
 
   if (preview.operation === "create" || preview.operation === "replace") {
     if (preview.content === null) throw new Error("internal error: missing write content")
-    await FileManager.writeAsString(target, preview.content)
-    if (!(await FileManager.exists(target))) throw new Error("write verification failed: target does not exist")
-    if (await FileManager.isLink(target)) throw new Error("write verification failed: target became a symbolic link")
-    if (!(await FileManager.isFile(target))) throw new Error("write verification failed: target is not a file")
-    const written = await FileManager.readAsString(target)
-    if (written !== preview.content) throw new Error("write verification failed: content mismatch")
-    const stat = await FileManager.stat(target)
+    const bytes=Data.fromRawString(preview.content,"utf-8")?.toUint8Array()
+    const old=preview.operation==="replace"?Data.fromRawString(preview.expectedOriginal!,"utf-8")?.toUint8Array():null
+    if(!bytes||old===undefined||preview.operation==="replace"&&!old)throw new Error("invalid UTF-8 write data")
+    const warning=await writeVerifiedFile(preview.project,preview.relativePath,target,bytes,old)
+    if(warning)log(warning)
     return {
-      ok: true, preview_id: previewId, operation: preview.operation, project: preview.project,
-      path: preview.relativePath, size_bytes: stat.size, created: preview.operation === "create",
+      ok: true, ...(warning?{warning}:{}), preview_id: previewId, operation: preview.operation, project: preview.project,
+      path: preview.relativePath, size_bytes: bytes.byteLength, created: preview.operation === "create",
       replaced: preview.operation === "replace", directory_created: false, deleted: false,
       moved: false, copied: false, destination_path: "",
     }
@@ -5841,6 +5904,7 @@ function pumpTunnelCommandQueue(): void {
     )
       .catch(error => log(`command processing failed: ${safeError(error)}`))
       .finally(() => {
+        completeCommand(commandIdentity(item.config,item.command))
         inFlightCommandCount = Math.max(0, inFlightCommandCount - 1)
         pumpTunnelCommandQueue()
       })
@@ -5859,6 +5923,8 @@ function enqueueTunnelCommands(
       log("Tunnel returned more commands than the bounded queue can accept")
       break
     }
+    if(!command||typeof command.request_id!=="string"||!command.request_id||typeof command.shard_token!=="string"||!command.shard_token)continue
+    if(!admitCommand(commandIdentity(config,command))){log("Duplicate or saturated command registry; execution suppressed");continue}
     commandQueue.push({ config, command, receiptMs, controlPlaneRequestID })
   }
   pumpTunnelCommandQueue()
@@ -5888,6 +5954,8 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
   let ready=false
   while(tunnelWanted()){
     if(!await waitForNetwork())break
+    pruneSeenCommands()
+    if(seenCommands.size>MAX_SEEN_COMMANDS-POLL_LIMIT){setStatus("registry_saturated");await sleep(1000);continue}
     if(commandQueue.length>MAX_QUEUED_COMMANDS-POLL_LIMIT){await sleep(100);continue}
     const epoch=networkEpoch,attemptToken=routingState.token
     const controller=beginControlRequest()
@@ -5976,7 +6044,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
       log("缺少 Tunnel ID 或 Runtime API Key")
       return
     }
-    await requestBackgroundKeepAlive()
+    void requestBackgroundKeepAlive()
     if (stopRequested || !await verifyTunnelAccess(setStatus) || stopRequested) return
     running = true
     starting = false
@@ -5994,7 +6062,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     running = false
     starting = false
     stopRequested = true
-    commandQueue.length = 0
+    discardQueuedCommands()
     abortControlRequest()
     if (readRuntimeLease()?.instance_id === CLIENT_INSTANCE_ID) writeOwnedRuntimeLease("stopping", false)
     while (inFlightCommandCount > 0) await sleep(100)
@@ -6014,7 +6082,7 @@ function stopTunnel(): void {
   lastHealthyPoll=0
   const lease = readRuntimeLease()
   if (lease?.instance_id === CLIENT_INSTANCE_ID) writeOwnedRuntimeLease("stopping", false)
-  commandQueue.length = 0
+  discardQueuedCommands()
   abortControlRequest()
   running = false
   log("正在停止 Tunnel")
@@ -6247,7 +6315,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
   const stateTone=connected?"green":locked?"amber":"neutral"
   const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":status==="waiting_network"?"等待网络":running||starting?"正在重连":"未运行"
   const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":status==="waiting_network"?"网络恢复后自动重连":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
-  const statusNames:Record<string,string>={waiting_network:"等待网络恢复",reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
+  const statusNames:Record<string,string>={waiting_network:"等待网络恢复",registry_saturated:"等待去重记录释放",reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
   const statusDetail=statusNames[status]??status
   const hide=()=>{const cancel=onHide();try{dismiss()}catch(e){cancel();setFeedback("收起失败："+safeError(e))}}
   return (

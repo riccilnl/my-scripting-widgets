@@ -16,7 +16,7 @@
   },
   "description": "Local Streamable HTTP MCP server for Scripting.",
   "contributors": [],
-  "version": "1.0.5",
+  "version": "1.0.6",
   "author": null,
   "name": "ScriptingPlus Local",
   "remoteResource": {

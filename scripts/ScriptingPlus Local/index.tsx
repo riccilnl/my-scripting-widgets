@@ -15,7 +15,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.4.4"
+const VERSION = "1.0.6"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -100,7 +100,7 @@ const SCRIPTING_STATUS_TOOL = {
 
 const SCRIPTING_PROJECTS_TOOL = {
   description:
-    "List Scripting projects from FileManager.scriptsDirectory. Read-only; returns project names and detected entry files only.",
+    "List Scripting projects and connector recovery directory names (active or retained transactions). Read-only.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -111,6 +111,7 @@ const SCRIPTING_PROJECTS_TOOL = {
     properties: {
       ok: { type: "boolean" },
       count: { type: "integer" },
+      recovery_transactions: { type: "array", items: { type: "string" } },
       projects: {
         type: "array",
         items: {
@@ -701,6 +702,7 @@ const SCRIPTING_CHANGE_APPLY_TOOL = {
       moved: { type: "boolean" },
       copied: { type: "boolean" },
       destination_path: { type: "string" },
+      warning: { type: "string" },
     },
     required: [
       "ok",
@@ -1463,6 +1465,7 @@ function pathInside(root: string, candidate: string): boolean {
 }
 
 function validateProjectName(project: string): string | null {
+  if(project.normalize("NFC").toLowerCase().startsWith("__scriptingplus_"))return "reserved connector recovery directory; inspect manually"
   if (!project || project.includes("\0") || project.includes("/") || project.includes("\\")) {
     return "project must be one top-level Scripting project name"
   }
@@ -1541,6 +1544,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
   const root = normalizedRoot()
   const entries = await FileManager.readDirectory(root, false)
   const projects: Array<Record<string, any>> = []
+  const recoveryTransactions:string[]=[]
   const entryCandidates = ["index.tsx", "index.ts", "index.js", "index.py", "widget.tsx", "intent.tsx"]
 
   for (const entry of entries) {
@@ -1551,6 +1555,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
     if (!(await FileManager.isDirectory(candidate))) continue
 
     const name = Path.basename(candidate)
+    if(name.toLowerCase().startsWith("__scriptingplus_")){recoveryTransactions.push(name);continue}
     const entrypoints: string[] = []
     for (const fileName of entryCandidates) {
       const file = Path.join(candidate, fileName)
@@ -1568,7 +1573,7 @@ async function scriptingProjectsPayload(): Promise<Record<string, any>> {
   }
 
   projects.sort((a, b) => String(a.name).localeCompare(String(b.name)))
-  return { ok: true, count: projects.length, projects }
+  return { ok: true, count: projects.length, projects, recovery_transactions:recoveryTransactions.sort() }
 }
 
 async function scriptingReadPayload(args: Record<string, any>): Promise<Record<string, any>> {
@@ -2164,19 +2169,10 @@ async function applyProjectDeployPreview(
     throw new Error("project_deploy preview is stale: archive metadata changed")
   }
 
-  const root = normalizedRoot()
-  const zipPath = temporaryArchivePath("deploy_apply", ".zip")
-  const stage = Path.join(
-    root,
-    `__ScriptingPlus_DeployStage_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
-  )
-  const backup = Path.join(
-    root,
-    `__ScriptingPlus_DeployBackup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
-  )
-  let backupCreated = false
-  let committed = false
-
+  const txn=await createWriteTransaction()
+  const zipPath=temporaryArchivePath("deploy_apply",".zip")
+  const stage=Path.join(txn,"stage")
+  let handedOff=false
   try {
     await FileManager.writeAsBytes(zipPath, archiveBytes)
     if (await FileManager.exists(stage)) throw new Error("deploy staging path collision")
@@ -2190,40 +2186,25 @@ async function applyProjectDeployPreview(
     await validateDeployStage(stage, preview.project)
 
     // Revalidate after potentially slow extraction, immediately before the swap.
-    const latestExists = await FileManager.exists(projectPath)
-    if (latestExists !== targetExists || (latestExists && ((await FileManager.isLink(projectPath)) || !(await FileManager.isDirectory(projectPath))))) {
-      throw new Error("project_deploy target changed during staging")
+    const verifyBefore=async()=>{
+      const latestExists=await FileManager.exists(projectPath)
+      if(latestExists!==targetExists||latestExists&&((await FileManager.isLink(projectPath))||!(await FileManager.isDirectory(projectPath))))throw new Error("project_deploy target changed during staging")
+      if(latestExists){
+        const latest=await capturePathSnapshot(projectPath,"directory")
+        if(!preview.expectedPathSnapshot||!samePathSnapshot(latest.entries,preview.expectedPathSnapshot))throw new Error("project_deploy target changed during staging")
+      }
     }
-    if (latestExists) {
-      const latest = await capturePathSnapshot(projectPath, "directory")
-      if (!preview.expectedPathSnapshot || !samePathSnapshot(latest.entries, preview.expectedPathSnapshot)) throw new Error("project_deploy target changed during staging")
+    const verifyAfter=async()=>{
+      const finalState=await capturePathSnapshot(projectPath,"directory")
+      if(!samePathSnapshot(finalState.entries,expectedAfter))throw new Error("deploy final verification failed")
     }
     pendingChangePreviews.delete(previewId)
-
-    if (targetExists) {
-      if (await FileManager.exists(backup)) throw new Error("deploy backup path collision")
-      await FileManager.rename(projectPath, backup)
-      backupCreated = true
-    }
-
-    await FileManager.rename(stage, projectPath)
-    committed = true
-
-    const finalState = await capturePathSnapshot(projectPath, "directory")
-    if (!samePathSnapshot(finalState.entries, expectedAfter)) {
-      throw new Error("deploy final verification failed")
-    }
-
-    // Commit is already verified. Failure to remove an obsolete backup must not trigger rollback.
-    let cleanupWarning: string | undefined
-    if (backupCreated) {
-      try { await FileManager.remove(backup); backupCreated = false }
-      catch { cleanupWarning = `Verified deployment; backup retained at ${Path.basename(backup)}` }
-    }
-
+    handedOff=true
+    const warning=await commitStagedTarget(txn,projectPath,targetExists,verifyBefore,verifyAfter)
+    if(warning)log(warning)
     return {
       ok: true,
-      ...(cleanupWarning ? { warning: cleanupWarning } : {}),
+      ...(warning?{warning}:{}),
       preview_id: previewId,
       operation: "project_deploy",
       project: preview.project,
@@ -2237,25 +2218,9 @@ async function applyProjectDeployPreview(
       copied: false,
       destination_path: "",
     }
-  } catch (error) {
-    try {
-      if (committed && (await FileManager.exists(projectPath))) {
-        await FileManager.remove(projectPath)
-      }
-      if (backupCreated && (await FileManager.exists(backup))) {
-        await FileManager.rename(backup, projectPath)
-        backupCreated = false
-      }
-    } catch (rollbackError) {
-      throw new Error(
-        `project_deploy failed: ${safeError(error)}; rollback failed: ${safeError(rollbackError)}; retained backup (if present): ${Path.basename(backup)}`,
-      )
-    }
-    throw error
   } finally {
-    await removeIfExists(stage)
+    if(!handedOff)await removeIfExists(txn)
     await removeIfExists(zipPath)
-    // Never delete a recovery backup if rollback or post-commit cleanup failed.
   }
 }
 
@@ -4022,6 +3987,78 @@ async function scriptingResourceWritePreviewPayload(args: Record<string, any>): 
   }
 }
 
+// Identical transaction implementation in both connector packages. Never
+// overwrite an unknown destination or destroy a backup on an ambiguous failure.
+// The journal is written and read back BEFORE the first destructive rename.
+async function createWriteTransaction():Promise<string>{
+  const root=normalizedRoot()
+  const path=Path.join(root,"__ScriptingPlus_Txn_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,12))
+  if(await FileManager.exists(path))throw new Error("transaction path collision")
+  await FileManager.createDirectory(path,false)
+  return path
+}
+async function commitStagedTarget(txn:string,target:string,expectedExists:boolean,verifyBefore:()=>Promise<void>,verifyAfter:()=>Promise<void>):Promise<string|undefined>{
+  const stage=Path.join(txn,"stage"),backup=Path.join(txn,"backup"),journal=Path.join(txn,"transaction.json")
+  let attempted=false
+  try{
+    const record=JSON.stringify({version:1,target:target.slice(normalizedRoot().length+1),expected_exists:expectedExists,stage:"stage",backup:"backup",created_at:new Date().toISOString()})
+    await FileManager.writeAsString(journal,record)
+    if(await FileManager.readAsString(journal)!==record)throw new Error("transaction journal verification failed")
+    await verifyBefore()
+    attempted=true
+    if(expectedExists)await FileManager.rename(target,backup)
+    if(await FileManager.exists(target))throw new Error("destination occupied before commit")
+    await FileManager.rename(stage,target)
+    await verifyAfter()
+    try{await FileManager.remove(txn);return undefined}
+    catch{return "Commit verified; transaction cleanup incomplete: "+Path.basename(txn)}
+  }catch(error){
+    if(!attempted){await removeIfExists(txn);throw error}
+    // Roll back ONLY into an empty destination. Never erase a possibly
+    // externally modified target in order to restore our backup.
+    let restored=false
+    try{
+      const hasBackup=await FileManager.exists(backup),hasTarget=await FileManager.exists(target)
+      if(expectedExists&&hasBackup&&!hasTarget){
+        await FileManager.rename(backup,target)
+        await verifyBefore()
+        restored=true
+      }else if(!hasBackup&&await FileManager.exists(stage)){
+        await verifyBefore()
+        restored=true
+      }
+    }catch(rollbackError){
+      throw new Error("Commit failed: "+safeError(error)+"; recovery retained: "+Path.basename(txn)+"; "+safeError(rollbackError))
+    }
+    if(restored){
+      try{await FileManager.remove(txn)}
+      catch(cleanupError){throw new Error("Original retained; transaction cleanup incomplete: "+Path.basename(txn)+"; "+safeError(error))}
+      throw error
+    }
+    throw new Error("Commit failed: "+safeError(error)+"; recovery retained: "+Path.basename(txn))
+  }
+}
+async function verifyFileBytes(path:string,expected:Uint8Array|null):Promise<void>{
+  const exists=await FileManager.exists(path)
+  if(expected===null){if(exists)throw new Error("file target appeared");return}
+  if(!exists||await FileManager.isLink(path)||!await FileManager.isFile(path))throw new Error("file target missing or invalid")
+  const stat=await FileManager.stat(path)
+  if(stat.size!==expected.byteLength||!sameBytes(await FileManager.readAsBytes(path),expected))throw new Error("file bytes changed")
+}
+async function writeVerifiedFile(project:string,relativePath:string,target:string,bytes:Uint8Array,expected:Uint8Array|null):Promise<string|undefined>{
+  const txn=await createWriteTransaction(),stage=Path.join(txn,"stage")
+  try{
+    await FileManager.writeAsBytes(stage,bytes)
+    await verifyFileBytes(stage,bytes)
+  }catch(error){await removeIfExists(txn);throw error}
+  const verifyBefore=async()=>{
+    const resolved=await resolveMutationTarget(project,relativePath)
+    if(resolved.target!==target)throw new Error("target path changed")
+    await verifyFileBytes(target,expected)
+  }
+  return await commitStagedTarget(txn,target,expected!==null,verifyBefore,()=>verifyFileBytes(target,bytes))
+}
+
 async function applyResourceWritePreview(
   previewId: string,
   preview: PendingChangePreview,
@@ -4051,19 +4088,16 @@ async function applyResourceWritePreview(
   }
   const bytes = preview.binaryContent
   pendingChangePreviews.delete(previewId)
-  await FileManager.writeAsBytes(target, bytes)
-  if (!(await FileManager.exists(target)) || (await FileManager.isLink(target)) || !(await FileManager.isFile(target))) {
-    throw new Error("resource write verification failed: target is invalid")
-  }
-  const written = await FileManager.readAsBytes(target)
-  if (!sameBytes(written, bytes)) throw new Error("resource write verification failed: content mismatch")
+  const warning=await writeVerifiedFile(preview.project,preview.relativePath,target,bytes,expectedExists?preview.expectedDeleteBytes!:null)
+  if(warning)log(warning)
   return {
-    ok: true,
-    preview_id: previewId,
+      ok: true,
+      ...(warning?{warning}:{}),
+      preview_id: previewId,
     operation: "resource_write",
     project: preview.project,
     path: preview.relativePath,
-    size_bytes: written.byteLength,
+    size_bytes: bytes.byteLength,
     created: !expectedExists,
     replaced: expectedExists,
     directory_created: false,
@@ -4409,10 +4443,13 @@ async function applyArchivePreview(previewId: string, preview: PendingChangePrev
     parent,
     `__ScriptingPlus_Unzip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
   )
+  const zipSnapshot=temporaryArchivePath("verified_unzip",".zip")
   try {
     if (await FileManager.exists(stage)) throw new Error("unzip staging path collision")
     await FileManager.createDirectory(stage, false)
-    await FileManager.unzip(target, stage)
+    await FileManager.writeAsBytes(zipSnapshot,currentBytes)
+    if(!sameBytes(await FileManager.readAsBytes(zipSnapshot),currentBytes))throw new Error("ZIP snapshot verification failed")
+    await FileManager.unzip(zipSnapshot, stage)
     const staged = await capturePathSnapshot(stage, "directory")
     if (staged.totalBytes !== inspected.totalUncompressedBytes) {
       throw new Error("unzip verification failed: extracted size differs from ZIP metadata")
@@ -4432,7 +4469,7 @@ async function applyArchivePreview(previewId: string, preview: PendingChangePrev
   } catch (error) {
     await removeIfExists(stage)
     throw error
-  }
+  } finally { await removeIfExists(zipSnapshot) }
 }
 
 async function scriptingChangePreviewPayload(args: Record<string, any>): Promise<Record<string, any>> {
@@ -4585,6 +4622,7 @@ async function scriptingChangeApplyPayload(args: Record<string, any>): Promise<R
     throw new Error("preview expired; create a new preview")
   }
 
+  pendingChangePreviews.delete(previewId)
   if (
     preview.operation === "create_project" ||
     preview.operation === "clone_project" ||
@@ -4702,16 +4740,14 @@ async function scriptingChangeApplyPayload(args: Record<string, any>): Promise<R
 
   if (preview.operation === "create" || preview.operation === "replace") {
     if (preview.content === null) throw new Error("internal error: missing write content")
-    await FileManager.writeAsString(target, preview.content)
-    if (!(await FileManager.exists(target))) throw new Error("write verification failed: target does not exist")
-    if (await FileManager.isLink(target)) throw new Error("write verification failed: target became a symbolic link")
-    if (!(await FileManager.isFile(target))) throw new Error("write verification failed: target is not a file")
-    const written = await FileManager.readAsString(target)
-    if (written !== preview.content) throw new Error("write verification failed: content mismatch")
-    const stat = await FileManager.stat(target)
+    const bytes=Data.fromRawString(preview.content,"utf-8")?.toUint8Array()
+    const old=preview.operation==="replace"?Data.fromRawString(preview.expectedOriginal!,"utf-8")?.toUint8Array():null
+    if(!bytes||old===undefined||preview.operation==="replace"&&!old)throw new Error("invalid UTF-8 write data")
+    const warning=await writeVerifiedFile(preview.project,preview.relativePath,target,bytes,old)
+    if(warning)log(warning)
     return {
-      ok: true, preview_id: previewId, operation: preview.operation, project: preview.project,
-      path: preview.relativePath, size_bytes: stat.size, created: preview.operation === "create",
+      ok: true, ...(warning?{warning}:{}), preview_id: previewId, operation: preview.operation, project: preview.project,
+      path: preview.relativePath, size_bytes: bytes.byteLength, created: preview.operation === "create",
       replaced: preview.operation === "replace", directory_created: false, deleted: false,
       moved: false, copied: false, destination_path: "",
     }

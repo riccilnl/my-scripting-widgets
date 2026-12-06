@@ -16,7 +16,7 @@
   },
   "description": "Project-level Scripting deployment and GitHub push control plane over OpenAI Secure MCP Tunnel.",
   "contributors": [],
-  "version": "1.5.1",
+  "version": "1.5.2",
   "author": null,
   "name": "ScriptingPlus",
   "remoteResource": {
