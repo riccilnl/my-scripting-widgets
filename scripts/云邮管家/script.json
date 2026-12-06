@@ -1,0 +1,37 @@
+{
+  "icon": "paperplane.fill",
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "",
+    "fr": "",
+    "pt": "",
+    "es": "",
+    "ru": "",
+    "ja": "",
+    "it": "",
+    "en": "",
+    "de": ""
+  },
+  "entry": "index.tsx",
+  "description": "统一管理 Cloud Mail、Gmail、QQ 和网易邮箱",
+  "version": "2.0",
+  "contributors": [],
+  "localizedDescriptions": {
+    "es": "",
+    "fr": "",
+    "zh": "",
+    "ja": "",
+    "en": "",
+    "de": "",
+    "ru": "",
+    "it": "",
+    "pt": ""
+  },
+  "runInApp": true,
+  "remoteDefinitionId": null,
+  "iconImage": "",
+  "author": null,
+  "permissions": null,
+  "color": "rgba(18, 122, 74, 1)",
+  "name": "云邮管家"
+}
