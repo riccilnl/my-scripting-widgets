@@ -1,0 +1,26 @@
+{
+  "entry": "index.tsx",
+  "intentInputTypes": [],
+  "runInApp": false,
+  "permissions": null,
+  "color": "rgba(0, 128, 120, 1.00)",
+  "icon": "network",
+  "iconImage": "",
+  "localizedNames": {
+    "en": "ScriptingPlus Local",
+    "zh": "ScriptingPlus Local"
+  },
+  "localizedDescriptions": {
+    "zh": "局域网 Streamable HTTP MCP 服务，独立密钥与权限控制。",
+    "en": "LAN Streamable HTTP MCP server with independent access control."
+  },
+  "description": "Local Streamable HTTP MCP server for Scripting.",
+  "contributors": [],
+  "version": "1.0.5",
+  "author": null,
+  "name": "ScriptingPlus Local",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/ScriptingPlus%20Local.scripting",
+    "autoUpdateInterval": 3600
+  }
+}
