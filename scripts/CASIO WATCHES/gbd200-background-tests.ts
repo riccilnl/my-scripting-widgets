@@ -5,7 +5,7 @@ import {initializeGbd200Protocol,GBD_ENROLLED_STEPS} from "./gbd200-init"
 import {handleGbdProbe,probeTaskId,parseProbeTaskId} from "./gbd200-probe"
 import {GbdNativeLink,gbdGattRecoveryDelay} from "./gbd200-native-link"
 import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,formatGbdSyncTime,ACTIVITY_REFRESH_MS,ACTIVITY_RETRY_MS} from "./gbd200-activity"
-import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease} from "./gbd200-ownership"
+import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 const ID="12345678-aaaa-bbbb-cccc-0123456789ab",OTHER="12345678-aaaa-bbbb-cccc-0123456789ac"
 const TASK=taskId(ID,"withResponse","withResponse")
@@ -278,6 +278,14 @@ export async function runGbdBackgroundTests(){
     equal([0,1,2,3].map(i=>gbdGattRecoveryDelay("发现 GATT",error,i)),[5000,15000,30000,null],"bounded retries")
     equal(gbdGattRecoveryDelay("协议初始化",error,0),null,"not replay uncertain protocol")
     equal(gbdGattRecoveryDelay("发现 GATT",Error("缺少 WATCH_FEATURES_SERVICE"),0),null,"not retry unsupported GATT")
+  })
+  await test("native background remains armed for same registered device only",()=>{
+    assert(canKeepNativeTask([{id:TASK,enabled:true,peripheralId:ID}],TASK,ID),"same identity")
+    assert(canKeepNativeTask([{id:TASK,enabled:true}],TASK,ID),"pending task")
+    assert(!canKeepNativeTask([{id:TASK,enabled:true,peripheralId:OTHER}],TASK,ID),"wrong identity")
+    assert(!canKeepNativeTask([{id:TASK,enabled:true},{id:"other",enabled:true}],TASK,ID),"competing task")
+    assert(!canKeepNativeTask([{id:TASK,enabled:false}],TASK,ID),"disabled")
+    assert(!canKeepNativeTask([{id:TASK,enabled:true},{id:"other"}],TASK,ID),"unknown competitor")
   })
   return {passed:passed.length,failed:failed.length,tests:passed,failures:failed}
 }

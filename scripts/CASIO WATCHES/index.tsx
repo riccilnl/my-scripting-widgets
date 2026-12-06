@@ -27,10 +27,10 @@ import {GBD_SERVICE,GBD_RX,taskId,parseTaskId,type WriteMode} from "./gbd200-bac
 import {probeTaskId,parseProbeTaskId} from "./gbd200-probe"
 import {GbdNativeLink,GbdPeripheralNotFound,gbdGattRecoveryDelay} from "./gbd200-native-link"
 import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,formatGbdSyncTime,ACTIVITY_RETRY_MS,type ActivityAttempt,type GbdWireHours,type GbdClockEvidence} from "./gbd200-activity"
-import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease} from "./gbd200-ownership"
+import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.17.5
+ * CASIO WATCHES for Scripting 0.17.6
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.17.5"
+const APP_VERSION = "0.17.6"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -1542,8 +1542,11 @@ class WatchSessionController {
             ? BluetoothCentralManager.retrieveConnectedPeripherals([CASIO.WATCH_FEATURES_SERVICE])
             : BluetoothCentralManager.retrievePeripherals([rememberedId])
           const devices = await Promise.race([operation, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("已知设备查询超时")), 4000) })])
+          if(!Array.isArray(devices))throw Error("iOS 外设查询返回格式异常")
           const match = devices.find(p => samePeripheralId(p, rememberedId)) ?? null
-          if (!match) lookupIssues.push((connected ? "系统现有连接" : "登记 UUID 查询") + "：未找到设备")
+          const detail=(connected?"系统现有连接":"登记 UUID 查询")+"：返回 "+devices.length+"，精确匹配 "+(match?1:0)
+          logLine(detail)
+          if (!match) lookupIssues.push(detail)
           return match
         } catch (e) {
           const label = connected ? "查询系统连接" : "查询登记 UUID"
@@ -3268,6 +3271,7 @@ session.onTimeRequest(target => {
 })
 session.onReady(target => {
   scheduleAutoTime()
+  void prepareGbdBackgroundOnReady(target).catch(e=>logError("准备原生后台",e))
   void syncReadyWatch(target, "connection-ready")
 })
 
@@ -5134,6 +5138,17 @@ async function startClientConnectionOnce():Promise<WatchModule|null>{
 const NATIVE_INTENT_KEY="casio.watches.nativeBackgroundIntentV2"
 const NATIVE_HANDOFF_KEY="casio.watches.nativeHandoffV2"
 const NATIVE_STOP_KEY="casio.watches.nativeStopPendingV2"
+const NATIVE_AUTO_KEY="casio.watches.nativeAutoV3"
+const NATIVE_CONFIG_KEY="casio.watches.nativeVerifiedConfigV3"
+type NativeVerifiedConfig={id:string;name:string;version:string}
+function nativeAutoAllowed(){return Storage.get(NATIVE_AUTO_KEY,SHARED_STORAGE)!==false}
+function setNativeAutoAllowed(value:boolean){if(!Storage.set(NATIVE_AUTO_KEY,value,SHARED_STORAGE))throw Error("保存后台恢复偏好失败")}
+function readVerifiedNativeConfig():NativeVerifiedConfig|null{
+  const c=Storage.get<NativeVerifiedConfig>(NATIVE_CONFIG_KEY,SHARED_STORAGE)
+  const w=registry.getWatch("3506")
+  return c&&parseTaskId(c.id)&&w.gbd200Enrolled&&sameRegisteredId(parseTaskId(c.id)?.id,w.peripheralId)&&c.name===w.name&&typeof c.version==="string"?c:null
+}
+let nativePrepareAttempted=new Set<string>()
 let nativeTaskTail:Promise<void>=Promise.resolve()
 function serializeNativeTask<T>(op:()=>Promise<T>):Promise<T>{
   const next=nativeTaskTail.then(op)
@@ -5199,18 +5214,73 @@ async function releaseForegroundLocked(reason:string){
   await session.waitForDiscoveryReady(18000)
   await releaseKeepAlive()
 }
+async function armGbdNativeLocked(config:NativeVerifiedConfig){
+  const api=nativeBackgroundAPI(),watch=registry.getWatch("3506")
+  if(!api||!watch.gbd200Enrolled||!watch.peripheralId||!sameRegisteredId(parseTaskId(config.id)?.id,watch.peripheralId)||watch.name!==config.name)
+    throw Error("后台登记身份或能力不匹配")
+  const capabilities=await api.getCapabilities()
+  if(capabilities?.supported!==true||capabilities.authorization!=="allowed")throw Error("原生后台蓝牙尚未获得授权")
+  let tasks=await listGbdNativeTasks()
+  const marker=readVerifiedNativeConfig()
+  // Never enable a second task or keep a task that has reported a different device.
+  if(tasks.some(t=>t.id!==config.id&&t.enabled!==false)||tasks.some(t=>t.id===config.id&&t.peripheralId!=null&&!sameRegisteredId(t.peripheralId,watch.peripheralId))){
+    await pauseNativeLocked()
+    tasks=await listGbdNativeTasks()
+  }
+  if(marker?.id!==config.id||marker.version!==APP_VERSION||!canKeepNativeTask(tasks,config.id,watch.peripheralId)){
+    await api.register({id:config.id,target:{serviceUUIDs:[GBD_SERVICE],localName:config.name},subscriptions:[GBD_RX]})
+  }
+  const registered=(await listGbdNativeTasks()).find(t=>t.id===config.id)
+  if(!registered||registered.peripheralId!=null&&!sameRegisteredId(registered.peripheralId,watch.peripheralId))throw Error("后台任务身份未确认")
+  setNativeIntent(config.id)
+  await enableNativeLocked()
+  const current=await listGbdNativeTasks()
+  if(!canKeepNativeTask(current,config.id,watch.peripheralId))throw Error("后台任务启用回读未确认")
+  if(!Storage.set(NATIVE_CONFIG_KEY,{...config,version:APP_VERSION},SHARED_STORAGE))throw Error("保存已验证后台配置失败")
+  recordNativeHandoff("nativeArmed","原生任务已启用；同一设备使用时由 Scripting 自动让出")
+  return current.find(t=>t.id===config.id)
+}
+async function prepareGbdBackgroundOnReady(target:TargetWatch){
+  if(target.module!=="3506"||clientClosing||!nativeAutoAllowed())return
+  await serializeNativeTask(async()=>{
+    const watch=registry.getWatch("3506"),v=session.getState()
+    if(clientClosing||!nativeAutoAllowed()||v.module!=="3506"||!session.isProtocolReady()||!watch.peripheralId||!sameRegisteredId(v.peripheralId,watch.peripheralId)||!watch.gbd200Enrolled||!MODULE_TARGETS["3506"].advertisedName.test(watch.name))return
+    if(nativePrepareAttempted.has(watch.peripheralId))return
+    nativePrepareAttempted.add(watch.peripheralId)
+    try{
+      const id=taskId(watch.peripheralId,backgroundMode(CASIO.READ_REQUEST_2C),backgroundMode(CASIO.ALL_FEATURES_2D))
+      await armGbdNativeLocked({id,name:watch.name,version:APP_VERSION})
+    }catch(e){
+      // Registration failure cannot tear down a functioning foreground link.
+      recordNativeHandoff("prepareFailed",String(e))
+      logError("后台自动准备未完成",e)
+    }
+  })
+}
 function connectForeground(target:TargetWatch,valid:()=>boolean=()=>true){
   return serializeNativeTask(async()=>{
-    await acquireForegroundAfterPause(async()=>{
-      // The read-only diagnostic is not the normal connection mode. Normal
-      // Connect explicitly ends that temporary diagnostic, not the registration.
-      if(target.module==="3506"&&parseProbeTaskId(nativeIntent()))await disableNativeLocked(false)
+    if(clientClosing||!valid())return
+    const w=registry.getWatch(target.module)
+    if(!w.peripheralId)throw Error("登记设备已移除")
+    let kept=false
+    if(target.module==="3506"&&nativeAutoAllowed()){
+      const saved=readVerifiedNativeConfig()
+      if(saved){
+        try{
+          await armGbdNativeLocked(saved)
+          kept=true
+        }catch(e){recordNativeHandoff("restoreFailed",String(e));logError("恢复后台登记",e)}
+      }
+    }
+    // The platform documents yielding for the same device, not for another
+    // model or unverified task. Preserve only a positively read-back task.
+    if(!kept){
+      if(parseProbeTaskId(nativeIntent()))await disableNativeLocked(false)
       else await pauseNativeLocked()
-    },()=>!clientClosing&&valid(),()=>{
-      if(!registry.getWatch(target.module).peripheralId)throw Error("登记设备已移除")
-      recordNativeHandoff("foreground","已确认后台任务停用，交给前台连接")
-      session.connectTarget(target)
-    })
+    }
+    if(clientClosing||!valid()||!sameRegisteredId(registry.getWatch(target.module).peripheralId,w.peripheralId))return
+    recordNativeHandoff(kept?"foregroundWithNative":"foreground",kept?"保留原生后台任务；前台仅使用登记设备，依赖系统让出":"未保留后台任务；正常前台连接")
+    session.connectTarget(target)
   })
 }
 function registerGbdProbe(){
@@ -5244,38 +5314,24 @@ function registerGbdProbe(){
 function registerGbdNativeTask(){
   return serializeNativeTask(async()=>{
     if(clientClosing)throw Error("脚本正在退出")
-    const api=nativeBackgroundAPI()
-    if(!api)throw Error("当前版本不支持原生后台任务")
     const watch=registry.getWatch("3506"),view=session.getState()
     if(!watch.gbd200Enrolled||!watch.peripheralId||!watch.name||!MODULE_TARGETS["3506"].advertisedName.test(watch.name))
-      throw Error("请先完成 GBD-200 的正常前台登记与连接")
+      throw Error("请先完成 GBD-200 正常登记")
     if(view.module!=="3506"||!session.isProtocolReady()||!sameRegisteredId(view.peripheralId,watch.peripheralId))
       throw Error("请先连接已登记的 GBD-200，待应用协议就绪")
     const id=taskId(watch.peripheralId,backgroundMode(CASIO.READ_REQUEST_2C),backgroundMode(CASIO.ALL_FEATURES_2D))
-    // Registration may immediately start native requests: release legacy BLE
-    // first and verify cleanup before creating the registered task.
-    await disableNativeLocked(true)
     try{
-      await releaseForegroundLocked("释放前台，注册原生后台任务")
-      if(clientClosing)throw Error("脚本正在退出")
-      if(!sameRegisteredId(registry.getWatch("3506").peripheralId,watch.peripheralId))throw Error("登记设备已变化")
-      await api.register({id,target:{serviceUUIDs:[GBD_SERVICE],localName:watch.name},subscriptions:[GBD_RX]})
-      const task=(await listGbdNativeTasks()).find(t=>t.id===id)
-      if(!task)throw Error("后台任务注册后未能回读")
-      setNativeIntent(id)
-      await enableNativeLocked()
+      const task=await armGbdNativeLocked({id,name:watch.name,version:APP_VERSION})
+      setNativeAutoAllowed(true)
       return task
-    }catch(e){
-      recordNativeHandoff("failed",String(e))
-      try{await disableNativeLocked(true)}catch(cleanup){recordNativeHandoff("failed","后台注册失败且清理未确认："+String(cleanup))}
-      throw e
-    }
+    }catch(e){recordNativeHandoff("prepareFailed",String(e));throw e}
   })
 }
 function stopGbdNativeTasks(remove:boolean){
   return serializeNativeTask(async()=>{
+    setNativeAutoAllowed(false)
     await disableNativeLocked(remove)
-    recordNativeHandoff("disabled","用户停用后台连接")
+    recordNativeHandoff("disabled","用户停用后台连接及自动登记")
   })
 }
 function handoffRegisteredNative(){
@@ -5329,7 +5385,7 @@ function ConnectionCapabilityView(){
       <Button title="刷新状态" disabled={busy} action={()=>{void perform()}}/>
     </Section>
     <Section header={<Text>GBD-200 原生后台恢复</Text>}>
-      <Text font="caption" foregroundStyle="secondaryLabel">已登记手表可直接启动只读原生连接诊断，无需前台连接；完整后台协议仍需验证 GATT 写入模式。</Text>
+      <Text font="caption" foregroundStyle="secondaryLabel">正常连接就绪后自动准备原生后台恢复，不再主动断开当前连接。只读诊断用于单独排查。</Text>
       <Button title="启动原生连接诊断" disabled={busy||!registry.getWatch("3506").gbd200Enrolled} action={()=>{void perform(registerGbdProbe)}}/>
       {tasks.length===0?<Text foregroundStyle="secondaryLabel">未注册</Text>:tasks.map(t=><VStack key={String(t.id)} alignment="leading" spacing={4}>
         <Text>{parseProbeTaskId(t.id)?"连接诊断 · ":"完整协议 · "}{t.enabled===true?"已启用":t.enabled===false?"已停用":"启用状态未知"}</Text>
@@ -5337,10 +5393,10 @@ function ConnectionCapabilityView(){
         {t.lastError?<Text font="caption" foregroundStyle="secondaryLabel">{String(t.lastError).slice(0,240)}</Text>:null}
       </VStack>)}
       <Text font="caption" foregroundStyle="secondaryLabel">后台连接意图：{desired?"开启":"关闭"}；{handoff?.detail??"尚未交接"}</Text>
-      <Button title="注册并交给后台" disabled={busy||!eligible} action={()=>{void perform(registerGbdNativeTask)}}/>
+      <Button title="启用后台自动恢复" disabled={busy||!eligible} action={()=>{void perform(registerGbdNativeTask)}}/>
       {desired?<Button title="释放前台并恢复后台任务" disabled={busy} action={()=>{void perform(handoffRegisteredNative)}}/>:null}
       {desired&&tasks.some(t=>parseProbeTaskId(t.id))?<Text font="caption" foregroundStyle="secondaryLabel">正常连接会结束临时诊断并进入完整前台协议。</Text>:null}
-      <Button title="停用后台任务" disabled={busy||tasks.length===0} action={()=>{void perform(()=>stopGbdNativeTasks(false))}}/>
+      <Button title="停用后台自动恢复" disabled={busy} action={()=>{void perform(()=>stopGbdNativeTasks(false))}}/>
       <Button title="移除后台任务" role="destructive" disabled={busy||tasks.length===0} action={()=>{void perform(()=>stopGbdNativeTasks(true))}}/>
       <Text font="caption" foregroundStyle="secondaryLabel">原生任务已启用不代表协议 READY；后台检查点未提供前台读取接口，请核验原生任务事件日志。协议失败后需新原生会话或前台重连。iOS 不保证唤醒；DW-H5600 尚未接入。</Text>
       {error?<Text foregroundStyle="systemRed">{error}</Text>:null}
@@ -5535,21 +5591,14 @@ function ensureKeepAlive() { return reconcileKeepAlive(true) }
 function releaseKeepAlive() { return reconcileKeepAlive(false) }
 
 let lifecycleGeneration=0
-let nativeMinimizedModule:WatchModule|null=null
 let clientClosing=false
 async function handoffOnMinimize(){
   const generation=++lifecycleGeneration
   await serializeNativeTask(async()=>{
     if(clientClosing||generation!==lifecycleGeneration)return
-    const target=session.currentTarget()
-    if(target?.module==="3506"&&nativeIntent()){
-      nativeMinimizedModule="3506"
-      try{
-        await acquireNativeAfterRelease(()=>releaseForegroundLocked("最小化：释放前台资源"),()=>!clientClosing&&generation===lifecycleGeneration,enableNativeLocked)
-      }catch(e){recordNativeHandoff("failed",String(e));logError("后台交接未完成",e)}
-      return
-    }
-    if(session.isTransportReady())await ensureKeepAlive()
+    // Minimize is not an explicit disconnect. Preserve both the current
+    // foreground native request and any armed yielding background task.
+    if(session.currentTarget()?.module==="3506"||session.isTransportReady())await ensureKeepAlive()
   })
 }
 async function resumeClient(details:any){
@@ -5557,17 +5606,6 @@ async function resumeClient(details:any){
   await serializeNativeTask(async()=>{
     if(clientClosing||generation!==lifecycleGeneration)return
     await releaseKeepAlive()
-    const minimized=nativeMinimizedModule
-    nativeMinimizedModule=null
-    if(minimized&&registry.getWatch(minimized).peripheralId){
-      try{
-        await acquireForegroundAfterPause(()=>pauseNativeLocked(),()=>!clientClosing&&generation===lifecycleGeneration,()=>{
-          recordNativeHandoff("foreground","恢复界面：后台已停用")
-          session.connectTarget(MODULE_TARGETS[minimized])
-        })
-      }catch(e){recordNativeHandoff("failed",String(e));logError("恢复前台失败",e)}
-      return
-    }
     const target=session.currentTarget()
     if(!target)return
     const ready=details?.resumeFromMinimized?session.resumeConnection():session.isTransportReady()
@@ -5621,7 +5659,7 @@ async function run(){
       const api=nativeBackgroundAPI()
       const capabilities=api?await api.getCapabilities():null
       const tasks=await listGbdNativeTasks()
-      Script.exit({version:APP_VERSION,supported:!!api,capabilities,tasks:tasks.map(t=>({mode:parseProbeTaskId(t.id)?"probe":"protocol",enabled:t.enabled??null,state:t.state??null,fields:Object.keys(t),ready:t.ready??null,revision:t.revision??null,lastEventAt:t.lastEventAt??null,lastError:t.lastError??null,identityMatches:t.peripheralId==null?null:sameRegisteredId(t.peripheralId,registry.getWatch("3506").peripheralId)})),enrolled:registry.getWatch("3506").gbd200Enrolled,intent:!!nativeIntent(),handoff:Storage.get(NATIVE_HANDOFF_KEY,SHARED_STORAGE)??null,lastConnection:readConnectionOutcome("3506"),nativeProgress:Storage.get("casio.watches.gbdNativeProgress",SHARED_STORAGE)??null,requiresANCS:registry.getWatch("3506").phoneNotifications,lastShutdown:Storage.get("casio.watches.lastShutdown",SHARED_STORAGE)??null})
+      Script.exit({version:APP_VERSION,supported:!!api,capabilities,tasks:tasks.map(t=>({mode:parseProbeTaskId(t.id)?"probe":"protocol",enabled:t.enabled??null,state:t.state??null,fields:Object.keys(t),ready:t.ready??null,revision:t.revision??null,lastEventAt:t.lastEventAt??null,lastError:t.lastError??null,identityMatches:t.peripheralId==null?null:sameRegisteredId(t.peripheralId,registry.getWatch("3506").peripheralId)})),enrolled:registry.getWatch("3506").gbd200Enrolled,intent:!!nativeIntent(),handoff:Storage.get(NATIVE_HANDOFF_KEY,SHARED_STORAGE)??null,lastConnection:readConnectionOutcome("3506"),nativeProgress:Storage.get("casio.watches.gbdNativeProgress",SHARED_STORAGE)??null,requiresANCS:registry.getWatch("3506").phoneNotifications,nativeAuto:nativeAutoAllowed(),verifiedConfig:!!readVerifiedNativeConfig(),lastShutdown:Storage.get("casio.watches.lastShutdown",SHARED_STORAGE)??null})
     }catch(e){Script.exit({version:APP_VERSION,error:String(e)})}
     return
   }
@@ -5634,14 +5672,20 @@ async function run(){
   finally{
     clientClosing=true
     ++lifecycleGeneration
-    nativeMinimizedModule=null
     await serializeNativeTask(async()=>{
       stopAutoTimeScheduler()
       const released=await session.shutdownAndWait("UI closed")
       try{Storage.set("casio.watches.lastShutdown",{released,at:Date.now()},SHARED_STORAGE)}catch(e){logError("保存退出诊断",e)}
       await releaseKeepAlive()
-      if(!released){recordNativeHandoff("failed","退出时未确认前台 BLE 已释放；不启用后台任务");return}
-      try{if(nativeIntent())await enableNativeLocked()}catch(e){recordNativeHandoff("failed",String(e));logError("退出后后台启用失败",e)}
+      // Enabling requires the foreground; never attempt it in finally.
+      // Already enabled native registrations survive index.tsx exit.
+      if(!released){recordNativeHandoff("failed","退出时前台 BLE 释放未确认；原生任务状态需核验");return}
+      try{
+        const tasks=await listGbdNativeTasks(),id=nativeIntent()
+        const watch=registry.getWatch("3506")
+        const kept=!!id&&!!watch.peripheralId&&canKeepNativeTask(tasks,id,watch.peripheralId)
+        recordNativeHandoff(kept?"nativeArmedAfterExit":"foregroundReleased",kept?"前台退出；原生任务仍启用，实际连接须核验":"前台退出；未确认有启用的后台任务")
+      }catch(e){recordNativeHandoff("failed",String(e))}
     }).catch(e=>{recordNativeHandoff("failed",String(e));logError("退出交接失败",e)})
     Script.exit()
   }

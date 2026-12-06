@@ -32,3 +32,14 @@ export async function acquireNativeAfterRelease<T>(release:()=>Promise<void>,val
   if(!valid())return null
   return await enable()
 }
+
+// An enabled task for the same registered physical device can remain armed:
+// Scripting explicitly arbitrates legacy foreground use of that device.
+// A task that reports a different identity, or any competing enabled task,
+// must not be treated as safe to preserve.
+export function canKeepNativeTask(tasks:{id:string;enabled?:boolean;peripheralId?:string|null}[],id:string,peripheralId:string){
+  const current=tasks.find(t=>t.id===id)
+  return !!current&&current.enabled===true&&
+    (current.peripheralId==null||typeof current.peripheralId==="string"&&current.peripheralId.toLowerCase()===peripheralId.toLowerCase())&&
+    !tasks.some(t=>t.id!==id&&t.enabled!==false)
+}
