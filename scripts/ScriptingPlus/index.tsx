@@ -1,5 +1,6 @@
 import {
   AppEvents,
+  Device,
   Button,
   Circle,
   HStack,
@@ -20,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.0"
+const VERSION = "1.5.1"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -855,6 +856,21 @@ const commandQueue: Array<{
   controlPlaneRequestID: string | null
 }> = []
 let activeControlRequestController: AbortController | null = null
+let activeControlStartedAt=0
+let activeControlTimeoutMs=0
+let networkEpoch=0
+let lastHealthyPoll=0
+let networkFingerprint=""
+let networkPathStatus=""
+let networkObservedAt=0
+let networkListenerInstalled=false
+let networkObserverGeneration=0
+let networkEventRevision=0
+let networkQueryPending=false
+let lastNetworkQuery=0
+let lastHeartbeatAt=0
+let lastKeeperRetry=0
+let lastScenePhase:ScenePhase="active"
 const MAX_LOG_LINES = 300
 const DISPLAY_LOG_LINES = 60
 let logLines: string[] = []
@@ -920,7 +936,13 @@ async function releaseBackgroundKeepAlive(): Promise<void> {
   })
 }
 function handleScenePhase(phase: ScenePhase): void {
-  if ((phase === "active" || phase === "background") && (running || starting)) void requestBackgroundKeepAlive()
+  const previous=lastScenePhase
+  lastScenePhase=phase
+  if(phase==="active"&&previous!=="active"&&tunnelWanted()){
+    invalidateControlHealth("应用返回前台")
+    queryNetworkPath()
+  }
+  if ((phase === "active" || phase === "background") && tunnelWanted()&&!backgroundTransition) void requestBackgroundKeepAlive()
 }
 
 function installScenePhaseListener(): void {
@@ -954,23 +976,142 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-function beginControlRequest(): AbortController {
+// A path change invalidates control-channel health, not the logical Tunnel.
+// There is only one sequential poll owner. Never start a competing poll or
+// cancel an in-flight tool/response POST to force reconnection.
+function networkPathFingerprint(state:any):string{
+  const types=Array.isArray(state?.interfaces)?[...new Set<string>(state.interfaces.map(String))].sort():[]
+  let addresses:string[]=[]
+  try{
+    const all=Device.networkInterfaces()
+    for(const [name,entries] of Object.entries(all)){
+      if(!/^(?:en\d+|pdp_ip\d+)$/.test(name)||!Array.isArray(entries))continue
+      for(const entry of entries as any[]){
+        const ip=String(entry?.address??"")
+        if(ip&&!/^(?:fe80:|169\.254\.)/i.test(ip))addresses.push(name+":"+ip)
+      }
+    }
+  }catch{}
+  return String(state?.status??"unknown")+"|"+types.join(",")+"|"+[...new Set(addresses)].sort().join(",")
+}
+function pathUnavailable(now=Date.now()):boolean{
+  // A failed observer is not a permanent offline gate. Try normal HTTP again
+  // when the last explicit unsatisfied observation is no longer fresh.
+  return networkPathStatus==="unsatisfied"&&now-networkObservedAt<30000
+}
+function tunnelWanted():boolean{return (running||starting)&&!stopRequested}
+function invalidateControlHealth(reason:string):void{
+  if(!tunnelWanted())return
+  networkEpoch++
+  lastHealthyPoll=0
+  setRuntimeStatus(pathUnavailable()?"waiting_network":"reconnecting")
+  abortControlRequest(reason)
+  log("控制连接重新验证："+reason)
+}
+function recordNetworkPath(state:any):void{
+  if(!state||typeof state.status!=="string")return
+  const next=networkPathFingerprint(state),changed=networkFingerprint!==""&&next!==networkFingerprint
+  networkFingerprint=next
+  networkPathStatus=state.status
+  networkObservedAt=Date.now()
+  if(changed||pathUnavailable()&&tunnelWanted()&&runtimeStatus!=="waiting_network")invalidateControlHealth("网络路径变化")
+}
+function onNetworkChange(state:any):void{
+  if(!networkListenerInstalled)return
+  networkEventRevision++
+  recordNetworkPath(state)
+}
+function queryNetworkPath():void{
+  if(networkQueryPending||typeof Device.getNetworkState!=="function")return
+  const generation=networkObserverGeneration,revision=networkEventRevision
+  networkQueryPending=true;lastNetworkQuery=Date.now()
+  void (async()=>{
+    try{
+      const state=await Device.getNetworkState()
+      if(generation===networkObserverGeneration&&revision===networkEventRevision)recordNetworkPath(state)
+    }catch{}
+    finally{if(generation===networkObserverGeneration)networkQueryPending=false}
+  })()
+}
+function installNetworkObserver():void{
+  networkObserverGeneration++
+  try{if(typeof Device.addNetworkChangeListener==="function"){
+    networkListenerInstalled=true
+    Device.addNetworkChangeListener(onNetworkChange)
+  }}catch{networkListenerInstalled=false}
+  queryNetworkPath()
+}
+function removeNetworkObserver():void{
+  networkObserverGeneration++
+  networkQueryPending=false
+  const installed=networkListenerInstalled
+  networkListenerInstalled=false
+  if(installed)try{Device.removeNetworkChangeListener(onNetworkChange)}catch{}
+}
+function noteHealthyPoll(epoch:number):boolean{
+  if(!tunnelWanted()||epoch!==networkEpoch)return false
+  if(pathUnavailable()){networkPathStatus="";networkObservedAt=0;lastNetworkQuery=0}
+  lastHealthyPoll=Date.now()
+  recordPollAvailable()
+  setRuntimeStatus("polling")
+  return true
+}
+function controlConnectionHealthy(now=Date.now()):boolean{
+  return running&&!stopRequested&&runtimeStatus==="polling"&&!pathUnavailable(now)&&lastHealthyPoll>0&&now-lastHealthyPoll<=45000
+}
+function connectionStatus():string{
+  if(stopRequested)return "stopping"
+  if(tunnelWanted()&&pathUnavailable())return "waiting_network"
+  if(running&&runtimeStatus==="polling"&&!controlConnectionHealthy())return "reconnecting"
+  return runtimeStatus
+}
+async function waitForNetwork():Promise<boolean>{
+  while(tunnelWanted()&&pathUnavailable()){
+    setRuntimeStatus("waiting_network")
+    if(Date.now()-lastNetworkQuery>=5000)queryNetworkPath()
+    await sleep(500)
+  }
+  return tunnelWanted()
+}
+// A network event interrupts local backoff; server Retry-After still applies.
+// Short slices also make Stop responsive during long server delays.
+async function waitControlRetry(ms:number,epoch:number,serverMs=0):Promise<void>{
+  const start=Date.now(),localUntil=start+Math.max(0,ms),serverUntil=start+Math.max(0,serverMs)
+  while(tunnelWanted()){
+    const now=Date.now(),until=epoch===networkEpoch?Math.max(localUntil,serverUntil):serverUntil
+    if(now>=until)return
+    await sleep(Math.min(250,until-now))
+  }
+}
+function checkControlWatchdog(now=Date.now()):void{
+  if(!tunnelWanted())return
+  if(activeControlRequestController&&activeControlStartedAt>0&&now-activeControlStartedAt>activeControlTimeoutMs+5000){
+    invalidateControlHealth("控制请求超时")
+  }else if(running&&runtimeStatus==="polling"&&!controlConnectionHealthy(now)){
+    setRuntimeStatus(pathUnavailable(now)?"waiting_network":"reconnecting")
+  }
+}
+
+function beginControlRequest(timeoutMs=35000): AbortController {
   const controller = new AbortController()
   activeControlRequestController = controller
+  activeControlStartedAt=Date.now();activeControlTimeoutMs=timeoutMs
   return controller
 }
 
 function finishControlRequest(controller: AbortController): void {
   if (activeControlRequestController === controller) {
     activeControlRequestController = null
+    activeControlStartedAt=0
   }
 }
 
-function abortControlRequest(): void {
+function abortControlRequest(reason="Tunnel stopped"): void {
   const controller = activeControlRequestController
   activeControlRequestController = null
+  activeControlStartedAt=0
   if (controller && !controller.signal.aborted) {
-    controller.abort("Tunnel stopped")
+    controller.abort(reason)
   }
 }
 
@@ -1059,6 +1200,7 @@ function stopRuntimeHeartbeat(): void {
 function startRuntimeHeartbeat(): void {
   if (runtimeHeartbeatRunning) return
   runtimeHeartbeatRunning = true
+  lastHeartbeatAt=Date.now()
   const generation = ++runtimeHeartbeatGeneration
 
   void (async () => {
@@ -1067,12 +1209,24 @@ function startRuntimeHeartbeat(): void {
         await sleep(TUNNEL_RUNTIME_HEARTBEAT_MS)
         if (!runtimeHeartbeatRunning || generation !== runtimeHeartbeatGeneration) break
 
-        pruneChangePreviews()
-        if (!backgroundTransition && Date.now() - lastBackgroundCheck >= 5000) { lastBackgroundCheck = Date.now(); void refreshBackgroundState() }
         const lease = readRuntimeLease()
         if (!lease || lease.instance_id !== CLIENT_INSTANCE_ID) {
           if (running || starting) stopTunnel()
           break
+        }
+        const now=Date.now()
+        if(tunnelWanted()){
+          if(now-lastHeartbeatAt>8000){invalidateControlHealth("后台执行恢复");queryNetworkPath()}
+          if(now-lastNetworkQuery>=5000)queryNetworkPath()
+          checkControlWatchdog(now)
+        }
+        lastHeartbeatAt=now
+        pruneChangePreviews()
+        if (!backgroundTransition && now-lastBackgroundCheck>=5000) {
+          lastBackgroundCheck=now
+          if(backgroundKeepAliveDesired&&tunnelWanted()&&backgroundState!=="已激活"&&now-lastKeeperRetry>=15000){
+            lastKeeperRetry=now;void requestBackgroundKeepAlive()
+          }else void refreshBackgroundState()
         }
         if (!lease.desired || stopRequested) {
           stopTunnel()
@@ -1097,6 +1251,7 @@ function startRuntimeHeartbeat(): void {
 
 async function releaseRuntimeOwnership(): Promise<void> {
   stopRuntimeHeartbeat()
+  lastHealthyPoll=0
   clearOwnedRuntimeLease()
   commandQueue.length = 0
   pendingChangePreviews.clear()
@@ -1183,53 +1338,43 @@ function commonHeaders(apiKey: string): Record<string, string> {
   return headers
 }
 
+// Only transient transport/HTTP failures are retried. Invalid credentials
+// and non-retryable metadata responses remain terminal.
 async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
-  const config = readConfig()
-  if (!config) {
-    setStatus("missing_config")
-    log("缺少 Tunnel ID 或 Runtime API Key")
-    return false
+  const config=readConfig()
+  if(!config){setStatus("missing_config");return false}
+  let backoffMs=1000
+  while(tunnelWanted()){
+    if(!await waitForNetwork())return false
+    const epoch=networkEpoch
+    setStatus("connecting")
+    const controller=beginControlRequest(15000)
+    let serverMs=0
+    try{
+      const response=await fetch(`${API_BASE}/v1/tunnels/${encodeURIComponent(config.tunnelId)}`,{
+        method:"GET",headers:commonHeaders(config.apiKey),timeout:15,signal:controller.signal as any,debugLabel:"Tunnel metadata"
+      })
+      finishControlRequest(controller)
+      if(!tunnelWanted())return false
+      if(response.status===200){
+        if(epoch!==networkEpoch||controller.signal.aborted||pathUnavailable())continue
+        setStatus("authenticated");log("Tunnel 认证成功")
+        if(!hasMonotonicClock())log("警告：performance.now() 不可用，未声明当前 Tunnel wire version")
+        return true
+      }
+      if(response.status===401||response.status===403){setStatus("auth_failed");return false}
+      if(response.status!==408&&response.status!==429&&response.status<500){setStatus(`metadata_${response.status}`);return false}
+      serverMs=retryAfterMs(response)??0
+    }catch(error){
+      if(!tunnelWanted())return false
+      if(!controller.signal.aborted)log(`Tunnel metadata 网络错误：${safeError(error)}`)
+    }finally{finishControlRequest(controller)}
+    if(!tunnelWanted())return false
+    setStatus(pathUnavailable()?"waiting_network":"reconnecting")
+    await waitControlRetry(backoffMs,epoch,serverMs)
+    backoffMs=epoch===networkEpoch?Math.min(backoffMs*2,15000):1000
   }
-
-  setStatus("connecting")
-  const controller = beginControlRequest()
-
-  try {
-    const response = await fetch(
-      `${API_BASE}/v1/tunnels/${encodeURIComponent(config.tunnelId)}`,
-      {
-        method: "GET",
-        headers: commonHeaders(config.apiKey),
-        timeout: 15,
-        signal: controller.signal as any,
-        debugLabel: "Tunnel metadata",
-      },
-    )
-
-    if (response.status === 200) {
-      setStatus("authenticated")
-      log("Tunnel 认证成功")
-      if (!hasMonotonicClock()) log("警告：performance.now() 不可用，未声明当前 Tunnel wire version")
-      return true
-    }
-
-    if (response.status === 401 || response.status === 403) {
-      setStatus("auth_failed")
-      log(`Tunnel 认证失败：HTTP ${response.status}`)
-      return false
-    }
-
-    setStatus(`metadata_${response.status}`)
-    log(`Tunnel metadata：HTTP ${response.status}`)
-    return false
-  } catch (error) {
-    if (stopRequested || controller.signal.aborted) return false
-    setStatus("network_error")
-    log(`Tunnel metadata 网络错误：${safeError(error)}`)
-    return false
-  } finally {
-    finishControlRequest(controller)
-  }
+  return false
 }
 
 function safeError(error: unknown): string {
@@ -1428,7 +1573,7 @@ function scriptingStatusPayload(): Record<string, any> {
     ok: true,
     version: VERSION,
     environment: Script.env,
-    tunnel: stopRequested ? "stopping" : running ? (runtimeStatus === "polling" ? "online" : "connecting") : starting ? "connecting" : "stopped",
+    tunnel: stopRequested ? "stopping" : controlConnectionHealthy() ? "online" : running || starting ? "connecting" : "stopped",
     wire_protocol: TUNNEL_WIRE_VERSION,
     background_keep_alive: backgroundState === "已激活",
   }
@@ -5469,7 +5614,7 @@ function retryAfterMs(response: any): number | null {
     const raw = response?.headers?.get?.("Retry-After")
     if (typeof raw !== "string" || !raw.trim()) return null
     const value = raw.trim()
-    if (/^[0-9]+$/.test(value)) return Number(value) * 1000
+    if (/^[0-9]+$/.test(value)) { const ms=Number(value)*1000; return Number.isSafeInteger(ms)?ms:null }
     const at = Date.parse(value)
     if (!Number.isFinite(at)) return null
     return Math.max(0, at - Date.now())
@@ -5738,107 +5883,74 @@ async function controlPlaneErrorSummary(response: any): Promise<string> {
   }
 }
 
-async function warmupControlPlane(
-  config: { tunnelId: string; apiKey: string },
-  setStatus: StatusSetter,
-): Promise<boolean> {
-  // Readiness is gated on the first successful Control Plane poll.
-  let backoffMs = 1000
-
-  while (running && !stopRequested) {
-    const attemptToken = routingState.token
-
-    const controller = beginControlRequest()
-    try {
-      const response = await fetch(pollURL(config.tunnelId, 30000), {
-        method: "GET",
-        headers: pollHeaders(config.apiKey),
-        timeout: 35,
-        signal: controller.signal as any,
-        debugLabel: "Tunnel readiness poll",
+async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus:StatusSetter):Promise<void>{
+  let backoffMs=1000
+  let ready=false
+  while(tunnelWanted()){
+    if(!await waitForNetwork())break
+    if(commandQueue.length>MAX_QUEUED_COMMANDS-POLL_LIMIT){await sleep(100);continue}
+    const epoch=networkEpoch,attemptToken=routingState.token
+    const controller=beginControlRequest()
+    let serverMs=0
+    try{
+      const response=await fetch(pollURL(config.tunnelId,30000),{
+        method:"GET",headers:pollHeaders(config.apiKey),timeout:35,
+        signal:controller.signal as any,debugLabel:ready?"Tunnel long-poll":"Tunnel readiness poll"
       })
-      const receiptMs = monotonicNowMs()
-
-      if (response.status === 204) {
-        recordPollAvailable()
-        setStatus("control_plane_ready")
-        log("Control Plane ready")
-        return true
-      }
-
-      if (response.status === 200) {
-        recordPollAvailable()
-        const controlPlaneRequestID = tunnelServiceRequestID(response)
-        let envelope: PollEnvelope
-        try {
-          envelope = (await response.json()) as PollEnvelope
-        } catch (error) {
-          log(`readiness poll 200 但 JSON 无法解析：${safeError(error)}`)
-          setStatus("control_plane_bad_payload")
-          return false
-        }
-
-        if (!envelope || !Array.isArray(envelope.commands)) {
-          log("readiness poll 200 但 payload 缺少 commands[]")
-          setStatus("control_plane_bad_payload")
-          return false
-        }
-
-        setStatus("control_plane_ready")
-        log("Control Plane ready")
-        enqueueTunnelCommands(config, envelope.commands, receiptMs, controlPlaneRequestID)
-        return true
-      }
-
-      if (response.status === 409) {
-        const raw = await response.text()
-        const correction = parseRoutingCorrection(response, raw)
-        if (correction) {
-          applyRoutingCorrection(correction)
-          log(`readiness poll 409 wrong_cluster：已接受路由修正 · revision=${correction.revision}`)
-        } else {
-          log("readiness poll 409：无效路由修正，停止")
-          setStatus("control_plane_409")
-          return false
-        }
-      } else {
-        if (response.status === 408 || response.status >= 500) {
-          recordPollDestinationFailure(attemptToken)
-        }
-        const detail = await controlPlaneErrorSummary(response)
-        if (response.status === 401 || response.status === 403) {
-          setStatus("auth_failed")
-          log(`readiness poll = ${response.status}：鉴权/权限失败${detail ? ` · ${detail}` : ""}`)
-          return false
-        }
-
-        const retryable = response.status === 408 || response.status === 429 || response.status >= 500
-        log(`readiness poll HTTP ${response.status}${detail ? ` · ${detail}` : ""}`)
-        if (!retryable) {
-          setStatus(`control_plane_${response.status}`)
-          return false
-        }
-      }
-    } catch (error) {
-      if (!running || stopRequested || controller.signal.aborted) break
-      recordPollDestinationFailure(attemptToken)
-      log(`Control Plane 网络错误：${safeError(error)}`)
-    } finally {
+      const receiptMs=monotonicNowMs()
+      // Do not abort a received response body or any tool response POST when
+      // the network changes. A received command is owned by this run.
       finishControlRequest(controller)
-    }
-
-    if (!running || stopRequested) break
-    const delay = backoffMs + Math.floor(Math.random() * 300)
-    log(`Control Plane 尚未 ready，${(delay / 1000).toFixed(1)}s 后重试`)
-    await sleep(delay)
-    backoffMs = Math.min(backoffMs * 2, 15000)
+      if(!tunnelWanted())break
+      if(response.status===204){
+        if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true}
+        backoffMs=1000
+        continue
+      }
+      if(response.status===200){
+        const controlPlaneRequestID=tunnelServiceRequestID(response)
+        let envelope:PollEnvelope|null=null
+        try{envelope=(await response.json()) as PollEnvelope}catch(error){log(`poll JSON 无法解析：${safeError(error)}`)}
+        if(!tunnelWanted())break
+        if(envelope&&Array.isArray(envelope.commands)){
+          if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true}
+          // Even an old-path response can contain valid delivered commands.
+          // Dispatch once; it cannot mark the new path as healthy.
+          enqueueTunnelCommands(config,envelope.commands,receiptMs,controlPlaneRequestID)
+          backoffMs=1000
+          continue
+        }
+        log("poll 200 payload 无效，按协议错误退避")
+      }else if(response.status===409){
+        const correction=parseRoutingCorrection(response,await response.text())
+        if(!tunnelWanted())break
+        if(!correction){setStatus("poll_409");log("poll 409：无效路由修正，停止");break}
+        applyRoutingCorrection(correction)
+        log(`poll 409 wrong_cluster · revision=${correction.revision}`)
+      }else if(response.status===401||response.status===403){
+        setStatus("auth_failed");log(`poll ${response.status}：鉴权/权限失败`);break
+      }else{
+        const retryable=response.status===408||response.status===429||response.status>=500
+        if(!retryable){setStatus(`poll_${response.status}`);log(`poll HTTP ${response.status}：停止`);break}
+        if(response.status===408||response.status>=500)recordPollDestinationFailure(attemptToken)
+        serverMs=retryAfterMs(response)??0
+        log(`poll HTTP ${response.status}：等待重试`)
+      }
+    }catch(error){
+      if(!tunnelWanted())break
+      // Network/watchdog cancellation is intentionally nonterminal. Only a
+      // user stop, ownership loss, or terminal protocol response ends the loop.
+      if(!controller.signal.aborted){
+        recordPollDestinationFailure(attemptToken)
+        log(`poll 网络错误：${safeError(error)}`)
+      }
+    }finally{finishControlRequest(controller)}
+    if(!tunnelWanted())break
+    lastHealthyPoll=0
+    setStatus(pathUnavailable()?"waiting_network":"reconnecting")
+    await waitControlRetry(backoffMs+Math.floor(Math.random()*300),epoch,serverMs)
+    backoffMs=epoch===networkEpoch?Math.min(backoffMs*2,15000):1000
   }
-
-  if (!stopRequested && running) {
-    setStatus("control_plane_not_ready")
-    log("Control Plane 未就绪")
-  }
-  return false
 }
 
 async function runTunnel(setStatus: StatusSetter): Promise<void> {
@@ -5851,6 +5963,8 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     return
   }
 
+  lastHealthyPoll=0
+  lastKeeperRetry=Date.now()
   writeOwnedRuntimeLease("starting", true)
   startRuntimeHeartbeat()
   starting = true
@@ -5868,121 +5982,10 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     starting = false
     if (readRuntimeLease()?.instance_id !== CLIENT_INSTANCE_ID) { stopTunnel(); return }
     writeOwnedRuntimeLease("online", true)
-    const controlPlaneReady = await warmupControlPlane(config, setStatus)
-    if (!controlPlaneReady || stopRequested || !running) return
-    setStatus("polling")
-    log("Tunnel 已连接")
-    let backoffMs = 1000
-
-    while (running) {
-      if (commandQueue.length > MAX_QUEUED_COMMANDS - POLL_LIMIT) { await sleep(100); continue }
-      const attemptToken = routingState.token
-      const controller = beginControlRequest()
-      try {
-        const response = await fetch(pollURL(config.tunnelId, 30000), {
-          method: "GET",
-          headers: pollHeaders(config.apiKey),
-          // Keep a 5s guardrail beyond the requested poll wait.
-          timeout: 35,
-          signal: controller.signal as any,
-          debugLabel: "Tunnel long-poll",
-        })
-        // Anchor response_timeout when response headers arrive, before body decode.
-        const receiptMs = monotonicNowMs()
-
-        if (!running) break
-
-        if (response.status === 204) {
-          setStatus("polling")
-          recordPollAvailable()
-          backoffMs = 1000
-          continue
-        }
-
-        if (response.status === 409) {
-          const raw = await response.text()
-          const correction = parseRoutingCorrection(response, raw)
-          if (!correction) {
-            log("poll 409：无效 wrong_cluster 路由修正，停止")
-            setStatus("poll_409")
-            running = false
-            break
-          }
-          applyRoutingCorrection(correction)
-          setStatus("reconnecting")
-          const delay = backoffMs + Math.floor(Math.random() * 300)
-          log(`poll 409 wrong_cluster：已接受路由修正 · revision=${correction.revision} · ${Math.ceil(delay / 1000)} 秒后重试`)
-          await sleep(delay)
-          backoffMs = Math.min(backoffMs * 2, 15000)
-          continue
-        }
-
-        if (response.status === 401 || response.status === 403) {
-          const detail = await controlPlaneErrorSummary(response)
-          log(`poll = ${response.status}：鉴权/权限失败${detail ? ` · ${detail}` : ""}`)
-          setStatus("auth_failed")
-          running = false
-          break
-        }
-
-        if (response.status !== 200) {
-          if (response.status === 408 || response.status >= 500) {
-            recordPollDestinationFailure(attemptToken)
-          }
-          const retryable = response.status === 408 || response.status === 429 || response.status >= 500
-          const detail = await controlPlaneErrorSummary(response)
-          if (!retryable) {
-            log(`poll HTTP ${response.status}：${detail || "非可重试控制面错误"}，停止`)
-            setStatus(`poll_${response.status}`)
-            running = false
-            break
-          }
-
-          setStatus("reconnecting")
-          const delay = Math.max(backoffMs + Math.floor(Math.random() * 300), retryAfterMs(response) ?? 0)
-          log(`poll HTTP ${response.status}${detail ? ` · ${detail}` : ""}，${Math.ceil(delay / 1000)} 秒后重试`)
-          await sleep(delay)
-          backoffMs = Math.min(backoffMs * 2, 15000)
-          continue
-        }
-
-        recordPollAvailable()
-        const controlPlaneRequestID = tunnelServiceRequestID(response)
-        let envelope: PollEnvelope
-        try {
-          envelope = (await response.json()) as PollEnvelope
-        } catch (error) {
-          setStatus("reconnecting")
-          log(`poll 200 但 JSON 无法解析：${safeError(error)}`)
-          await sleep(backoffMs)
-          backoffMs = Math.min(backoffMs * 2, 15000)
-          continue
-        }
-
-        if (!envelope || !Array.isArray(envelope.commands)) {
-          setStatus("reconnecting")
-          log("poll 200 但 payload 缺少 commands[]，按协议错误退避")
-          await sleep(backoffMs)
-          backoffMs = Math.min(backoffMs * 2, 15000)
-          continue
-        }
-
-        if (!running || stopRequested) break
-        setStatus("polling")
-        backoffMs = 1000
-        enqueueTunnelCommands(config, envelope.commands, receiptMs, controlPlaneRequestID)
-      } catch (error) {
-        if (!running || stopRequested || controller.signal.aborted) break
-
-        setStatus("reconnecting")
-        recordPollDestinationFailure(attemptToken)
-        log(`poll 网络错误：${safeError(error)}`)
-        await sleep(backoffMs + Math.floor(Math.random() * 300))
-        backoffMs = Math.min(backoffMs * 2, 15000)
-      } finally {
-        finishControlRequest(controller)
-      }
-    }
+    lastHealthyPoll=0
+    setStatus("reconnecting")
+    await pollControlPlane(config,setStatus)
+    running=false
 
   } catch (error) {
     if (!stopRequested) { setStatus("network_error"); log(safeError(error)) }
@@ -6008,6 +6011,7 @@ function stopTunnel(): void {
   if (!running && !starting) return
 
   stopRequested = true
+  lastHealthyPoll=0
   const lease = readRuntimeLease()
   if (lease?.instance_id === CLIENT_INSTANCE_ID) writeOwnedRuntimeLease("stopping", false)
   commandQueue.length = 0
@@ -6147,7 +6151,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
       if (foreign) {
         setStatus(foreign.desired ? `background_${foreign.state}` : "background_stopping")
       } else {
-        setStatus(runtimeStatus)
+        setStatus(connectionStatus())
       }
     }
 
@@ -6239,11 +6243,11 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
 
   const locked=foreignActive||running||starting||stopRequested
   const stopping=stopRequested||!!(foreignLease&&!foreignLease.desired)
-  const connected=running&&status==="polling"&&!stopping
+  const connected=controlConnectionHealthy()&&!stopping
   const stateTone=connected?"green":locked?"amber":"neutral"
-  const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":starting?"正在连接":running?"连接维护中":"未运行"
-  const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
-  const statusNames:Record<string,string>={reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
+  const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":status==="waiting_network"?"等待网络":running||starting?"正在重连":"未运行"
+  const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":status==="waiting_network"?"网络恢复后自动重连":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
+  const statusNames:Record<string,string>={waiting_network:"等待网络恢复",reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
   const statusDetail=statusNames[status]??status
   const hide=()=>{const cancel=onHide();try{dismiss()}catch(e){cancel();setFeedback("收起失败："+safeError(e))}}
   return (
@@ -6261,7 +6265,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
           </HStack>
           <Panel>
             <HStack spacing={10}><Text font={14} bold foregroundStyle={UI.muted}>服务状态</Text><Spacer/><Badge title={stateLabel} tone={stateTone}/></HStack>
-            <Text font={29} bold foregroundStyle={UI.text}>{connected?"服务已连接":stopping?"正在停止":foreignActive?"后台实例运行中":starting?"正在启动":running?"连接维护中":"服务未启动"}</Text>
+            <Text font={29} bold foregroundStyle={UI.text}>{connected?"服务已连接":stopping?"正在停止":foreignActive?"后台实例运行中":status==="waiting_network"?"等待网络恢复":starting?"正在启动":running?"正在重连":"服务未启动"}</Text>
             <Text font={13} foregroundStyle={UI.muted}>{description}</Text>
             <HStack spacing={8}>
               <Metric label="开放工具" value="19" tone={UI.teal}/>
@@ -6360,6 +6364,7 @@ async function runControlPageLoop({present,active,wait,register,detach,onError}:
 
 async function main() {
   installScenePhaseListener()
+  installNetworkObserver()
   try {
     // Avoid the native minimized-page path: the page must actually dismiss.
     try { if (typeof Script.enableMinimize === "function") Script.enableMinimize(false) } catch {}
@@ -6372,6 +6377,7 @@ async function main() {
       onError: error => log(`控制页呈现失败：${safeError(error)}`),
     })
   } finally {
+    removeNetworkObserver()
     await releaseRuntimeOwnership()
     removeScenePhaseListener()
     Script.exit()
