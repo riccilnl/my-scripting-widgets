@@ -21,11 +21,12 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.2"
+const VERSION = "1.5.3"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
 const STORAGE_TUNNEL_RUNTIME = "scriptingplus_tunnel_runtime_v1"
+const STORAGE_CONNECTION_EVENTS="scriptingplus_connection_events_v1"
 const KEYCHAIN_API_KEY = "openai_tunnel_runtime_api_key"
 
 const CLIENT_NAME = "scripting-tunnel-client"
@@ -90,6 +91,7 @@ const SCRIPTING_STATUS_TOOL = {
       tunnel: { type: "string" },
       wire_protocol: { type: "string" },
       background_keep_alive: { type: "boolean" },
+      connection_events: {type:"array",items:{type:"object",properties:{at:{type:"string"},event:{type:"string"},http_status:{type:"integer"}},required:["at","event"],additionalProperties:false}},
     },
     required: [
       "ok",
@@ -900,6 +902,28 @@ const DISPLAY_LOG_LINES = 60
 let logLines: string[] = []
 let logSink: LogSetter | null = null
 let debugLoggingEnabled = false
+let controlRecheckRequested=false
+let consecutiveAuthRechecks=0
+const MAX_AUTH_RECHECKS=3
+const CONNECTION_EVENT_LIMIT=48
+const CONNECTION_EVENT_NAMES=new Set(["started","stopped","online","waiting_network","reconnecting","control_timeout","network_change","foreground_resume","background_resume","poll_transport_error","poll_http","poll_invalid_payload","poll_invalid_routing","poll_auth_recheck","response_auth_recheck","metadata_transport_error","metadata_http","metadata_auth_confirmed","metadata_auth_ambiguous","auth_retry_limit","metadata_invalid_payload","terminal_protocol","ownership_lost","runtime_error"])
+type ConnectionEvent={at:string;event:string;http_status?:number}
+function readConnectionEvents():ConnectionEvent[]{
+  try{
+    const value=Storage.get<any>(STORAGE_CONNECTION_EVENTS)
+    if(!Array.isArray(value))return []
+    return value.filter(x=>x&&typeof x.at==="string"&&x.at.length<=32&&Number.isFinite(Date.parse(x.at))&&CONNECTION_EVENT_NAMES.has(x.event)).slice(-CONNECTION_EVENT_LIMIT).map(x=>({at:x.at,event:x.event,...(Number.isInteger(x.http_status)&&x.http_status>=100&&x.http_status<=599?{http_status:x.http_status}:{})}))
+  }catch{return []}
+}
+let connectionEvents:ConnectionEvent[]=readConnectionEvents()
+function connectionEvent(event:string,httpStatus?:number):void{
+  if(!CONNECTION_EVENT_NAMES.has(event))return
+  const now=Date.now(),last=connectionEvents[connectionEvents.length-1]
+  if(last&&last.event===event&&last.http_status===httpStatus&&now-Date.parse(last.at)<5000)return
+  connectionEvents.push({at:new Date(now).toISOString(),event,...(Number.isInteger(httpStatus)&&httpStatus!>=100&&httpStatus!<=599?{http_status:httpStatus}:{})})
+  connectionEvents=connectionEvents.slice(-CONNECTION_EVENT_LIMIT)
+  try{Storage.set(STORAGE_CONNECTION_EVENTS,connectionEvents)}catch{}
+}
 let backgroundKeepAliveRequested = false
 let backgroundKeepAliveDesired = false
 let backgroundTransition: Promise<void> | null = null
@@ -1030,6 +1054,10 @@ function invalidateControlHealth(reason:string):void{
   lastHealthyPoll=0
   setRuntimeStatus(pathUnavailable()?"waiting_network":"reconnecting")
   abortControlRequest(reason)
+  if(reason==="控制请求超时")connectionEvent("control_timeout")
+  else if(reason==="网络路径变化")connectionEvent("network_change")
+  else if(reason==="应用返回前台")connectionEvent("foreground_resume")
+  else if(reason==="后台执行恢复")connectionEvent("background_resume")
   log("控制连接重新验证："+reason)
 }
 function recordNetworkPath(state:any):void{
@@ -1157,7 +1185,9 @@ let runtimeStatus = "idle"
 let runtimeStatusSink: StatusSetter | null = null
 
 function setRuntimeStatus(value: string): void {
+  const previous=runtimeStatus
   runtimeStatus = value
+  if(previous!==value){if(value==="polling")connectionEvent("online");else if(value==="waiting_network"||value==="reconnecting")connectionEvent(value)}
   runtimeStatusSink?.(value)
 }
 
@@ -1235,7 +1265,7 @@ function startRuntimeHeartbeat(): void {
 
         const lease = readRuntimeLease()
         if (!lease || lease.instance_id !== CLIENT_INSTANCE_ID) {
-          if (running || starting) stopTunnel()
+          if (running || starting){connectionEvent("ownership_lost");stopTunnel()}
           break
         }
         const now=Date.now()
@@ -1363,12 +1393,26 @@ function commonHeaders(apiKey: string): Record<string, string> {
   return headers
 }
 
-// Only transient transport/HTTP failures are retried. Invalid credentials
-// and non-retryable metadata responses remain terminal.
+// A proxy may emit 401/403 or a non-JSON gateway page. Never treat a
+// single control/response error as proof that the Tunnel key is invalid.
+// Explicit stable authorization errors are terminal; ambiguous errors get a bounded retry budget.
+// No response body, URL, credentials or request IDs enter persistent diagnostics.
+async function structuredAuthError(response:any):Promise<boolean>{
+  try{
+    const raw=await response.text()
+    if(typeof raw!=="string"||raw.length>16384)return false
+    const body=JSON.parse(raw)
+    const e=body?.error
+    return isPlainObject(e)&&typeof e.code==="string"&&["invalid_api_key","tunnel_active_organization_required","tunnel_use_forbidden"].includes(e.code)
+  }catch{return false}
+}
+function retryableControlStatus(status:number):boolean{
+  return status===408||status===425||status===429||status>=500&&status<=599
+}
 async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
   const config=readConfig()
   if(!config){setStatus("missing_config");return false}
-  let backoffMs=1000
+  let backoffMs=1000,authFailures=0
   while(tunnelWanted()){
     if(!await waitForNetwork())return false
     const epoch=networkEpoch
@@ -1379,20 +1423,40 @@ async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
       const response=await fetch(`${API_BASE}/v1/tunnels/${encodeURIComponent(config.tunnelId)}`,{
         method:"GET",headers:commonHeaders(config.apiKey),timeout:15,signal:controller.signal as any,debugLabel:"Tunnel metadata"
       })
-      finishControlRequest(controller)
       if(!tunnelWanted())return false
+      if(epoch!==networkEpoch||controller.signal.aborted)continue
       if(response.status===200){
-        if(epoch!==networkEpoch||controller.signal.aborted||pathUnavailable())continue
-        setStatus("authenticated");log("Tunnel 认证成功")
-        if(!hasMonotonicClock())log("警告：performance.now() 不可用，未声明当前 Tunnel wire version")
-        return true
+        let metadata:any=null
+        try{metadata=await response.json()}catch{}
+        if(!tunnelWanted())return false
+        if(epoch!==networkEpoch||controller.signal.aborted)continue
+        if(isPlainObject(metadata)&&metadata.id===config.tunnelId&&!pathUnavailable()){
+          setStatus("authenticated");log("Tunnel 认证成功")
+          if(!hasMonotonicClock())log("警告：performance.now() 不可用，未声明当前 Tunnel wire version")
+          return true
+        }
+        connectionEvent("metadata_invalid_payload",200)
+      }else if(response.status===401||response.status===403){
+        const structured=await structuredAuthError(response)
+        if(!tunnelWanted())return false
+        if(epoch!==networkEpoch||controller.signal.aborted)continue
+        authFailures++
+        if(structured||authFailures>=MAX_AUTH_RECHECKS){
+          connectionEvent(structured?"metadata_auth_confirmed":"auth_retry_limit",response.status);setStatus("auth_failed");log("Tunnel metadata 鉴权失败，需检查密钥及代理");return false
+        }
+        connectionEvent("metadata_auth_ambiguous",response.status)
+        serverMs=retryAfterMs(response)??0
+        backoffMs=Math.max(backoffMs,3000)
+      }else if(retryableControlStatus(response.status)||response.status===409){
+        connectionEvent("metadata_http",response.status)
+        serverMs=retryAfterMs(response)??0
+      }else{
+        connectionEvent("terminal_protocol",response.status)
+        setStatus(`metadata_${response.status}`);return false
       }
-      if(response.status===401||response.status===403){setStatus("auth_failed");return false}
-      if(response.status!==408&&response.status!==429&&response.status<500){setStatus(`metadata_${response.status}`);return false}
-      serverMs=retryAfterMs(response)??0
     }catch(error){
       if(!tunnelWanted())return false
-      if(!controller.signal.aborted)log(`Tunnel metadata 网络错误：${safeError(error)}`)
+      if(!controller.signal.aborted){connectionEvent("metadata_transport_error");log(`Tunnel metadata 网络错误：${safeError(error)}`)}
     }finally{finishControlRequest(controller)}
     if(!tunnelWanted())return false
     setStatus(pathUnavailable()?"waiting_network":"reconnecting")
@@ -1601,6 +1665,7 @@ function scriptingStatusPayload(): Record<string, any> {
     tunnel: stopRequested ? "stopping" : controlConnectionHealthy() ? "online" : running || starting ? "connecting" : "stopped",
     wire_protocol: TUNNEL_WIRE_VERSION,
     background_keep_alive: backgroundState === "已激活",
+    connection_events:connectionEvents.slice(-20),
   }
 }
 
@@ -5750,9 +5815,11 @@ async function postTunnelResponse(
 
       if (response.status === 401 || response.status === 403) {
         log(`response ${command.request_id}: ${response.status} 鉴权失败`)
-        setRuntimeStatus("auth_failed")
-        running = false
-        abortControlRequest()
+        connectionEvent("response_auth_recheck",response.status)
+        if(tunnelWanted()){
+          controlRecheckRequested=true
+          invalidateControlHealth("响应通道鉴权待确认")
+        }
         return "failed"
       }
 
@@ -5954,6 +6021,13 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
   let ready=false
   while(tunnelWanted()){
     if(!await waitForNetwork())break
+    if(controlRecheckRequested){
+      controlRecheckRequested=false
+      if(++consecutiveAuthRechecks>=MAX_AUTH_RECHECKS){connectionEvent("auth_retry_limit");setStatus("auth_failed");break}
+      if(!await verifyTunnelAccess(setStatus))break
+      if(!tunnelWanted())break
+      setStatus("reconnecting")
+    }
     pruneSeenCommands()
     if(seenCommands.size>MAX_SEEN_COMMANDS-POLL_LIMIT){setStatus("registry_saturated");await sleep(1000);continue}
     if(commandQueue.length>MAX_QUEUED_COMMANDS-POLL_LIMIT){await sleep(100);continue}
@@ -5971,7 +6045,7 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
       finishControlRequest(controller)
       if(!tunnelWanted())break
       if(response.status===204){
-        if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true}
+        if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true;consecutiveAuthRechecks=0}
         backoffMs=1000
         continue
       }
@@ -5981,25 +6055,36 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
         try{envelope=(await response.json()) as PollEnvelope}catch(error){log(`poll JSON 无法解析：${safeError(error)}`)}
         if(!tunnelWanted())break
         if(envelope&&Array.isArray(envelope.commands)){
-          if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true}
+          if(noteHealthyPoll(epoch)){if(!ready)log("Tunnel 已连接");ready=true;consecutiveAuthRechecks=0}
           // Even an old-path response can contain valid delivered commands.
           // Dispatch once; it cannot mark the new path as healthy.
           enqueueTunnelCommands(config,envelope.commands,receiptMs,controlPlaneRequestID)
           backoffMs=1000
           continue
         }
+        connectionEvent("poll_invalid_payload",200)
         log("poll 200 payload 无效，按协议错误退避")
       }else if(response.status===409){
         const correction=parseRoutingCorrection(response,await response.text())
         if(!tunnelWanted())break
-        if(!correction){setStatus("poll_409");log("poll 409：无效路由修正，停止");break}
-        applyRoutingCorrection(correction)
-        log(`poll 409 wrong_cluster · revision=${correction.revision}`)
+        if(!correction){
+          connectionEvent("poll_invalid_routing",409)
+          recordPollDestinationFailure(attemptToken)
+          serverMs=retryAfterMs(response)??0
+          log("poll 409：无效路由修正，重新验证后退避重试")
+        }else{
+          applyRoutingCorrection(correction)
+          log(`poll 409 wrong_cluster · revision=${correction.revision}`)
+        }
       }else if(response.status===401||response.status===403){
-        setStatus("auth_failed");log(`poll ${response.status}：鉴权/权限失败`);break
+        connectionEvent("poll_auth_recheck",response.status)
+        controlRecheckRequested=true
+        serverMs=retryAfterMs(response)??0
+        log(`poll ${response.status}：重新验证 Tunnel 认证`)
       }else{
-        const retryable=response.status===408||response.status===429||response.status>=500
-        if(!retryable){setStatus(`poll_${response.status}`);log(`poll HTTP ${response.status}：停止`);break}
+        const retryable=retryableControlStatus(response.status)
+        if(!retryable){connectionEvent("terminal_protocol",response.status);setStatus(`poll_${response.status}`);log(`poll HTTP ${response.status}：停止`);break}
+        connectionEvent("poll_http",response.status)
         if(response.status===408||response.status>=500)recordPollDestinationFailure(attemptToken)
         serverMs=retryAfterMs(response)??0
         log(`poll HTTP ${response.status}：等待重试`)
@@ -6010,6 +6095,7 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
       // user stop, ownership loss, or terminal protocol response ends the loop.
       if(!controller.signal.aborted){
         recordPollDestinationFailure(attemptToken)
+        connectionEvent("poll_transport_error")
         log(`poll 网络错误：${safeError(error)}`)
       }
     }finally{finishControlRequest(controller)}
@@ -6032,6 +6118,9 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
   }
 
   lastHealthyPoll=0
+  controlRecheckRequested=false
+  consecutiveAuthRechecks=0
+  connectionEvent("started")
   lastKeeperRetry=Date.now()
   writeOwnedRuntimeLease("starting", true)
   startRuntimeHeartbeat()
@@ -6056,7 +6145,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     running=false
 
   } catch (error) {
-    if (!stopRequested) { setStatus("network_error"); log(safeError(error)) }
+    if (!stopRequested) { connectionEvent("runtime_error");setStatus("network_error"); log(safeError(error)) }
   } finally {
     const stoppedByUser = stopRequested
     running = false
@@ -6069,7 +6158,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     try { await releaseRuntimeOwnership() }
     finally {
       stopRequested = false
-      if (stoppedByUser) { setStatus("stopped"); log("Tunnel 已停止") }
+      if (stoppedByUser) { connectionEvent("stopped");setStatus("stopped"); log("Tunnel 已停止") }
     }
   }
 }
@@ -6297,10 +6386,12 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
   }
 
   const copyLogs = () => {
-    const body = logLines.length > 0 ? logLines.join("\n") : "尚无日志"
+    const body = debugLogging && logLines.length > 0 ? logLines.join("\n") : ""
     const exportText = [
       `ScriptingPlus v${VERSION}`,
       `status=${status}`,
+      "Connection events (no credentials):",
+      ...connectionEvents.map(e=>e.at+" "+e.event+(e.http_status?" HTTP "+e.http_status:"")),
       "",
       body,
     ].join("\n")
@@ -6379,7 +6470,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
             {advanced?<VStack alignment="leading" spacing={12}>
               <Rule/>
               <Button title={debugLogging?"关闭调试日志":"开启调试日志"} action={toggleDebugLogging}/>
-              {debugLogging?<Button title="复制调试日志" action={copyLogs}/>:null}
+              <Button title="复制连接诊断日志" action={copyLogs}/>
               {debugLogging?<VStack alignment="leading" spacing={4} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}} background={<RoundedRectangle cornerRadius={13} fill={UI.inset}/>}><Text font={12} foregroundStyle={UI.muted}>{logText||"尚无调试日志"}</Text></VStack>:null}
               <Rule/>
               <Button title="删除 Runtime API Key" role="destructive" disabled={locked||!hasKey} action={()=>setConfirmClear(true)}/>
