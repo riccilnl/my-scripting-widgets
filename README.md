@@ -47,6 +47,12 @@ Scripting App 小组件集合
     node --test scripts/update_links.test.js
     node --test scripts/rime输入法/tests/runtime.test.cjs
 
+## 云邮管家：GitHub → iPhone
+
+- 源码目录：`scripts/云邮管家/`；固定更新包：`云邮管家.scripting`。
+- 保持脚本名称不变；每次发布提升 `script.json` 的版本号，将源码与经过逐文件校验、中文路径使用 UTF-8 的安装包一并提交，不能只更新源码。
+- 远程更新订阅使用固定的 raw.githubusercontent.com 地址（见安装包 `script.json` 的 `remoteResource`）；不上传私有部署配置、凭据、测试数据或备份。
+
 ## 发布脚本说明
 
 项目根目录提供了自动打包脚本 `scripts/update_links.js`。
@@ -80,6 +86,7 @@ node scripts/update_links.js
 - [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
 - [Z-Library](https://github.com/riccilnl/my-scripting-widgets/raw/main/Z-Library.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)
+- [云邮管家](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%BA%91%E9%82%AE%E7%AE%A1%E5%AE%B6.scripting)
 - [快乐谱](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E5%BF%AB%E4%B9%90%E8%B0%B1.scripting)
 - [新浪美股](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E6%96%B0%E6%B5%AA%E7%BE%8E%E8%82%A1.scripting)
 - [财联社](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E8%B4%A2%E8%81%94%E7%A4%BE.scripting)

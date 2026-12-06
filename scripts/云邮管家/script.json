@@ -14,7 +14,7 @@
   },
   "entry": "index.tsx",
   "description": "统一管理 Cloud Mail、Gmail、QQ 和网易邮箱",
-  "version": "2.0",
+  "version": "2.0.1",
   "contributors": [],
   "localizedDescriptions": {
     "es": "",
@@ -33,5 +33,9 @@
   "author": null,
   "permissions": null,
   "color": "rgba(18, 122, 74, 1)",
-  "name": "云邮管家"
+  "name": "云邮管家",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/%E4%BA%91%E9%82%AE%E7%AE%A1%E5%AE%B6.scripting",
+    "autoUpdateInterval": 3600
+  }
 }
