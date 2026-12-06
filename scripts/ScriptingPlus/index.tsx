@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.3"
+const VERSION = "1.5.4"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -33,6 +33,9 @@ const CLIENT_NAME = "scripting-tunnel-client"
 const USER_AGENT = `${CLIENT_NAME}/${VERSION}`
 const CLIENT_CAPABILITIES = "wrong-cluster-v1"
 const POLL_LIMIT = 20
+const NORMAL_POLL_WAIT_MS=30000
+const RECOVERY_POLL_WAIT_MS=3000
+const POLL_HTTP_TIMEOUT_MS=35000
 const MAX_READ_FILE_BYTES = 2 * 1024 * 1024
 const MAX_WRITE_FILE_BYTES = 2 * 1024 * 1024
 const MAX_DELETE_FILE_BYTES = 2 * 1024 * 1024
@@ -906,7 +909,7 @@ let controlRecheckRequested=false
 let consecutiveAuthRechecks=0
 const MAX_AUTH_RECHECKS=3
 const CONNECTION_EVENT_LIMIT=48
-const CONNECTION_EVENT_NAMES=new Set(["started","stopped","online","waiting_network","reconnecting","control_timeout","network_change","foreground_resume","background_resume","poll_transport_error","poll_http","poll_invalid_payload","poll_invalid_routing","poll_auth_recheck","response_auth_recheck","metadata_transport_error","metadata_http","metadata_auth_confirmed","metadata_auth_ambiguous","auth_retry_limit","metadata_invalid_payload","terminal_protocol","ownership_lost","runtime_error"])
+const CONNECTION_EVENT_NAMES=new Set(["started","stopped","online","waiting_network","reconnecting","control_timeout","network_change","network_hint","network_restored","readiness_poll","foreground_resume","background_resume","poll_transport_error","poll_http","poll_invalid_payload","poll_invalid_routing","poll_auth_recheck","response_auth_recheck","metadata_transport_error","metadata_http","metadata_auth_confirmed","metadata_auth_ambiguous","auth_retry_limit","metadata_invalid_payload","terminal_protocol","ownership_lost","runtime_error"])
 type ConnectionEvent={at:string;event:string;http_status?:number}
 function readConnectionEvents():ConnectionEvent[]{
   try{
@@ -987,7 +990,7 @@ function handleScenePhase(phase: ScenePhase): void {
   const previous=lastScenePhase
   lastScenePhase=phase
   if(phase==="active"&&previous!=="active"&&tunnelWanted()){
-    invalidateControlHealth("应用返回前台")
+    observeResume("foreground_resume")
     queryNetworkPath()
   }
   if ((phase === "active" || phase === "background") && tunnelWanted()&&!backgroundTransition) void requestBackgroundKeepAlive()
@@ -1028,19 +1031,10 @@ function sleep(ms: number): Promise<void> {
 // There is only one sequential poll owner. Never start a competing poll or
 // cancel an in-flight tool/response POST to force reconnection.
 function networkPathFingerprint(state:any):string{
+  // Interface/address churn is advisory for an outbound HTTP connection.
+  // Do not treat temporary IPv6 addresses or unused interfaces as proof of loss.
   const types=Array.isArray(state?.interfaces)?[...new Set<string>(state.interfaces.map(String))].sort():[]
-  let addresses:string[]=[]
-  try{
-    const all=Device.networkInterfaces()
-    for(const [name,entries] of Object.entries(all)){
-      if(!/^(?:en\d+|pdp_ip\d+)$/.test(name)||!Array.isArray(entries))continue
-      for(const entry of entries as any[]){
-        const ip=String(entry?.address??"")
-        if(ip&&!/^(?:fe80:|169\.254\.)/i.test(ip))addresses.push(name+":"+ip)
-      }
-    }
-  }catch{}
-  return String(state?.status??"unknown")+"|"+types.join(",")+"|"+[...new Set(addresses)].sort().join(",")
+  return String(state?.status??"unknown")+"|"+types.join(",")
 }
 function pathUnavailable(now=Date.now()):boolean{
   // A failed observer is not a permanent offline gate. Try normal HTTP again
@@ -1056,17 +1050,31 @@ function invalidateControlHealth(reason:string):void{
   abortControlRequest(reason)
   if(reason==="控制请求超时")connectionEvent("control_timeout")
   else if(reason==="网络路径变化")connectionEvent("network_change")
-  else if(reason==="应用返回前台")connectionEvent("foreground_resume")
-  else if(reason==="后台执行恢复")connectionEvent("background_resume")
   log("控制连接重新验证："+reason)
 }
 function recordNetworkPath(state:any):void{
   if(!state||typeof state.status!=="string")return
+  const priorStatus=networkPathStatus
   const next=networkPathFingerprint(state),changed=networkFingerprint!==""&&next!==networkFingerprint
   networkFingerprint=next
   networkPathStatus=state.status
   networkObservedAt=Date.now()
-  if(changed||pathUnavailable()&&tunnelWanted()&&runtimeStatus!=="waiting_network")invalidateControlHealth("网络路径变化")
+  if(!tunnelWanted())return
+  if(state.status==="unsatisfied"&&priorStatus!=="unsatisfied"){
+    // A fresh explicit path loss warrants one cancellation. Repeated
+    // observations of the same outage must not repeatedly reset the epoch.
+    invalidateControlHealth("网络路径变化")
+  }else if(priorStatus==="unsatisfied"&&state.status==="satisfied"){
+    connectionEvent("network_restored")
+    // Wake local retry backoff, but never invalidate a request already in flight.
+    if(!activeControlRequestController){
+      networkEpoch++
+      setRuntimeStatus("reconnecting")
+    }
+  }else if(changed&&state.status!=="unsatisfied"){
+    connectionEvent("network_hint")
+    checkControlWatchdog()
+  }
 }
 function onNetworkChange(state:any):void{
   if(!networkListenerInstalled)return
@@ -1134,6 +1142,13 @@ async function waitControlRetry(ms:number,epoch:number,serverMs=0):Promise<void>
     if(now>=until)return
     await sleep(Math.min(250,until-now))
   }
+}
+function observeResume(event:"foreground_resume"|"background_resume"):void{
+  if(!tunnelWanted())return
+  connectionEvent(event)
+  // Resuming the UI or scheduler is not evidence of transport loss.
+  // Keep a live poll, and only cancel a request that exceeded its deadline.
+  checkControlWatchdog()
 }
 function checkControlWatchdog(now=Date.now()):void{
   if(!tunnelWanted())return
@@ -1270,7 +1285,7 @@ function startRuntimeHeartbeat(): void {
         }
         const now=Date.now()
         if(tunnelWanted()){
-          if(now-lastHeartbeatAt>8000){invalidateControlHealth("后台执行恢复");queryNetworkPath()}
+          if(now-lastHeartbeatAt>8000){observeResume("background_resume");queryNetworkPath()}
           if(now-lastNetworkQuery>=5000)queryNetworkPath()
           checkControlWatchdog(now)
         }
@@ -6032,11 +6047,15 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
     if(seenCommands.size>MAX_SEEN_COMMANDS-POLL_LIMIT){setStatus("registry_saturated");await sleep(1000);continue}
     if(commandQueue.length>MAX_QUEUED_COMMANDS-POLL_LIMIT){await sleep(100);continue}
     const epoch=networkEpoch,attemptToken=routingState.token
-    const controller=beginControlRequest()
+    const shortPoll=!controlConnectionHealthy()
+    const pollWait=shortPoll?RECOVERY_POLL_WAIT_MS:NORMAL_POLL_WAIT_MS
+    // The service may clamp/ignore timeout_ms. Keep the normal HTTP deadline.
+    const controller=beginControlRequest(POLL_HTTP_TIMEOUT_MS)
+    if(shortPoll)connectionEvent("readiness_poll")
     let serverMs=0
     try{
-      const response=await fetch(pollURL(config.tunnelId,30000),{
-        method:"GET",headers:pollHeaders(config.apiKey),timeout:35,
+      const response=await fetch(pollURL(config.tunnelId,pollWait),{
+        method:"GET",headers:pollHeaders(config.apiKey),timeout:POLL_HTTP_TIMEOUT_MS/1000,
         signal:controller.signal as any,debugLabel:ready?"Tunnel long-poll":"Tunnel readiness poll"
       })
       const receiptMs=monotonicNowMs()
@@ -6140,7 +6159,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
     if (readRuntimeLease()?.instance_id !== CLIENT_INSTANCE_ID) { stopTunnel(); return }
     writeOwnedRuntimeLease("online", true)
     lastHealthyPoll=0
-    setStatus("reconnecting")
+    setStatus("checking_poll")
     await pollControlPlane(config,setStatus)
     running=false
 
@@ -6404,9 +6423,9 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
   const stopping=stopRequested||!!(foreignLease&&!foreignLease.desired)
   const connected=controlConnectionHealthy()&&!stopping
   const stateTone=connected?"green":locked?"amber":"neutral"
-  const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":status==="waiting_network"?"等待网络":running||starting?"正在重连":"未运行"
-  const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":status==="waiting_network"?"网络恢复后自动重连":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
-  const statusNames:Record<string,string>={waiting_network:"等待网络恢复",registry_saturated:"等待去重记录释放",reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
+  const stateLabel=connected?"已连接":stopping?"正在停止":foreignActive?"后台实例":status==="waiting_network"?"等待网络":status==="checking_poll"?"验证连接":running||starting?"正在重连":"未运行"
+  const description=connected?"OpenAI Secure MCP Tunnel":foreignActive?"另一运行实例持有 Tunnel":stopping?"正在释放连接":status==="waiting_network"?"网络恢复后自动重连":status==="checking_poll"?"等待首次有效轮询响应":starting?"正在验证连接及初始化":running?"正在维护隧道连接":"启动后可由 ChatGPT 调用"
+  const statusNames:Record<string,string>={checking_poll:"等待首次轮询响应",waiting_network:"等待网络恢复",registry_saturated:"等待去重记录释放",reconnecting:"正在重连",missing_config:"缺少连接配置",connecting:"正在连接",authenticated:"认证成功",auth_failed:"认证失败",network_error:"网络错误",control_plane_ready:"控制通道就绪",control_plane_bad_payload:"控制通道响应异常",control_plane_409:"控制通道冲突",control_plane_not_ready:"控制通道未就绪",already_running:"已有运行实例",stopped:"已停止",polling:"连接就绪",poll_409:"连接冲突",configured:"配置已保存",background_stopping:"后台实例正在停止",stopping:"正在停止",key_cleared:"密钥已清除"}
   const statusDetail=statusNames[status]??status
   const hide=()=>{const cancel=onHide();try{dismiss()}catch(e){cancel();setFeedback("收起失败："+safeError(e))}}
   return (
@@ -6424,7 +6443,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
           </HStack>
           <Panel>
             <HStack spacing={10}><Text font={14} bold foregroundStyle={UI.muted}>服务状态</Text><Spacer/><Badge title={stateLabel} tone={stateTone}/></HStack>
-            <Text font={29} bold foregroundStyle={UI.text}>{connected?"服务已连接":stopping?"正在停止":foreignActive?"后台实例运行中":status==="waiting_network"?"等待网络恢复":starting?"正在启动":running?"正在重连":"服务未启动"}</Text>
+            <Text font={29} bold foregroundStyle={UI.text}>{connected?"服务已连接":stopping?"正在停止":foreignActive?"后台实例运行中":status==="waiting_network"?"等待网络恢复":status==="checking_poll"?"正在验证连接":starting?"正在启动":running?"正在重连":"服务未启动"}</Text>
             <Text font={13} foregroundStyle={UI.muted}>{description}</Text>
             <HStack spacing={8}>
               <Metric label="开放工具" value="19" tone={UI.teal}/>
