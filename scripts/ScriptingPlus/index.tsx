@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.4"
+const VERSION = "1.5.5"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -842,6 +842,8 @@ type PendingChangePreview = {
   githubRepo?: string
   githubBranch?: string
   githubMessage?: string
+  githubExpectedSha?: string | null
+  githubExpectedExists?: boolean
   githubQueuedFiles?: GitHubQueuedFilePreview[] | null
   binaryContent?: Uint8Array | null
   restoreEntries?: PathSnapshotEntry[] | null
