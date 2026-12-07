@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.17.8
+ * CASIO WATCHES for Scripting 0.18.0
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.17.8"
+const APP_VERSION = "0.18.0"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -3410,12 +3410,12 @@ function AddWatchView({ onAdded }: { onAdded: (module: WatchModule) => void }) {
     }
   }
 
-  return <List navigationTitle="添加手表" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="添加手表" navigationBarTitleDisplayMode="inline">
     <Section>
-      <VStack alignment="center" spacing={10}>
-        <Image systemName="antenna.radiowaves.left.and.right" foregroundStyle="secondaryLabel" />
-        <Text font="title2">{!enabled ? "添加另一块手表" : scanning ? "正在搜索手表" : devices.length ? "选择手表" : "未发现设备"}</Text>
-        <Text font="subheadline" foregroundStyle="secondaryLabel">{!enabled ? "扫描前需要断开当前手表，不会删除登记。" : "请将手表切换到蓝牙连接模式。"}</Text>
+      <VStack alignment="center" spacing={12} frame={{maxWidth:"infinity"}} padding={{top:18,bottom:18,leading:8,trailing:8}}>
+        <Image systemName="antenna.radiowaves.left.and.right" font="largeTitle" foregroundStyle="secondaryLabel" />
+        <Text font="title2" fontWeight="semibold">{!enabled ? "添加另一块手表" : scanning ? "正在搜索手表" : devices.length ? "选择手表" : "未发现设备"}</Text>
+        <Text font="subheadline" multilineTextAlignment="center" foregroundStyle="secondaryLabel">{!enabled ? "扫描前需要断开当前手表，不会删除登记。" : "请将手表切换到蓝牙连接模式。"}</Text>
         {scanning || saving ? <ProgressView progressViewStyle="circular" /> : null}
       </VStack>
       {!scanning ? <Button title={session.currentTarget() ? "断开当前连接并扫描" : enabled ? "重新扫描" : "开始扫描"} systemImage="arrow.clockwise" disabled={saving} action={startDiscovery} /> : null}
@@ -3434,7 +3434,7 @@ function AddWatchView({ onAdded }: { onAdded: (module: WatchModule) => void }) {
             {registered && !same ? <Text font="caption" foregroundStyle="secondaryLabel">已有同型号设备，请先删除旧登记。</Text> : null}
           </VStack>
           <Spacer />
-          <Button title={same ? "连接" : registered ? "型号已登记" : "添加并连接"} buttonStyle="borderless" disabled={(!!registered && !same) || saving} action={() => { void addDevice(device) }} />
+          <Button title={same ? "连接" : registered ? "已登记" : "添加"} buttonStyle="bordered" disabled={(!!registered && !same) || saving} action={() => { void addDevice(device) }} />
         </HStack>
       })}
     </Section> : null}
@@ -3460,14 +3460,14 @@ function TimeSyncView({ target }: { target: TargetWatch }) {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <List navigationTitle="时间同步" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="时间同步" navigationBarTitleDisplayMode="inline">
     <Section>
       <VStack alignment="leading" spacing={8}>
         <HStack><Image systemName="clock" foregroundStyle="secondaryLabel" /><Text font="headline">自动对时</Text><Spacer /><ConnectionStatus module={target.module} view={view} /></HStack>
         <Text font="title2">{registry.getWatch(target.module).lastTimeSyncAt ? "已有同步记录" : "尚未同步"}</Text>
         <Text font="caption" foregroundStyle="secondaryLabel">{autoTimeStatusText(target)}</Text>
       </VStack>
-      <Button title={busy ? "正在同步…" : "立即同步"} systemImage="clock.arrow.circlepath" disabled={!usable || busy} action={() => { void runSync() }} />
+      <Button title={busy ? "正在同步…" : "立即同步"} systemImage="clock.arrow.circlepath" buttonStyle="borderedProminent" disabled={!usable || busy} action={() => { void runSync() }} />
       {busy ? <ProgressView progressViewStyle="circular" /> : null}
       {!usable ? <Text font="caption" foregroundStyle="secondaryLabel">等待手表连接就绪。</Text> : null}
       {error ? <Text foregroundStyle="systemRed">{error}</Text> : null}
@@ -3506,8 +3506,8 @@ function EditorStatus({ module, view, busy, dirty, stale, usable, error, loaded 
 }
 function EditorActions({ dirty, stale, busy, usable, loaded, onSave, onLoad }: { dirty: boolean; stale: boolean; busy: boolean; usable: boolean; loaded: boolean; onSave: () => void; onLoad: () => void }) {
   return <>
-    {loaded && dirty ? <Button title="同步修改到手表" systemImage="arrow.up.circle" buttonStyle="borderless" disabled={busy || !usable || stale} action={onSave} /> : null}
-    <Button title={loaded ? "重新读取手表" : "读取手表"} systemImage="arrow.clockwise" buttonStyle="borderless" disabled={busy || !usable} action={onLoad} />
+    {loaded && dirty ? <Button title="同步修改到手表" systemImage="arrow.up.circle" buttonStyle="borderedProminent" disabled={busy || !usable || stale} action={onSave} /> : null}
+    <Button title={loaded ? "重新读取手表" : "读取手表"} systemImage="arrow.clockwise" buttonStyle={loaded?"bordered":"borderedProminent"} disabled={busy || !usable} action={onLoad} />
   </>
 }
 function formatClockParts(hours: number, minutes: number, seconds?: number): string {
@@ -3558,7 +3558,7 @@ function GbdSettingsView() {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <List navigationTitle="手表设置" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="手表设置" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3506" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft && !!wrist} /></Section>
     {!draft || !wrist
       ? <Section><EditorActions dirty={dirty} stale={stale} busy={busy} usable={usable} loaded={!!draft && !!wrist} onSave={() => { void save() }} onLoad={() => { void load() }} /></Section>
@@ -3642,7 +3642,7 @@ function GbdAlarmsView() {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <List navigationTitle="闹钟" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="闹钟" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3506" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft} /></Section>
     {!draft
       ? <Section><EditorActions dirty={dirty} stale={stale} busy={busy} usable={usable} loaded={!!draft} onSave={() => { void save() }} onLoad={() => { void load() }} /></Section>
@@ -3722,7 +3722,7 @@ function DwhSettingsView() {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <List navigationTitle="手表设置" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="手表设置" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3516" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft} /></Section>
     {!draft
       ? <Section><EditorActions dirty={dirty} stale={stale} busy={busy} usable={usable} loaded={!!draft} onSave={() => { void save() }} onLoad={() => { void load() }} /></Section>
@@ -3794,7 +3794,7 @@ function DwhAlarmsView() {
       setDraft(refreshed.map(a => ({ ...a })))
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
-  return <List navigationTitle="闹钟" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="闹钟" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3516" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft} /></Section>
     {!draft
       ? <Section><EditorActions dirty={dirty} stale={stale} busy={busy} usable={usable} loaded={!!draft} onSave={() => { void save() }} onLoad={() => { void load() }} /></Section>
@@ -3995,7 +3995,7 @@ function DwhTimerView() {
       setDraft(value)
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
-  return <List navigationTitle="倒计时器" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="倒计时器" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3516" view={view} busy={busy} dirty={draft != null && draft !== original} stale={stale} usable={usable} error={error} loaded={draft != null} /></Section>
     <Section>
       <VStack alignment="center" spacing={8}>
@@ -4061,7 +4061,7 @@ function GbdIntervalTimerView() {
   }
   const sum=draft?.steps.reduce((n,step)=>n+step.seconds,0)??0
   const format=(seconds:number)=>String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0")
-  return <List navigationTitle="间歇计时器" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="间歇计时器" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3506" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft}/></Section>
     {draft?<><Section>
       <VStack alignment="leading" spacing={8}>
@@ -4135,7 +4135,7 @@ function PhoneFinderView(){
   useEffect(()=>{let n=0;const listener=()=>refresh(++n);finderListeners.add(listener);return()=>{finderListeners.delete(listener)}},[])
   const ready=view.module==="3506"&&view.phase==="READY"&&view.protocolReady&&view.transportReady
   async function test(){if(testing||finderRunning)return;setTesting(true);try{await playFinderSound();setFinderStatus("本机测试已请求播放声音")}catch(e){setFinderStatus(String(e))}finally{setTesting(false)}}
-  return <List navigationTitle="查找手机" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="查找手机" navigationBarTitleDisplayMode="inline">
     <Section><VStack alignment="leading" spacing={8}><Image systemName="iphone.radiowaves.left.and.right" font="largeTitle"/><Text font="headline">{ready?"等待手表查找请求":"请连接手表"}</Text><Text font="caption" foregroundStyle="secondaryLabel">{finderStatus}</Text></VStack>
     <Button title="测试手机提示音" systemImage="speaker.wave.2" disabled={testing||finderRunning} action={()=>{void test()}}/></Section>
     <Section footer={<Text>需要脚本运行并保持蓝牙连接。声音受 iOS 音量、音频路由及后台执行限制，未绕过静音模式。</Text>}><Text>在 GBD-200 上执行查找手机。</Text></Section>
@@ -4174,7 +4174,7 @@ function GbdWorldClockView(){
     }catch(e){setReload(true);setError(String(e))}finally{working.current=false;setBusy(false)}
   }
   useEffect(()=>{if(usable&&!clock)void load()},[usable])
-  return <List navigationTitle="世界时间" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="世界时间" navigationBarTitleDisplayMode="inline">
     <Section><EditorStatus module="3506" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!clock}/></Section>
     {clock?[{title:"本地时间",zone:clock.home},{title:"世界时间",zone:clock.world}].map(item=>
       <Section key={item.title} header={<Text>{item.title}</Text>}><VStack alignment="leading" spacing={6}>
@@ -4192,10 +4192,9 @@ function GbdWorldClockView(){
 }
 
 function ActivityMetric({ title, value, unit, icon }: { title: string; value: number | null | undefined; unit: string; icon: string }) {
-  return <VStack alignment="leading" spacing={6}>
-    <HStack spacing={5}><Image systemName={icon} foregroundStyle="secondaryLabel" /><Text font="caption" foregroundStyle="secondaryLabel">{title}</Text></HStack>
-    <Text font="largeTitle" fontWeight="semibold">{value == null ? "—" : value.toLocaleString("zh-CN")}</Text>
-    <Text font="caption" foregroundStyle="secondaryLabel">{unit}</Text>
+  return <VStack alignment="leading" spacing={8} frame={{maxWidth:"infinity"}} padding={12} background="systemGray6" clipShape={{type:"rect",cornerRadius:14}}>
+    <HStack spacing={6}><Image systemName={icon} foregroundStyle="secondaryLabel" /><Text font="caption" foregroundStyle="secondaryLabel">{title}</Text><Spacer/></HStack>
+    <HStack alignment="firstTextBaseline" spacing={4}><Text font="title" fontWeight="semibold" lineLimit={1}>{value == null ? "—" : value.toLocaleString("zh-CN")}</Text><Text font="caption" foregroundStyle="secondaryLabel">{unit}</Text><Spacer/></HStack>
   </VStack>
 }
 function ActivityReadingStatus({ at, busy, usable, error }: { at?: string; busy: boolean; usable: boolean; error: string | null }) {
@@ -4470,13 +4469,13 @@ function GbdGoalsView(){
       saveGoalReceipt(boundId,g);setReceipt(readGoalReceipt(boundId));setStatus("第二阶段三项目标应答一致；每日消耗及距离仅发送，重连后持久化尚待实机验证")
     }catch(e){setError(String(e))}finally{working.current=false;setBusy(false)}
   }
-  return <List navigationTitle="手表运动目标" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="手表运动目标" navigationBarTitleDisplayMode="inline">
     <Section><Text font="caption" foregroundStyle="secondaryLabel">{receipt?"上次设置记录："+new Date(receipt.at).toLocaleString("zh-CN"):"尚无本机写入记录"}</Text><Text font="caption" foregroundStyle="secondaryLabel">这里不是本地步数目标。首次需明确填写全部五项；不会用零值覆盖不可读字段。</Text></Section>
     <Section header={<Text>目标设置</Text>}>
       {GBD_GOAL_FIELDS.map(f=><TextField key={f.key} title={f.title} value={draft[f.key]} disabled={busy||id!==boundId} onChanged={(value:string)=>{setDraft(d=>({...d,[f.key]:value}));setStatus("");setError(null)}}/>)}
     </Section>
     <Section footer={<Text>每日距离以 0.005 km、每月距离以 0.1 km 为步进。每日消耗和每日距离只支持发送；月目标检查首阶段，全部可读目标检查第二阶段。应答一致不代表重连后持久化已验收。</Text>}>
-      <Button title={busy?"正在设置并核验":"写入全部目标"} systemImage="arrow.up.circle" disabled={!ready||busy||!!activityJob||!!sportJob} action={()=>{void save()}}/>
+      <Button title={busy?"正在设置并核验":"写入全部目标"} systemImage="arrow.up.circle" buttonStyle="borderedProminent" disabled={!ready||busy||!!activityJob||!!sportJob} action={()=>{void save()}}/>
       {status?<Text font="caption" foregroundStyle="secondaryLabel">{status}</Text>:null}
       {error?<Text font="caption" foregroundStyle="systemRed">{error}</Text>:null}
     </Section>
@@ -4489,10 +4488,10 @@ function LocalStepGoalView({module}:{module:WatchModule}){
   const [draft,setDraft]=useState(String(readLocalStepGoal(module)??""))
   const [status,setStatus]=useState("")
   function save(){try{if(!boundId||boundId!==id||!/^[0-9]+$/.test(draft))throw new Error("设备已变化或步数无效");saveLocalStepGoal(module,boundId,Number(draft));setStatus("已保存到本机")}catch(e){setStatus(String(e))}}
-  return <List navigationTitle="本地步数目标" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="本地步数目标" navigationBarTitleDisplayMode="inline">
     <Section footer={<Text>此目标仅用于手机端活动进度，不会修改手表内置目标。</Text>}>
       <TextField title="每日步数" value={draft} onChanged={(value:string)=>{setDraft(value);setStatus("")}}/>
-      <Button title="保存" systemImage="checkmark.circle" disabled={!boundId||boundId!==id||!draft} action={save}/>
+      <Button title="保存" systemImage="checkmark.circle" buttonStyle="borderedProminent" disabled={!boundId||boundId!==id||!draft} action={save}/>
       {status?<Text font="caption" foregroundStyle="secondaryLabel">{status}</Text>:null}
     </Section>
   </List>
@@ -4554,7 +4553,7 @@ function GbdHourlyHistoryView(){
   const [selected,setSelected]=useState("")
   const day=days.find(d=>d.at.slice(0,10)===selected)??days[0]
   const bins=day?.hourly??[]
-  return <List navigationTitle="分时活动" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="分时活动" navigationBarTitleDisplayMode="inline">
     {archive.error?<Section><Text foregroundStyle="systemRed">{archive.error}</Text></Section>:days.length?<><Section>
       <Picker title="日期" pickerStyle="navigationLink" value={day?.at.slice(0,10)??""} onChanged={(value:string)=>setSelected(value)}>
         {days.map(d=><Text key={d.at.slice(0,10)} tag={d.at.slice(0,10)}>{d.at.slice(0,10)}</Text>)}
@@ -4567,7 +4566,7 @@ function GbdHourlyHistoryView(){
 }
 function RunDetailView({run}:{run:GbdRun}){
   const duration=(n:number)=>formatClockParts(Math.floor(n/3600),Math.floor(n/60)%60,n%60)
-  return <List navigationTitle="训练详情" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="训练详情" navigationBarTitleDisplayMode="inline">
     <Section><VStack alignment="leading" spacing={8}><Text font="caption" foregroundStyle="secondaryLabel">{run.start}</Text><Text font="largeTitle" fontWeight="semibold">{run.distanceKm.toFixed(2)} km</Text><Text>时长 {duration(run.durationSeconds)}</Text><Text>配速 {Math.floor(run.paceSeconds/60)}:{String(run.paceSeconds%60).padStart(2,"0")} /km</Text><Text>{run.calories} kcal · {run.cadence} 步/分钟</Text></VStack></Section>
     <Section header={<Text>分圈 · {run.laps.length}/{run.segmentCount}</Text>}>
       {run.laps.length?run.laps.map((lap,i)=><VStack key={String(i)} alignment="leading" spacing={4}><Text font="headline">第 {i+1} 圈 · {lap.distanceKm.toFixed(2)} km</Text><Text font="caption">用时 {duration(lap.durationSeconds)} · 累计 {duration(lap.elapsedSeconds)}</Text><Text font="caption" foregroundStyle="secondaryLabel">配速 {Math.floor(lap.paceSeconds/60)}:{String(lap.paceSeconds%60).padStart(2,"0")} /km · {lap.calories} kcal · {lap.cadence} spm</Text></VStack>):<Text foregroundStyle="secondaryLabel">没有已同步的分圈记录</Text>}
@@ -4583,7 +4582,7 @@ function GbdTrainingPanel({view}:{view:SessionView}){
   const job=sportJob?.id===id?sportJob:null,status=sportStatus?.id===id?sportStatus:null
   return <>
     <Section header={<Text>训练同步</Text>}>
-      {job?<><HStack><ProgressView progressViewStyle="circular"/><Text>{job.status}</Text></HStack><Button title="停止同步" disabled={job.cancel} action={()=>{job.cancel=true;job.status="正在结束当前传输";emitActivity()}}/></>:<Button title="同步训练记录" systemImage="arrow.clockwise" disabled={!ready||!!activityJob||!!sportJob||!!error} action={requestSportSync}/>}
+      {job?<><HStack><ProgressView progressViewStyle="circular"/><Text>{job.status}</Text></HStack><Button title="停止同步" disabled={job.cancel} action={()=>{job.cancel=true;job.status="正在结束当前传输";emitActivity()}}/></>:<Button title="同步训练记录" systemImage="arrow.clockwise" buttonStyle="bordered" disabled={!ready||!!activityJob||!!sportJob||!!error} action={requestSportSync}/>}
       {status?<Text font="caption" foregroundStyle={status.error?"systemRed":"secondaryLabel"}>{status.message}</Text>:null}
       {!ready?<Text font="caption" foregroundStyle="secondaryLabel">连接后同步；已保存记录可以离线查看。</Text>:null}
       {error?<Text foregroundStyle="systemRed">{error}</Text>:null}
@@ -4666,7 +4665,7 @@ function DwhHealthSettingEditor({id}:{id:HealthSettingId}){
   }catch(e){setError(String(e));if(save)setGeneration(null);if(save){setBaseline(null);setDraft(null)}}
   finally{lock.current=false;setBusy(false)}
  }
- return <List navigationTitle={group.title} navigationBarTitleDisplayMode="inline">
+ return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle={group.title} navigationBarTitleDisplayMode="inline">
   <Section><EditorStatus module="3516" view={view} busy={busy} dirty={dirty} stale={stale} usable={usable} error={error} loaded={!!draft}/>
     {status?<Text font="caption" foregroundStyle="secondaryLabel">{status}</Text>:null}
     <Text font="caption" foregroundStyle="secondaryLabel">仅限 DW-H5600。读取前可能执行连接协议准备及对时；保存前重新读取，写后回读。实机待验收。</Text></Section>
@@ -4679,7 +4678,7 @@ function DwhHealthSettingEditor({id}:{id:HealthSettingId}){
  </List>
 }
 function DwhHealthSettingsView(){
- return <List navigationTitle="健康与个人资料" navigationBarTitleDisplayMode="inline">
+ return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="健康与个人资料" navigationBarTitleDisplayMode="inline">
   <Section>{DWH_SETTING_GROUPS.map(g=><NavigationLink key={g.id} destination={<DwhHealthSettingEditor id={g.id}/>}><FeatureLabel icon="gearshape" title={g.title}/></NavigationLink>)}</Section>
   <Section><Text font="caption" foregroundStyle="secondaryLabel">各设置独立读取及回读验证，不修改其它字段。未接入的固件能力会显示错误。</Text></Section>
  </List>
@@ -4693,10 +4692,10 @@ function DwhHealthSummary({view}:{view:SessionView}){
  const job=dwhHealthJob?.id===id?dwhHealthJob:null,status=dwhHealthStatus?.id===id?dwhHealthStatus:null
  const ready=view.module==="3516"&&view.phase==="READY"&&view.transportReady
  return <VStack alignment="leading" spacing={14}>
-   <HStack><ActivityMetric title="今日步数" value={day?.steps} unit="步" icon="figure.walk"/><Spacer/><ActivityMetric title="今日消耗" value={day?.kcal} unit="kcal" icon="flame"/><Spacer/></HStack>
-   <HStack><ActivityMetric title="最近心率" value={latestHr?.bpm} unit="bpm" icon="heart"/><Spacer/><ActivityMetric title="静息心率" value={day?.restingBpm} unit="bpm" icon="heart.text.square"/><Spacer/></HStack>
+   <HStack spacing={10}><ActivityMetric title="今日步数" value={day?.steps} unit="步" icon="figure.walk"/><ActivityMetric title="今日消耗" value={day?.kcal} unit="kcal" icon="flame"/></HStack>
+   <HStack spacing={10}><ActivityMetric title="最近心率" value={latestHr?.bpm} unit="bpm" icon="heart"/><ActivityMetric title="静息心率" value={day?.restingBpm} unit="bpm" icon="heart.text.square"/></HStack>
    <Text font="caption" foregroundStyle="secondaryLabel">{data?"最近 LifeLog："+new Date(data.latestAt).toLocaleString("zh-CN"):"尚无 LifeLog 记录"}</Text>
-   {job?<><HStack><ProgressView progressViewStyle="circular"/><Text font="subheadline">{job.status}</Text></HStack><Button title="停止同步" disabled={job.cancel} action={()=>{job.cancel=true;emitActivity()}}/></>:<Button title="同步手表健康记录" systemImage="arrow.clockwise" buttonStyle="borderless" disabled={!ready||!!activityJob||!!sportJob||!!dwhHealthJob||!!error} action={requestDwhHealth}/>}
+   {job?<><HStack><ProgressView progressViewStyle="circular"/><Text font="subheadline">{job.status}</Text></HStack><Button title="停止同步" disabled={job.cancel} action={()=>{job.cancel=true;emitActivity()}}/></>:<Button title="同步手表健康记录" systemImage="arrow.clockwise" buttonStyle="bordered" disabled={!ready||!!activityJob||!!sportJob||!!dwhHealthJob||!!error} action={requestDwhHealth}/>}
    {status?<Text font="caption" foregroundStyle={status.error?"systemRed":"secondaryLabel"}>{status.message}</Text>:null}
    {error?<Text foregroundStyle="systemRed">{error}</Text>:null}
    <Text font="caption" foregroundStyle="secondaryLabel">手动同步包含协议准备及对时；仅在本次连接收到 47 01 后开始。待传输训练会阻断读取。新增协议实机待验收。</Text>
@@ -4710,7 +4709,7 @@ function DwhDayDetail({date}:{date:string}){
  const slots=data?.slots.filter(s=>localDateKey(new Date(s.at))===date)??[]
  const recent=hr.slice(-30).reverse(),stageName={awake:"清醒",rem:"快速眼动",light:"浅睡",deep:"深睡"}
  const row=(label:string,value:string)=><HStack><Text>{label}</Text><Spacer/><Text foregroundStyle="secondaryLabel">{value}</Text></HStack>
- return <List navigationTitle={date} navigationBarTitleDisplayMode="inline">
+ return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle={date} navigationBarTitleDisplayMode="inline">
   {error?<Section><Text foregroundStyle="systemRed">{error}</Text></Section>:null}
   <Section header={<Text>日活动</Text>}>{row("步数",healthMetric(day?.steps," 步"))}{row("消耗",healthMetric(day?.kcal," kcal"))}{row("运动时长",healthMetric(day?.activeSeconds==null?null:day.activeSeconds/60," 分钟"))}{row("手表目标",healthMetric(day?.stepGoal," 步"))}{row("5分钟数据点",String(slots.length))}</Section>
   <Section header={<Text>心率</Text>}>{row("最高",healthMetric(day?.maxBpm," bpm"))}{row("最低",healthMetric(day?.minBpm," bpm"))}{row("静息",healthMetric(day?.restingBpm," bpm"))}{row("已记录样本",String(hr.length))}
@@ -4743,7 +4742,7 @@ function DwhHealthHistory(){
 function DwhLegacySnapshotView(){
  useActivityRevision()
  const a=viewActivityArchive("3516")
- return <List navigationTitle="旧版活动快照" navigationBarTitleDisplayMode="inline">
+ return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="旧版活动快照" navigationBarTitleDisplayMode="inline">
   <Section footer={<Text>旧版 0x11 读取方法已由新 LifeLog 取代；原有记录不删除。</Text>}>{a.error?<Text foregroundStyle="systemRed">{a.error}</Text>:a.days.length?a.days.map(d=><HStack key={d.at}><Text font="caption">{d.at}</Text><Spacer/><Text>{healthMetric(d.steps," 步")}</Text><Text>{healthMetric(d.distanceMeters," 米")}</Text></HStack>):<Text foregroundStyle="secondaryLabel">无旧版记录</Text>}</Section>
  </List>
 }
@@ -4761,16 +4760,14 @@ function ActivitySummaryPanel({ module, view }: { module: WatchModule; view: Ses
   return <VStack alignment="leading" spacing={14}>
     <HStack spacing={12}>
       <ActivityMetric title="今日步数" value={today?.steps} unit="步" icon="figure.walk" />
-      <Spacer />
       <ActivityMetric title={module === "3506" ? "今日消耗" : "今日距离"} value={module === "3506" ? today?.calories : today?.distanceMeters} unit={module === "3506" ? "kcal" : "米"} icon={module === "3506" ? "flame" : "location"} />
-      <Spacer />
     </HStack>
-    {goal!==null?<VStack alignment="leading" spacing={4}><Text font="caption" foregroundStyle="secondaryLabel">本地步数目标 · {goal.toLocaleString("zh-CN")} 步</Text>{today?.steps!=null?<Text font="subheadline">{Math.round(today.steps/goal*100)}% 已完成</Text>:<Text font="caption" foregroundStyle="secondaryLabel">今日尚无数据</Text>}</VStack>:null}
+    {goal!==null?<VStack alignment="leading" spacing={4}><Text font="caption" foregroundStyle="secondaryLabel">本地步数目标 · {goal.toLocaleString("zh-CN")} 步</Text>{today?.steps!=null?<><ProgressView value={Math.max(0,Math.min(today.steps,goal))} total={goal} progressViewStyle="linear"/><Text font="caption" foregroundStyle="secondaryLabel">{Math.round(today.steps/goal*100)}% 已完成</Text></>:<Text font="caption" foregroundStyle="secondaryLabel">今日尚无数据</Text>}</VStack>:null}
     <ActivityReadingStatus at={latest?formatGbdSyncTime(latest.syncedAt):undefined} busy={busy} usable={ready} error={error} />
     {latest?<Text font="caption" foregroundStyle="secondaryLabel">手表报文时间：{latest.at}（{latest.clockEvidence?.basis==="utc-candidate"?"接近 UTC，尚未确认":latest.clockEvidence?.basis==="local-candidate"?"接近本地时间": "时间基准待核实"}）</Text>:null}
     {latest && !today ? <Text font="caption" foregroundStyle="secondaryLabel">上次数据不是今日数据，已保留在历史中。</Text> : null}
     {latest?.warnings.map((warning,i) => <Text key={String(i)} font="caption" foregroundStyle="systemOrange">{warning}</Text>)}
-    <Button title={busy ? "正在同步" : "同步活动数据"} systemImage="arrow.clockwise" disabled={!!activityJob || !!sportJob || !ready || !!archive.error} buttonStyle="borderless" action={() => requestActivity(module)} />
+    <Button title={busy ? "正在同步" : "同步活动数据"} systemImage="arrow.clockwise" disabled={!!activityJob || !!sportJob || !ready || !!archive.error} buttonStyle="bordered" action={() => requestActivity(module)} />
   </VStack>
 }
 function ActivityHistoryPanel({ module }: { module: WatchModule }) {
@@ -4795,7 +4792,7 @@ function ActivityHistoryPanel({ module }: { module: WatchModule }) {
 }
 function CachedActivityView({ module }: { module: WatchModule }) {
   const view = useSessionView()
-  return <List navigationTitle="活动数据" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="活动数据" navigationBarTitleDisplayMode="inline">
     <Section header={<Text>今日活动</Text>}><ActivitySummaryPanel module={module} view={view} /></Section>
     <Section header={<Text>已同步历史</Text>}><ActivityHistoryPanel module={module} /></Section>
   </List>
@@ -4842,7 +4839,7 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <List navigationTitle="通知" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="通知" navigationBarTitleDisplayMode="inline">
     <Section>
       <VStack alignment="leading" spacing={8}>
         <HStack><Image systemName="bell" foregroundStyle="secondaryLabel" /><Text font="headline">iPhone 通知</Text><Spacer /><ConnectionStatus module={target.module} view={view} /></HStack>
@@ -4853,7 +4850,7 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     </Section>
     <Section><Text font="caption" foregroundStyle="secondaryLabel">更改通知开关将重新连接手表。</Text></Section>
     {featureImplemented(target, "appNotifications") ? <Section header={<Text>应用通知测试</Text>}>
-      <Button title="发送测试消息" systemImage="paperplane" disabled={!connected || busy} action={() => { void sendTest() }} />
+      <Button title="发送测试消息" systemImage="paperplane" buttonStyle="bordered" disabled={!connected || busy} action={() => { void sendTest() }} />
       {protocolDriverFor(target).deleteNotification ? <Button title="删除上次测试消息" systemImage="trash" disabled={!connected || busy || (notificationId == null && lastSentNotificationId == null)} action={() => { void deleteTest() }} /> : null}
       {busy ? <HStack><ProgressView progressViewStyle="circular" /><Text>正在处理…</Text></HStack> : null}
       {error ? <Text foregroundStyle="systemRed">{error}</Text> : null}
@@ -4869,12 +4866,12 @@ function DeviceInfoView({ target }: { target: TargetWatch }) {
   const lastOutcome = readConnectionOutcome(target.module)
   let lastShutdown: { released: boolean; at: number } | null = null
   try { const stored = Storage.get<{ released: boolean; at: number }>("casio.watches.lastShutdown", SHARED_STORAGE); if (typeof stored?.released === "boolean" && typeof stored.at === "number" && Number.isFinite(stored.at)) lastShutdown = stored } catch (_) {}
-  return <List navigationTitle="设备信息" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="设备信息" navigationBarTitleDisplayMode="inline">
     <Section>
       <HStack spacing={12}><Image systemName="watch.analog" foregroundStyle="secondaryLabel" /><VStack alignment="leading" spacing={4}><Text font="title2">{target.family}</Text><ConnectionStatus module={target.module} view={view} /></VStack><Spacer /></HStack>
     </Section>
     <Section header={<Text>基本信息</Text>}>
-      <HStack><Text>Module</Text><Spacer /><Text foregroundStyle="secondaryLabel">{target.module}</Text></HStack>
+      <HStack><Text>机芯型号</Text><Spacer /><Text foregroundStyle="secondaryLabel">{target.module}</Text></HStack>
       <HStack><Text>登记名称</Text><Spacer /><Text foregroundStyle="secondaryLabel">{watch.name ?? "--"}</Text></HStack>
       <HStack><Text>连接阶段</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current ? view.phase : "未连接"}</Text></HStack>
     </Section>
@@ -4888,13 +4885,13 @@ function DeviceInfoView({ target }: { target: TargetWatch }) {
         <Text font="caption" foregroundStyle="secondaryLabel">{lastOutcome.status}</Text>
         <Text font="caption" foregroundStyle="secondaryLabel">{new Date(lastOutcome.at).toLocaleString("zh-CN", { hour12: false })}</Text>
       </VStack> : null}
-      <HStack><Text>Peripheral UUID</Text><Spacer /><Text font="caption" foregroundStyle="secondaryLabel">{watch.peripheralId ?? "--"}</Text></HStack>
-      <HStack><Text>RSSI</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current && view.rssi != null ? String(view.rssi) : "--"}</Text></HStack>
+      <HStack><Text>设备标识</Text><Spacer /><Text font="caption" foregroundStyle="secondaryLabel">{watch.peripheralId ?? "--"}</Text></HStack>
+      <HStack><Text>信号强度</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current && view.rssi != null ? String(view.rssi) : "--"}</Text></HStack>
       <HStack><Text>ANCS</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current && view.ancsAuthorized != null ? (view.ancsAuthorized ? "已授权" : "未授权") : "--"}</Text></HStack>
-      <HStack><Text>Watch Name</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current ? view.identity.watchName : "--"}</Text></HStack>
-      <HStack><Text>Module ID</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current ? view.identity.moduleHex : "--"}</Text></HStack>
+      <HStack><Text>手表名称</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current ? view.identity.watchName : "--"}</Text></HStack>
+      <HStack><Text>协议型号</Text><Spacer /><Text foregroundStyle="secondaryLabel">{current ? view.identity.moduleHex : "--"}</Text></HStack>
     </Section>
-    <Section header={<Text>功能与协议</Text>}><NavigationLink destination={<List navigationTitle="功能覆盖" navigationBarTitleDisplayMode="inline"><Section><Text font="subheadline">{featureCoverageText(target)}</Text></Section></List>}><FeatureLabel icon="list.bullet" title="功能覆盖详情" /></NavigationLink></Section>
+    <Section header={<Text>功能与协议</Text>}><NavigationLink destination={<List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="功能覆盖" navigationBarTitleDisplayMode="inline"><Section><Text font="subheadline">{featureCoverageText(target)}</Text></Section></List>}><FeatureLabel icon="list.bullet" title="功能覆盖详情" /></NavigationLink></Section>
   </List>
 }
 
@@ -4920,11 +4917,12 @@ function ConnectionStatus({ module, view }: { module: WatchModule; view: Session
 }
 function FeatureLabel({ icon, title, detail }: { icon: string; title: string; detail?: string }) {
   return <HStack spacing={12}>
-    <Image systemName={icon} foregroundStyle="secondaryLabel" />
-    <VStack alignment="leading" spacing={3}>
+    <Image systemName={icon} font="title3" foregroundStyle="secondaryLabel" frame={{width:32,height:32}} />
+    <VStack alignment="leading" spacing={4}>
       <Text>{title}</Text>
       {detail ? <Text font="caption" foregroundStyle="secondaryLabel">{detail}</Text> : null}
     </VStack>
+    <Spacer/>
   </HStack>
 }
 function WatchDetailView({ module, onRemove, removalError }: { module: WatchModule; onRemove: () => Promise<boolean>; removalError: string | null }) {
@@ -4948,7 +4946,7 @@ function WatchDetailView({ module, onRemove, removalError }: { module: WatchModu
 
   const watch = registry.getWatch(module)
   const waiting = current && !connected && view.phase !== "FAILED" && view.phase !== "STALE_BINDING" && view.phase !== "IDLE"
-  return <List navigationTitle={target.family} navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle={target.family} navigationBarTitleDisplayMode="inline">
     <Section>
       <VStack alignment="leading" spacing={12}>
         <HStack spacing={14}>
@@ -4977,8 +4975,8 @@ function WatchDetailView({ module, onRemove, removalError }: { module: WatchModu
           <Text font="caption" foregroundStyle={view.phase === "FAILED" ? "systemRed" : "secondaryLabel"}>{view.status}</Text>
         </HStack> : <Text font="caption" foregroundStyle="secondaryLabel">连接手表后可读取数据和修改设置。</Text>}
       </VStack>
-      {!connected && !current ? <Button title="连接手表" systemImage="antenna.radiowaves.left.and.right" action={reconnect} /> : null}
-      {!connected && current && view.phase === "FAILED" ? <Button title="重新连接" systemImage="arrow.clockwise" action={reconnect} /> : null}
+      {!connected && !current ? <Button title="连接手表" systemImage="antenna.radiowaves.left.and.right" buttonStyle="bordered" action={reconnect} /> : null}
+      {!connected && current && view.phase === "FAILED" ? <Button title="重新连接" systemImage="arrow.clockwise" buttonStyle="bordered" action={reconnect} /> : null}
       {!connected && current ? <Button title={view.phase === "FAILED" ? "结束连接" : "停止连接"} action={disconnect} /> : null}
     </Section>
     {!protocolUsable ? <Section><Text font="caption" foregroundStyle="secondaryLabel">以下功能已实现，连接手表后可读取或同步数据。</Text></Section> : null}
@@ -5008,11 +5006,10 @@ function WatchDetailView({ module, onRemove, removalError }: { module: WatchModu
       {connected ? <Button title="断开连接" action={disconnect} /> : null}
       <Button title="删除手表" systemImage="trash" role="destructive" action={() => setConfirmRemove(true)} />
     </Section>
+    {disconnectError||removalError?<Section><Text foregroundStyle="systemRed">{disconnectError||removalError}</Text></Section>:null}
     {confirmRemove ? <Section>
       <Text font="headline">删除 {target.family}？</Text>
       <Text font="caption" foregroundStyle="secondaryLabel">将断开该手表并移除本脚本中的设备登记，不会恢复手表出厂设置，也不会移除 iOS 系统配对。</Text>
-      {disconnectError ? <Text foregroundStyle="systemRed">{disconnectError}</Text> : null}
-      {removalError ? <Text foregroundStyle="systemRed">{removalError}</Text> : null}
       <Button title="确认删除" role="destructive" action={() => { void onRemove() }} />
       <Button title="取消" action={() => setConfirmRemove(false)} />
     </Section> : null}
@@ -5034,40 +5031,37 @@ function WatchRow({ module, view, onConnect, onEnter, onCancel, onDelete, allowD
   const ready = active && view.phase === "READY" && view.transportReady
   const connecting = active && !ready && view.phase !== "IDLE"
   const waiting = connecting && view.phase !== "FAILED" && view.phase !== "STALE_BINDING"
-  return <VStack alignment="leading" spacing={8}
+  return <VStack alignment="leading" spacing={12} padding={{top:6,bottom:6,leading:0,trailing:0}}
     trailingSwipeActions={allowDelete ? {
       allowsFullSwipe: false,
       actions: [<Button title="删除" role="destructive" action={() => setConfirmRemove(true)} />],
     } : undefined}
   >
     <HStack spacing={12}>
-      <Image systemName="watch.analog" font="title" foregroundStyle="secondaryLabel" />
+      <Image systemName="watch.analog" font="title" foregroundStyle="label" frame={{width:46,height:46}} background="systemGray6" clipShape={{type:"rect",cornerRadius:12}}/>
       <VStack alignment="leading" spacing={5}>
-        <Text font="headline">{target.family}</Text>
+        <Text font="title3" fontWeight="semibold">{target.family}</Text>
         <ConnectionStatus module={module} view={view} />
       </VStack>
       <Spacer />
-      {ready ? <Button title="进入" buttonStyle="borderless" action={onEnter} /> : active && view.phase === "FAILED"
-        ? <Button title="重试" buttonStyle="borderless" action={onConnect} /> : connecting
-        ? <Button title="取消" buttonStyle="borderless" action={onCancel} />
-        : <Button title="连接" buttonStyle="borderless" action={onConnect} />}
+      {ready ? <Button title="管理" buttonStyle="bordered" action={onEnter} /> : active && view.phase === "FAILED"
+        ? <Button title="重试" buttonStyle="bordered" action={onConnect} /> : connecting
+        ? <Button title="取消" buttonStyle="bordered" action={onCancel} />
+        : <Button title="连接" buttonStyle="bordered" action={onConnect} />}
     </HStack>
     {connecting ? <HStack spacing={8}>
       {waiting ? <ProgressView progressViewStyle="circular" /> : null}
       <Text font="caption" foregroundStyle={view.phase === "FAILED" ? "systemRed" : view.phase === "STALE_BINDING" ? "systemOrange" : "secondaryLabel"}>{view.status}</Text>
+      <Spacer/>
     </HStack> : null}
-    <HStack spacing={12}>
-      {!ready ? <Button title="设备详情" systemImage="info.circle" buttonStyle="borderless" action={onEnter} /> : null}
-      <Spacer />
-      {allowDelete ? <Button title="删除手表" systemImage="trash" role="destructive" buttonStyle="borderless" action={() => setConfirmRemove(true)} /> : null}
-    </HStack>
-    {allowDelete && confirmRemove ? <VStack alignment="leading" spacing={8}>
-      <Text font="subheadline">确认删除 {target.family}？</Text>
+    {!ready ? <Button title="设备详情" systemImage="info.circle" buttonStyle="borderless" action={onEnter} /> : null}
+    {allowDelete && confirmRemove ? <VStack alignment="leading" spacing={10}>
+      <Text font="headline">确认删除 {target.family}？</Text>
       <Text font="caption" foregroundStyle="secondaryLabel">仅移除脚本登记；已连接时将先断开。</Text>
       <HStack spacing={12}>
-        <Button title="取消" buttonStyle="borderless" action={() => setConfirmRemove(false)} />
+        <Button title="取消" buttonStyle="bordered" action={() => setConfirmRemove(false)} />
         <Spacer />
-        <Button title="确认删除" role="destructive" buttonStyle="borderless" action={() => { void onDelete() }} />
+        <Button title="确认删除" role="destructive" buttonStyle="bordered" action={() => { void onDelete() }} />
       </HStack>
     </VStack> : null}
   </VStack>
@@ -5081,14 +5075,14 @@ const CLIENT_TABS: {id: ClientTab; title: string; icon: string; selected: string
   { id: "devices", title: "设备", icon: "watch.analog", selected: "watch.analog" },
 ]
 function FloatingClientTabs({ tab, onChange }: { tab: ClientTab; onChange: (tab: ClientTab) => void }) {
-  return <HStack spacing={3} padding={5} background="regularMaterial" clipShape="capsule"
-    frame={{ maxWidth: 390 }} >
+  return <HStack spacing={4} padding={6} background="regularMaterial" clipShape="capsule"
+    frame={{ maxWidth: 360 }} >
     {CLIENT_TABS.map(item => <Button key={item.id} buttonStyle="plain" action={() => onChange(item.id)}>
       <VStack alignment="center" spacing={4}
-        frame={{ minWidth: 54, maxWidth: "infinity", minHeight: 48 }}
+        frame={{ minWidth: 48, maxWidth: "infinity", minHeight: 50 }}
         background={tab === item.id ? "systemGray5" : "clear"} clipShape="capsule">
         <Image systemName={tab === item.id ? item.selected : item.icon} font="title3" foregroundStyle={tab === item.id ? "label" : "secondaryLabel"} />
-        <Text font="caption2" fontWeight={tab === item.id ? "semibold" : "regular"} foregroundStyle={tab === item.id ? "label" : "secondaryLabel"}>{item.title}</Text>
+        <Text font="caption" fontWeight={tab === item.id ? "semibold" : "regular"} foregroundStyle={tab === item.id ? "label" : "secondaryLabel"}>{item.title}</Text>
       </VStack>
     </Button>)}
   </HStack>
@@ -5383,23 +5377,25 @@ function ConnectionCapabilityView(){
   }
   useEffect(()=>{void perform()},[])
   const eligible=view.module==="3506"&&view.phase==="READY"&&view.protocolReady
-  return <List navigationTitle="后台蓝牙" navigationBarTitleDisplayMode="inline">
+  return <List listStyle="insetGroup" listSectionSpacing={20} navigationTitle="后台蓝牙" navigationBarTitleDisplayMode="inline">
     <Section><Text font="headline">原生能力与授权</Text><Text font="caption" foregroundStyle="secondaryLabel">{status}</Text>
-      <Button title="刷新状态" disabled={busy} action={()=>{void perform()}}/>
+      <Button title="刷新状态" buttonStyle="bordered" disabled={busy} action={()=>{void perform()}}/>
     </Section>
     <Section header={<Text>GBD-200 原生后台恢复</Text>}>
       <Text font="caption" foregroundStyle="secondaryLabel">正常连接就绪后自动准备原生后台恢复，不再主动断开当前连接。只读诊断用于单独排查。</Text>
-      <Button title="启动原生连接诊断" disabled={busy||!registry.getWatch("3506").gbd200Enrolled} action={()=>{void perform(registerGbdProbe)}}/>
       {tasks.length===0?<Text foregroundStyle="secondaryLabel">未注册</Text>:tasks.map(t=><VStack key={String(t.id)} alignment="leading" spacing={4}>
         <Text>{parseProbeTaskId(t.id)?"连接诊断 · ":"完整协议 · "}{t.enabled===true?"已启用":t.enabled===false?"已停用":"启用状态未知"}</Text>
-        <Text font="caption" foregroundStyle="secondaryLabel">{typeof t.state==="string"?t.state:JSON.stringify(t.state??null).slice(0,180)} · 原生订阅 {t.ready===true?"就绪":"未就绪"}</Text>
+        <Text font="caption" foregroundStyle="secondaryLabel">{t.state==="waiting"?"等待设备":t.state==="connected"?"链路已连接":t.state==="ready"?"订阅就绪":t.state==="disabled"?"已停用":typeof t.state==="string"?t.state:"状态未确认"} · 原生订阅 {t.ready===true?"就绪":"未就绪"}</Text>
         {t.lastError?<Text font="caption" foregroundStyle="secondaryLabel">{String(t.lastError).slice(0,240)}</Text>:null}
       </VStack>)}
       <Text font="caption" foregroundStyle="secondaryLabel">后台连接意图：{desired?"开启":"关闭"}；{handoff?.detail??"尚未交接"}</Text>
-      <Button title="启用后台自动恢复" disabled={busy||!eligible} action={()=>{void perform(registerGbdNativeTask)}}/>
-      {desired?<Button title="释放前台并恢复后台任务" disabled={busy} action={()=>{void perform(handoffRegisteredNative)}}/>:null}
+      <Button title="启用后台自动恢复" buttonStyle="bordered" disabled={busy||!eligible} action={()=>{void perform(registerGbdNativeTask)}}/>
       {desired&&tasks.some(t=>parseProbeTaskId(t.id))?<Text font="caption" foregroundStyle="secondaryLabel">正常连接会结束临时诊断并进入完整前台协议。</Text>:null}
       <Button title="停用后台自动恢复" disabled={busy} action={()=>{void perform(()=>stopGbdNativeTasks(false))}}/>
+    </Section>
+    <Section header={<Text>高级诊断</Text>}>
+      <Button title="启动原生连接诊断" disabled={busy||!registry.getWatch("3506").gbd200Enrolled} action={()=>{void perform(registerGbdProbe)}}/>
+      {desired?<Button title="释放前台并恢复后台任务" disabled={busy} action={()=>{void perform(handoffRegisteredNative)}}/>:null}
       <Button title="移除后台任务" role="destructive" disabled={busy||tasks.length===0} action={()=>{void perform(()=>stopGbdNativeTasks(true))}}/>
       <Text font="caption" foregroundStyle="secondaryLabel">原生任务已启用不代表协议 READY；后台检查点未提供前台读取接口，请核验原生任务事件日志。协议失败后需新原生会话或前台重连。iOS 不保证唤醒；DW-H5600 尚未接入。</Text>
       {error?<Text foregroundStyle="systemRed">{error}</Text>:null}
@@ -5485,12 +5481,12 @@ function App() {
       return true
     } catch (e) { setRegistryError(String(e)); return false }
   }
-  const title = tab === "home" ? "CASIO WATCHES" : CLIENT_TABS.find(t => t.id === tab)!.title
+  const title = CLIENT_TABS.find(t => t.id === tab)!.title
   return <NavigationStack>
-    <List
+    <List listStyle="insetGroup" listSectionSpacing={20}
       navigationTitle={title}
       safeAreaInset={{ bottom: { alignment: "center", spacing: 6, content:
-        <VStack padding={{ leading: 22, trailing: 22, top: 4, bottom: 8 }}>
+        <VStack padding={{ leading: 26, trailing: 26, top: 6, bottom: 10 }}>
           <FloatingClientTabs tab={tab} onChange={setTab} />
         </VStack>
       } }}
@@ -5510,11 +5506,11 @@ function App() {
         </Picker>
       </Section> : null}
       {tab === "devices" ? <>
-        <Section><Button title="添加手表" systemImage="plus.circle" action={openAdd} /></Section>
         <Section header={<Text>我的手表 · {modules.length}</Text>}>
           {modules.length === 0 ? <Text foregroundStyle="secondaryLabel">尚未添加手表</Text> : null}
           {modules.map(m => <WatchRow key={m} module={m} view={view} onConnect={() => connect(m)}
             onEnter={() => enter(m)} onCancel={cancelConnect} onDelete={() => remove(m)} />)}
+          <Button title="添加手表" systemImage="plus.circle" buttonStyle="borderless" action={openAdd} />
         </Section>
         <Section header={<Text>连接与同步</Text>}>
           <Toggle title="打开脚本时自动连接" value={connectionPreference.enabled} onChanged={changeAutoConnect}/>
@@ -5525,7 +5521,7 @@ function App() {
             {modules.map(m=><Text key={m} tag={m}>{MODULE_TARGETS[m].family}</Text>)}
           </Picker>:null}
           {connectionPreference.preferred&&!modules.some(m=>m===connectionPreference.preferred!.module&&registry.getWatch(m).peripheralId?.toUpperCase()===connectionPreference.preferred!.id.toUpperCase())?<Text font="caption" foregroundStyle="systemOrange">原首选设备已移除或变更。重新选择首选手表，或者手动连接一次。</Text>:null}
-          <Text font="caption" foregroundStyle="secondaryLabel">启动时尝试一次，取消或失败后不会反复自动启动；连接期间每30分钟检查活动同步和对时。训练下载仍由用户启动。</Text>
+          <Text font="caption" foregroundStyle="secondaryLabel">打开时按首选设备自动连接。GBD-200 连接后自动同步活动；DW-H5600 健康与训练记录需手动同步。</Text>
           <NavigationLink destination={<ConnectionCapabilityView/>}><FeatureLabel icon="antenna.radiowaves.left.and.right" title="后台连接恢复"/></NavigationLink>
         </Section>
         <Section><Text font="caption" foregroundStyle="secondaryLabel">CASIO WATCHES · v{APP_VERSION}</Text></Section>
@@ -5533,8 +5529,8 @@ function App() {
         <VStack alignment="center" spacing={10} frame={{maxWidth:"infinity"}}>
           <Image systemName="watch.analog" font="largeTitle" foregroundStyle="secondaryLabel" />
           <Text font="headline">尚未添加手表</Text>
-          <Text font="subheadline" foregroundStyle="secondaryLabel">连接 GBD-200 或 DW-H5600 后开始使用。</Text>
-          <Button title="添加手表" systemImage="plus.circle" action={openAdd} />
+          <Text font="subheadline" multilineTextAlignment="center" foregroundStyle="secondaryLabel">添加 GBD-200 或 DW-H5600，开始同步手表数据。</Text>
+          <Button title="添加手表" systemImage="plus.circle" buttonStyle="borderedProminent" action={openAdd} />
         </VStack>
       </Section> : tab === "home" ? <>
         <Section header={<Text>我的手表</Text>}>
@@ -5550,9 +5546,11 @@ function App() {
         </Section>
       </> : tab === "health" ? <>
         <Section header={<Text>今日活动 · {target.family}</Text>}><ActivitySummaryPanel module={module} view={view} /></Section>
-        {module==="3506"?<Section><NavigationLink destination={<GbdGoalsView/>}><FeatureLabel icon="target" title="手表运动目标" detail="手表端设置"/></NavigationLink></Section>:null}
-        <Section><NavigationLink destination={<LocalStepGoalView key={module+":"+registry.getWatch(module).peripheralId} module={module}/>}><FeatureLabel icon="target" title="本地步数目标" detail="仅手机端统计"/></NavigationLink></Section>
-        {module==="3506"?<Section><NavigationLink destination={<GbdHourlyHistoryView/>}><FeatureLabel icon="chart.bar" title="分时活动" detail="查看已同步小时记录"/></NavigationLink></Section>:null}
+        <Section header={<Text>活动与目标</Text>}>
+          {module==="3506"?<NavigationLink destination={<GbdGoalsView/>}><FeatureLabel icon="target" title="手表运动目标" detail="手表端设置"/></NavigationLink>:null}
+          <NavigationLink destination={<LocalStepGoalView key={module+":"+registry.getWatch(module).peripheralId} module={module}/>}><FeatureLabel icon="target" title="本地步数目标" detail="仅手机端统计"/></NavigationLink>
+          {module==="3506"?<NavigationLink destination={<GbdHourlyHistoryView/>}><FeatureLabel icon="chart.bar" title="分时活动" detail="查看已同步小时记录"/></NavigationLink>:null}
+        </Section>
         <Section header={<Text>已同步历史</Text>}><ActivityHistoryPanel module={module} /></Section>
         {module === "3516" ? <Section header={<Text>其他健康数据</Text>}>
           <NavigationLink destination={<DwhHealthSettingsView/>}><FeatureLabel icon="gearshape" title="健康与个人资料"/></NavigationLink>
