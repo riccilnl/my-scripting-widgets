@@ -1,17 +1,15 @@
 # StayOn
 
-自动常亮工具，适用于支持 Wake Lock、原生自定义 PiP（PRO）及脚本最小化的 Scripting。
-
-打开即开启 Wake Lock，最小化后可继续使用其他脚本。离开 Scripting 时请求开启原生 PiP，返回时请求关闭。正常停止恢复原有 Wake Lock。跨 App 常亮实际效果尚待验收。
+自动常亮实验版本 0.2.0。Scripting 内 Wake Lock，离开 App 时使用系统视频 PiP，返回前台明确调用原生 stop。无需联网。
 
 ## 远程资源
 https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/StayOn.scripting
 
-## 0.1.3
-实机 0.1.2 日志确认最小化成功，scene.background / scene.active 正常到达；唯一明确 didStart 紧随手动请求，后续多次返回未立即收到 didStop。故不能认定原生自动启动已经验收，也不能证明宿主内部停止失败的具体原因。
+## 故障依据与修改
+0.1.3 实机日志确认 scene.background 到达且自定义 PiP observable 已变 true，仍没有 didStart。保持脚本页面可见也失败，手动自定义 PiP 则曾启动。不能据此断言宿主内部拒绝原因。
 
-保留官方原生切换属性，脚本级事件同时驱动 pip.isPresented：background 请求 true，active 恢复 Wake Lock 后请求 false，恢复脚本界面时再次关闭；迟到的 didStart 在 active 状态请求关闭。inactive 不触发切换。手动测试按钮移除，避免手动启动污染自动切换证据。记录实际回调、请求前后 observable 值及原因。无网络、无音视频文件。
+改为 TF 3.2.2+ 官方 VideoPictureInPictureController + AVPlayerView layer 模式。该模式没有系统自动启动开关，因此在 active→inactive 尝试启动，background 再根据 isPossible/isActive/pending 判断是否需要请求；返回 active 调用 stop，迟到 didStart 同样关闭。记录 isPossible、isActive、isSuspended、lastError、实际回调及播放状态。inactive 也可能由控制中心等短暂中断触发，返回 active 会请求关闭。
 
-stayon-diagnostics.log 最多 100 条，异步落盘，系统挂起时可能延迟。请正常停止旧版本再更新。
+本地 160×90、2fps、4秒 H.264 无音轨视频无限循环。原生 PiP 需要提前播放，故应用内也会准备低帧率视频但不显示浮窗。layer 模式不管理 Now Playing；共享音频会话使用 playback + mixWithOthers，退出时尽力还原原配置，不主动停用 App 共用会话。不能保证其他脚本音频完全不受影响。
 
-验收：保持系统自动锁屏 30 秒，打开后最小化，留在 Scripting 不应出现 PiP；切 Safari 应自动出现，静置至少 60 秒不熄屏；返回 Scripting 不必恢复 StayOn 页面即可自动关闭浮窗。再次切出验证可重复，最后正常停止并验证锁屏恢复。若请求到达却仍无对应回调，需进一步核对原生桥接或评估视频 PiP。
+尚未进行宿主类型检查及真机验收。若最小化后 isPossible=false，需要宿主提供持久化 PiP 源或真正支持的系统自动 PiP 入口；不以反复试错掩盖。更新前正常停止旧版。测试从 StayOn 页面直接切出、返回、最小化后再切出、返回，并验证是否持续常亮。

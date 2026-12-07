@@ -1,211 +1,214 @@
 import {
-  AppEvents, Button, Device, HStack, Image, Navigation,
-  NavigationStack, Script, Spacer, Text, VStack,
-  useEffect, useObservable, useState,
+  AppEvents, AVPlayerView, Button, Device, HStack, Image,
+  Navigation, NavigationStack, Script, Spacer, Text, VStack,
+  useEffect, useObservable, useState, PIPStatus,
 } from "scripting"
 
-const VERSION = "0.1.3"
-let phase: "active" | "inactive" | "background" = "active"
-let inBackground = false
-let ending = false
-let setPiP: ((show: boolean, reason: string) => void) | undefined
-
-function requestPiP(show: boolean, reason: string) {
-  if (ending && show) return
-  if (!setPiP) {
-    record("pip.unbound reason=" + reason)
-    return
-  }
-  setPiP(show, reason)
-}
-const diagnosticPath = Script.directory + "/stayon-diagnostics.log"
+const VERSION = "0.2.0"
 const events: string[] = []
 let writes = Promise.resolve()
-
 function record(event: string) {
   const line = new Date().toISOString() + " " + event
   console.log(line)
   events.push(line)
-  if (events.length > 100) events.shift()
+  if (events.length > 120) events.shift()
   const snapshot = events.join("\n") + "\n"
   writes = writes.then(async () => {
-    try { await FileManager.writeAsString(diagnosticPath, snapshot) }
-    catch (error) { console.error("StayOn: diagnostic write failed", String(error)) }
+    try { await FileManager.writeAsString(Script.directory + "/stayon-diagnostics.log", snapshot) }
+    catch (e) { console.error(String(e)) }
   })
 }
 
-// The published PiP documentation declares these properties specifically
-// for the PiP content view. The current general VStackProps omits them.
-// Keep the documented native extension separate from generic layout props;
-// no any, type assertion, or undocumented native method is used.
-function PiPContent() {
-  const nativePiP = {
-    pipShowOnBackground: true,
-    pipHideOnForeground: true,
-    onPipStart: () => {
-      record("pip.didStart phase=" + phase)
-      if (ending || !inBackground && phase === "active") {
-        requestPiP(false, "lateStart")
-      }
-    },
-    onPipStop: () => record("pip.didStop phase=" + phase),
-  }
-  return <VStack {...nativePiP} spacing={6}
-    frame={{ width: 320, height: 180 }} background="black">
-    <Image systemName="power" font="largeTitle" foregroundStyle="green" />
-    <Text font="headline" foregroundStyle="white">StayOn</Text>
-    <Text font="caption" foregroundStyle="white">屏幕常亮</Text>
-  </VStack>
-}
+type Phase = "active" | "inactive" | "background"
 
-// App-scoped idle timer; keep the original value for normal termination.
-// Native transition plus script-level explicit observable reconciliation.
-function Page() {
+function Page({ player, pip, shutdown }: {
+  player: AVPlayer
+  pip: VideoPictureInPictureController
+  shutdown: () => Promise<void>
+}) {
   const dismiss = Navigation.useDismiss()
-  const pipPresented = useObservable(false)
-  const [message, setMessage] = useState("离开 Scripting 时自动开启画中画")
+  const pipStatus = useObservable<PIPStatus>()
+  const [message, setMessage] = useState("正在准备本地视频")
+  const [stopping, setStopping] = useState(false)
   const canMinimize = Script.supportsMinimization()
-
   useEffect(() => {
     record("page.mount")
-    const control = (show: boolean, reason: string) => {
-      try {
-        const before = pipPresented.value
-        pipPresented.setValue(show)
-        record("pip.request=" + show + " previous=" + before + " reason=" + reason + " current=" + pipPresented.value)
-      } catch (error) {
-        record("pip.request.error=" + String(error))
-      }
-    }
-    setPiP = control
+    const timer = setInterval(() => {
+      setMessage(pip.lastError ? pip.lastError :
+        pip.isActive ? "画中画运行中" :
+        pip.isPossible ? "跨 App 视频画中画已就绪" : "等待视频画中画就绪")
+    }, 1000)
     return () => {
+      clearInterval(timer)
       record("page.unmount")
-      if (setPiP === control) setPiP = undefined
     }
   }, [])
-
-  function stop() {
-    record("user.stop")
-    ending = true
-    requestPiP(false, "user.stop")
-    dismiss()
-  }
-
-  async function minimize() {
-    try {
-      record("minimize.request")
-      const minimized = await Script.minimize()
-      record("minimize.result=" + minimized)
-      if (!minimized) {
-        setMessage("最小化未成功，请检查是否启用了多窗口模式")
-      }
-    } catch (error) {
-      record("minimize.error=" + String(error))
-      setMessage("最小化失败：" + String(error))
-    }
-  }
-
   return <NavigationStack>
-    <VStack spacing={20} padding={24} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-      navigationTitle="StayOn"
-      navigationBarTitleDisplayMode="inline"
-      pip={{
-        isPresented: pipPresented,
-        maximumUpdatesPerSecond: 1,
-        content: <PiPContent />
-      }}
-    >
+    <VStack spacing={18} padding={24}
+      frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      navigationTitle="StayOn" navigationBarTitleDisplayMode="inline">
       <Spacer />
-      <Image systemName="power.circle.fill" font={96} foregroundStyle="green" />
+      <Image systemName="power.circle.fill" font={88} foregroundStyle="green" />
       <Text font="title" fontWeight="semibold">常亮已开启</Text>
-      <Text font="subheadline" foregroundStyle="secondaryLabel">Scripting 内使用原生 Wake Lock</Text>
-      <VStack spacing={12} padding={16} frame={{ maxWidth: "infinity" }}>
-        <HStack>
-          <Image systemName="iphone" foregroundStyle="green" />
-          <Text>应用内常亮</Text>
-          <Spacer />
-          <Text foregroundStyle="secondaryLabel">无浮窗</Text>
-        </HStack>
-        <HStack>
-          <Image systemName="pip" foregroundStyle="green" />
-          <Text>跨 App 常亮</Text>
-          <Spacer />
-          <Text foregroundStyle="secondaryLabel">自动切换</Text>
-        </HStack>
-        <Text font="caption" foregroundStyle="secondaryLabel">{message}</Text>
-      </VStack>
+      <Text font="subheadline" foregroundStyle="secondaryLabel">应用内使用 Wake Lock</Text>
+      <AVPlayerView player={player} pipStatus={pipStatus}
+        renderingMode="layer" pictureInPictureController={pip}
+        frame={{ width: 160, height: 90 }} />
+      <Text font="caption" foregroundStyle="secondaryLabel">{message}</Text>
+      <Text font="caption" foregroundStyle="secondaryLabel">跨 App 使用无声循环视频</Text>
       <Spacer />
-      {canMinimize ? <Button title="最小化" action={() => { void minimize() }} buttonStyle="borderedProminent" frame={{ maxWidth: "infinity" }} /> : <Text font="caption" foregroundStyle="secondaryLabel">当前环境不支持脚本最小化</Text>}
-      <Button title="停止常亮" action={stop} buttonStyle="bordered" />
+      {canMinimize ? <Button title="最小化" action={() => {
+        void Script.minimize().then(ok => record("minimize.result=" + ok))
+      }} buttonStyle="borderedProminent" /> : <Text>当前环境不支持最小化</Text>}
+      <Button title={stopping ? "正在停止" : "停止常亮"} action={() => {
+        if (stopping) return
+        setStopping(true)
+        void shutdown().then(dismiss).catch(e => {
+          record("stop.error=" + String(e))
+          setStopping(false)
+        })
+      }} buttonStyle="bordered" />
       <Text font="caption2" foregroundStyle="secondaryLabel">StayOn {VERSION}</Text>
     </VStack>
   </NavigationStack>
 }
 
 async function main() {
-  let original: boolean | undefined
+  let originalWake: boolean | undefined
+  let player: AVPlayer | undefined
+  let pip: VideoPictureInPictureController | undefined
+  let phase: Phase = "active"
+  let ending = false
+  let pending = false
+  let listening = false
   let removeMinimize: (() => void) | undefined
   let removeResume: (() => void) | undefined
-  let listening = false
-  const ensureWakeLock = () => {
-    try {
-      Device.setWakeLockEnabled(true)
-    } catch (error) {
-      record("wake.error=" + String(error))
-    }
+  let restoreAudio: (() => Promise<void>) | undefined
+  let stopped = Promise.resolve()
+  let resolveStopped: (() => void) | undefined
+  function snapshot() {
+    return " phase=" + phase + " possible=" + pip?.isPossible +
+      " active=" + pip?.isActive + " suspended=" + pip?.isSuspended +
+      " playing=" + player?.timeControlStatus + " error=" + pip?.lastError
   }
-  const sceneChanged = (next: "active" | "inactive" | "background") => {
+  function start(reason: string) {
+    if (ending || phase === "active" || !pip || pending || pip.isActive) return
+    if (!pip.isPossible) { record("pip.notPossible " + reason + snapshot()); return }
+    pending = true
+    stopped = new Promise<void>(resolve => { resolveStopped = resolve })
+    const accepted = pip.start()
+    record("pip.start reason=" + reason + " accepted=" + accepted + snapshot())
+    if (!accepted) { pending = false; resolveStopped?.(); resolveStopped = undefined }
+  }
+  function stop(reason: string) {
+    if (!pip || !pending && !pip.isActive) return
+    record("pip.stop reason=" + reason + snapshot())
+    pip.stop()
+  }
+  async function shutdown() {
+    ending = true
+    stop("shutdown")
+    // Keep the player and source mounted until native PiP stops.
+    await Promise.race([stopped, new Promise<void>(r => setTimeout(r, 1800))])
+    if (pip?.isActive || pending) record("pip.stop.timeout" + snapshot())
+  }
+  function sceneChanged(next: Phase) {
+    const previous = phase
     phase = next
-    record("scene." + next)
-    if (next === "background") {
-      inBackground = true
-      requestPiP(true, "scene.background")
-    } else if (next === "active") {
-      inBackground = false
-      ensureWakeLock()
-      requestPiP(false, "scene.active")
+    record("scene." + next + snapshot())
+    if (next === "active") {
+      Device.setWakeLockEnabled(true)
+      stop("scene.active")
+    } else if (next === "inactive" && previous === "active") {
+      // Start while the application is leaving the foreground,
+      // before the original video layer may become unavailable.
+      start("scene.inactive")
+    } else if (next === "background") {
+      start("scene.background")
     }
   }
   try {
-    original = await Device.isWakeLockEnabled
-    record("start version=" + VERSION + " env=" + Script.env + " originalWake=" + original)
+    originalWake = await Device.isWakeLockEnabled
     Device.setWakeLockEnabled(true)
-    record("wake.enabled=" + await Device.isWakeLockEnabled)
+    record("start version=" + VERSION + " wake=" + await Device.isWakeLockEnabled)
+    if (!VideoPictureInPictureController.isSupported()) throw Error("系统不支持视频画中画")
+    player = new AVPlayer()
+    pip = new VideoPictureInPictureController()
+    const media = player
+    const native = pip
+    native.onStateChanged = state => {
+      record("pip." + state + snapshot())
+      if (state === "didStart") {
+        pending = false
+        if (phase === "active" || ending) stop("lateStart")
+      } else if (state === "didStop" || state === "failedToStart") {
+        pending = false
+        resolveStopped?.()
+        resolveStopped = undefined
+      }
+    }
+    native.onPossibleChanged = possible => {
+      record("pip.possible=" + possible + snapshot())
+      if (possible && phase === "background") start("possibleChanged")
+    }
+    const originalCategory = await SharedAudioSession.category
+    const originalOptions = await SharedAudioSession.categoryOptions
+    const originalMode = await SharedAudioSession.mode
+    restoreAudio = async () => {
+      // Do not deactivate the app-wide audio session: other scripts may own it.
+      const category = await SharedAudioSession.category
+      const options = await SharedAudioSession.categoryOptions
+      if (category === "playback" && options.length === 1 && options.includes("mixWithOthers")) {
+        await SharedAudioSession.setCategory(originalCategory, originalOptions)
+        await SharedAudioSession.setMode(originalMode)
+        record("audio.configuration.restored")
+      } else record("audio.configuration.changedByOtherOwner")
+    }
+    await SharedAudioSession.setCategory("playback", ["mixWithOthers"])
+    await SharedAudioSession.setActive(true)
+    record("audio.playback.mixWithOthers")
+    media.volume = 0
+    media.numberOfLoops = -1
+    media.onReadyToPlay = () => {
+      if (!ending) record("video.ready play=" + media.play())
+    }
+    media.onTimeControlStatusChanged = status => record("video." + status)
+    media.onError = message => record("video.error=" + message)
+    if (!media.setSource(Script.directory + "/awake.mp4")) throw Error("本地视频加载失败")
     AppEvents.scenePhase.addListener(sceneChanged)
     listening = true
     if (Script.supportsMinimization()) {
       Script.enableMinimize()
-      removeMinimize = Script.onMinimize(() => {
-        record("script.minimized")
-        ensureWakeLock()
-      })
+      removeMinimize = Script.onMinimize(() => record("script.minimized" + snapshot()))
       removeResume = Script.onResume(() => {
-        record("script.resumed")
-        ensureWakeLock()
-        if (!inBackground && phase === "active") requestPiP(false, "script.resumed")
+        record("script.resumed" + snapshot())
+        if (phase === "active") stop("script.resumed")
       })
     }
     await Navigation.present({
-      element: <Page />,
-      modalPresentationStyle: "fullScreen",
-      swipeBackBehavior: "minimize",
+      element: <Page player={media} pip={native} shutdown={shutdown} />,
+      modalPresentationStyle: "fullScreen", swipeBackBehavior: "minimize",
     })
+  } catch (error) {
+    record("fatal=" + String(error))
   } finally {
-    record("script.finally")
-    ending = true
-    requestPiP(false, "script.finally")
+    await shutdown()
     if (listening) AppEvents.scenePhase.removeListener(sceneChanged)
     removeMinimize?.()
     removeResume?.()
-    try {
-      if (original !== undefined) {
-        Device.setWakeLockEnabled(original)
-        record("wake.restored=" + await Device.isWakeLockEnabled)
-      }
-    } finally {
-      await writes
-      Script.exit()
+    if (pip) {
+      pip.onStateChanged = null
+      pip.onPossibleChanged = null
+      pip.dispose()
     }
+    if (player) { player.stop(); player.dispose() }
+    try { await restoreAudio?.() } catch (e) { record("audio.restore.error=" + String(e)) }
+    if (originalWake !== undefined) {
+      Device.setWakeLockEnabled(originalWake)
+      record("wake.restored=" + await Device.isWakeLockEnabled)
+    }
+    await writes
+    Script.exit()
   }
 }
 
