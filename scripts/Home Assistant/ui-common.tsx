@@ -2,7 +2,7 @@ import {HStack,VStack,Spacer,Text,ProgressView,Image,Button,Rectangle} from "scr
 export const uiRuntime={operation:false};
 export const errorText=(e:any)=>String(e?.message||e);
 // One semantic palette; contrast is designed independently for light and dark appearance.
-const adaptive=(light:string,dark:string)=>({light,dark});
+const adaptive=(light:`#${string}`,dark:`#${string}`):{light:`#${string}`;dark:`#${string}`}=>({light,dark});
 export const ui={
  canvas:adaptive("#F2F4F7","#101318"),surface:adaptive("#FFFFFF","#1C222B"),raised:adaptive("#F2F5F8","#282F39"),ink:adaptive("#17212B","#F1F5F9"),muted:adaptive("#5B6B7C","#A8B5C5"),subtle:adaptive("#647284","#8C9BAC"),accent:adaptive("#176B68","#64D9C7"),accentBg:adaptive("#DFEFEC","#203C3A"),ok:adaptive("#16734F","#76DBA8"),okBg:adaptive("#E2F2E9","#203C31"),warn:adaptive("#986000","#F3BE6D"),warnBg:adaptive("#FFF0D9","#413323"),danger:adaptive("#B64141","#FF9696"),dangerBg:adaptive("#FBE7E7","#492B30"),blue:adaptive("#2C62A4","#8DBAFF"),blueBg:adaptive("#E5EDF9","#28384E"),purple:adaptive("#6E54A7","#C0A9F6"),purpleBg:adaptive("#EFE9FA","#392E4C"),neutralBg:adaptive("#E9EDF1","#303945")
 };
