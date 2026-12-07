@@ -1,4 +1,4 @@
-# ScriptingPlus Local 1.0.8
+# ScriptingPlus Local 1.0.9
 
 Independent LAN MCP server derived from ScriptingPlus 1.4.4. The original OpenAI Tunnel project is unchanged. index.tsx retains the upstream core with Local-specific deployment and archive safety fixes; local.tsx is the HTTP transport and UI. No OpenAI API calls are made by the local entry point.
 
@@ -52,3 +52,9 @@ Management scripting_run retains legacy string query_parameters and accepts opti
 All four ZIP extraction paths now use the same bounded native Archive.extractZip implementation (PRO) as Tunnel when present. Missing native API retains legacy FileManager.unzip; a native failure is never retried with legacy extraction. Existing ZIP admission checks, staging, snapshots, stale-preview checks and rollback remain. Native ZIP creation remains unchanged. Local self-test also checks the new status fields, run schema, read-only/session/protected-project and typed GitHub denial, and structure-only scope.
 
 No device connection or installed-script changes were made for this release. Local-specific HTTP integration and native device acceptance remain pending. Regression tests are repository-only and excluded from the installation package.
+
+## 1.0.9 focused post-acceptance fixes
+
+Project creation now returns created=true and directory_created=true after successful verification. The legacy copied=true for ZIP creation and target_exists/target_kind for the source path are unchanged; tool descriptions and schemas explain how to interpret these flags. No transport, permission, keeper, protocol-version, tool count or archive transaction changes.
+
+Session timeout remains 100–30000 ms (default 30000), including compile/startup, registration, queueing and reply. Native call failures report an allowlisted documented error.code, or SCRIPTINGPLUS_SESSION_UNKNOWN if absent or unrecognized, plus elapsed_ms and budget_ms in the existing MCP error text. Arbitrary native/handler messages are not echoed. Timing cannot identify the phase at which a timeout occurred; accepted work may still be running. No automatic retry or fallback, and no claim that intermittent cold-start timeouts are fixed. Actual native error-code delivery and device regression remain pending.

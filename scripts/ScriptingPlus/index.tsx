@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.7"
+const VERSION = "1.5.8"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -351,7 +351,7 @@ const SCRIPTING_EDIT_TOOL = {
 
 const SCRIPTING_RUN_TOOL = {
   description:
-    "Run a project with Script.run (default single_mode=true), or explicitly call a ScriptSession service without restarting it. For typed run arguments use query_parameters_json; legacy query_parameters remains string-only. Control projects are blocked. Session calls may start a service and a timeout does not undo work.",
+    "Run a project with Script.run (default single_mode=true), or explicitly call a ScriptSession service without restarting it. For typed run arguments use query_parameters_json; legacy query_parameters remains string-only. Control projects are blocked. Session calls may start a service; the deadline includes compilation, startup, registration, queueing and reply. A timeout does not undo work. Native failures report documented error codes when available, otherwise SCRIPTINGPLUS_SESSION_UNKNOWN, with elapsed and budget milliseconds; no retry.",
   inputSchema: {
     type: "object",
     properties: {
@@ -363,7 +363,7 @@ const SCRIPTING_RUN_TOOL = {
       query_parameters_json: { type: "string", description: "JSON object for typed Script.run parameters; mutually exclusive with query_parameters." },
       mode: { type: "string", enum: ["run", "session"] },
       session_message_json: { type: "string", description: "JSON message for mode=session; maximum 64 KiB." },
-      session_timeout_ms: { type: "integer", minimum: 100, maximum: 30000 },
+      session_timeout_ms: { type: "integer", minimum: 100, maximum: 30000, description: "Total native deadline including compile/startup, registration, queueing and reply; default 30000. Timeout does not cancel accepted work." },
       single_mode: { type: "boolean" },
     },
     required: ["project"],
@@ -538,7 +538,7 @@ const SCRIPTING_HASH_TOOL = {
 
 const SCRIPTING_CHANGE_PREVIEW_TOOL = {
   description:
-    "Preview one controlled filesystem mutation inside an existing Scripting project. Supports create, replace, create_directory, delete, move, or copy_file. This tool never mutates files; apply the returned preview_id with scripting_change_apply.",
+    "Preview one controlled filesystem mutation inside an existing Scripting project. Supports create, replace, create_directory, delete, move, or copy_file. This tool never mutates files; apply the returned preview_id with scripting_change_apply. target_exists and target_kind describe path, not destination_path.",
   inputSchema: {
     type: "object",
     properties: {
@@ -561,8 +561,8 @@ const SCRIPTING_CHANGE_PREVIEW_TOOL = {
       project: { type: "string" },
       path: { type: "string" },
       destination_path: { type: "string" },
-      target_exists: { type: "boolean" },
-      target_kind: { type: "string" },
+      target_exists: { type: "boolean", description: "Existence of path before apply; for move, copy_file, zip and unzip this is the source, not destination_path." },
+      target_kind: { type: "string", description: "Kind of path before apply; for move, copy_file, zip and unzip this is the source kind." },
       old_size_bytes: { type: "integer" },
       new_size_bytes: { type: "integer" },
       expires_at: { type: "string" },
@@ -588,7 +588,7 @@ const SCRIPTING_CHANGE_PREVIEW_TOOL = {
 
 const SCRIPTING_MOVE_PREVIEW_TOOL = {
   description:
-    "Preview moving or renaming one file or directory inside an existing Scripting project. This tool never mutates files; apply the returned preview_id with scripting_change_apply.",
+    "Preview moving or renaming one file or directory inside an existing Scripting project. This tool never mutates files; apply the returned preview_id with scripting_change_apply. target_exists and target_kind describe the source path, not destination_path.",
   inputSchema: {
     type: "object",
     properties: {
@@ -605,7 +605,7 @@ const SCRIPTING_MOVE_PREVIEW_TOOL = {
 
 const SCRIPTING_COPY_FILE_PREVIEW_TOOL = {
   description:
-    "Preview copying one regular file inside an existing Scripting project. This tool never mutates files; apply the returned preview_id with scripting_change_apply.",
+    "Preview copying one regular file inside an existing Scripting project. This tool never mutates files; apply the returned preview_id with scripting_change_apply. target_exists and target_kind describe the source path, not destination_path.",
   inputSchema: {
     type: "object",
     properties: {
@@ -622,7 +622,7 @@ const SCRIPTING_COPY_FILE_PREVIEW_TOOL = {
 
 const SCRIPTING_ZIP_PREVIEW_TOOL = {
   description:
-    "Preview creation of a ZIP archive from one file or directory inside an existing Scripting project. Source content is snapshotted and revalidated before apply.",
+    "Preview creation of a ZIP archive from one file or directory inside an existing Scripting project. Source content is snapshotted and revalidated before apply. target_exists and target_kind describe the source path, not destination_path.",
   inputSchema: {
     type: "object",
     properties: {
@@ -640,7 +640,7 @@ const SCRIPTING_ZIP_PREVIEW_TOOL = {
 
 const SCRIPTING_UNZIP_PREVIEW_TOOL = {
   description:
-    "Preview extraction of one validated ZIP archive into a new directory inside an existing Scripting project. Archive paths, entry count, size, encryption, ZIP64, and symbolic-link metadata are checked before apply.",
+    "Preview extraction of one validated ZIP archive into a new directory inside an existing Scripting project. Archive paths, entry count, size, encryption, ZIP64, and symbolic-link metadata are checked before apply. target_exists and target_kind describe the source path, not destination_path.",
   inputSchema: {
     type: "object",
     properties: {
@@ -700,7 +700,7 @@ const SCRIPTING_COMPRESSED_REPLACE_PREVIEW_TOOL = {
 
 const SCRIPTING_CHANGE_APPLY_TOOL = {
   description:
-    "Apply one unexpired change preview. Revalidates paths and snapshots; consumes the preview once. Ordinary directory deletion requires emptiness; explicit project deletion may remove an entire project. Control project mutations are rejected.",
+    "Apply one unexpired change preview. Revalidates paths and snapshots; consumes the preview once. Ordinary directory deletion requires emptiness; explicit project deletion may remove an entire project. Control project mutations are rejected. Interpret result flags together with operation: create_project sets created and directory_created; zip retains legacy copied=true.",
   inputSchema: {
     type: "object",
     properties: {
@@ -724,7 +724,7 @@ const SCRIPTING_CHANGE_APPLY_TOOL = {
       directory_created: { type: "boolean" },
       deleted: { type: "boolean" },
       moved: { type: "boolean" },
-      copied: { type: "boolean" },
+      copied: { type: "boolean", description: "Legacy flag: true for copy/clone and ZIP creation. Interpret together with operation; ZIP is not a byte-for-byte copy." },
       destination_path: { type: "string" },
       warning: { type: "string" },
     },
@@ -2629,6 +2629,40 @@ function checkRunParameterKeys(parameters: Record<string, unknown>): void {
   }
 }
 
+// Preserve only documented native codes, never infer a code from message text.
+function sessionCallError(error: unknown, elapsedMs: number, timeoutMs: number): Error {
+  const descriptions: Record<string, string> = {
+    SCRIPT_SESSION_SERVER_NOT_REGISTERED: "Running script has not registered a public session.",
+    SCRIPT_SESSION_START_FAILED: "Session startup or registration failed.",
+    SCRIPT_SESSION_SCRIPT_NOT_FOUND: "Session target script was not found.",
+    SCRIPT_SESSION_CLOSED: "Session closed before reply.",
+    SCRIPT_SESSION_TIMEOUT: "Session deadline expired; startup, registration, queueing and handler time share this budget. Accepted work may still run.",
+    SCRIPT_SESSION_HANDLER_FAILED: "Session handler failed.",
+    SCRIPT_SESSION_INVALID_DATA: "Session data was rejected.",
+    SCRIPT_SESSION_BUSY: "Native session is busy or reached its request limit.",
+    SCRIPT_SESSION_SELF_CALL: "A serial service cannot call itself.",
+    SCRIPT_INVOCATION_BLOCKED: "Script invocation was blocked by host permission policy.",
+    SCRIPT_SESSION_UNAVAILABLE: "Native session is unavailable.",
+    SCRIPT_SESSION_NOT_FOUND: "Native session was not found.",
+    SCRIPT_SESSION_INVALID_HANDLER: "Native session handler is invalid.",
+    ERR_PRO_REQUIRED: "Native operation requires PRO.",
+  }
+  let nativeCode: unknown
+  try {
+    if (error !== null && (typeof error === "object" || typeof error === "function")) {
+      nativeCode = (error as { code?: unknown }).code
+    }
+  } catch {}
+  const known = typeof nativeCode === "string" && Object.prototype.hasOwnProperty.call(descriptions, nativeCode)
+  const code = known ? nativeCode as string : "SCRIPTINGPLUS_SESSION_UNKNOWN"
+  const description = known ? descriptions[code] : "Native session failed without a recognized error code."
+  // Do not echo arbitrary native/handler messages, which may contain secrets.
+  // Timing is observational only; it cannot identify the phase that timed out.
+  return new Error("[" + code + "] " + description +
+    " elapsed_ms=" + Math.max(0, elapsedMs) + " budget_ms=" + timeoutMs +
+    ". No automatic retry; do not assume work was cancelled.")
+}
+
 async function scriptingRunPayload(args: Record<string, any>): Promise<Record<string, any>> {
   const project = typeof args.project === "string" ? args.project : ""
   const projectError = validateProjectName(project)
@@ -2653,7 +2687,12 @@ async function scriptingRunPayload(args: Record<string, any>): Promise<Record<st
       throw new Error("session_timeout_ms must be an integer from 100 to 30000")
     }
     await resolveExistingProject(project)
-    result = await ScriptSession.call({ name: project, message, timeout })
+    const startedAt = Date.now()
+    try {
+      result = await ScriptSession.call({ name: project, message, timeout })
+    } catch (error) {
+      throw sessionCallError(error, Date.now() - startedAt, timeout)
+    }
   } else {
     if (args.session_message_json !== undefined || args.session_timeout_ms !== undefined) {
       throw new Error("session parameters require mode=session")
@@ -2996,7 +3035,7 @@ async function applyProjectPreview(previewId: string, preview: PendingChangePrev
     }
     return {
       ok: true, preview_id: previewId, operation, project: preview.project, path: "",
-      size_bytes: preview.newSizeBytes, created: false, replaced: false, directory_created: true,
+      size_bytes: preview.newSizeBytes, created: true, replaced: false, directory_created: true,
       deleted: false, moved: false, copied: false, destination_path: "",
     }
   }

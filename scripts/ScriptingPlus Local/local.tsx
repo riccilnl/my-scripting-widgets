@@ -1,6 +1,6 @@
 import { Button, Circle, HStack, Image, Navigation, NavigationStack, RoundedRectangle, ScrollView, Spacer, Text, TextField, VStack, useState, useEffect, Script, Device, fetch, AppEvents } from "scripting"
 
-const VERSION = "1.0.8"
+const VERSION = "1.0.9"
 const KEY = "scriptingplus_local_bearer_v1"
 const PORT_KEY = "scriptingplus_local_port_v1"
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]

@@ -1,4 +1,4 @@
-# ScriptingPlus 1.5.7
+# ScriptingPlus 1.5.8
 
 ScriptingPlus is a low-frequency project control plane for Scripting on iPhone. It is not a remote IDE.
 
@@ -101,3 +101,9 @@ The 19 tool names, transport, background keeper, legacy string query parameters 
 For a project that explicitly exposes ScriptSession.serve, use mode=session with session_message_json (any valid JSON value) and optional session_timeout_ms (100–30000, default 30000). This invokes the native public service API; it may cold-start a target with the host's permission decisions. It never falls back to Script.run or automatically retries. A timeout does not undo accepted work. Control projects remain blocked. Legacy callers can continue using the previous schema; clients may need to refresh their tool schemas to discover optional fields.
 
 The existing ZIP header checks, extracted snapshot checks and transaction/rollback code remain in place. On hosts exposing Archive.extractZip (PRO), the four extraction paths now use its native per-entry, total expansion and entry-count limits; the destination must not already exist. Hosts lacking that API use the previous FileManager.unzip path. A native extraction failure is never retried with the legacy extractor. The previous ZIP creation API remains unchanged. Native extraction and adversarial archive tests on hardware are still pending; this change is not a claim of native security acceptance. No native SDK declarations were synced from the phone. Scripting-cli type checking and actual host/session/Tunnel acceptance remain pending. The test harness is excluded from the installation package.
+
+## 1.5.8 focused post-acceptance fixes
+
+Project creation now returns created=true and directory_created=true after successful verification. The legacy copied=true for ZIP creation and target_exists/target_kind for the source path are unchanged; tool descriptions and schemas explain how to interpret these flags. No transport, permission, keeper, protocol-version, tool count or archive transaction changes.
+
+Session timeout remains 100–30000 ms (default 30000), including compile/startup, registration, queueing and reply. Native call failures report an allowlisted documented error.code, or SCRIPTINGPLUS_SESSION_UNKNOWN if absent or unrecognized, plus elapsed_ms and budget_ms in the existing MCP error text. Arbitrary native/handler messages are not echoed. Timing cannot identify the phase at which a timeout occurred; accepted work may still be running. No automatic retry or fallback, and no claim that intermittent cold-start timeouts are fixed. Actual native error-code delivery and device regression remain pending.

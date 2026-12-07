@@ -7,10 +7,10 @@ const ts = require(process.env.TYPESCRIPT_MODULE || "typescript");
 const source = fs.readFileSync(path.join(__dirname, "../index.tsx"), "utf8");
 const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, strict: true };
 const parsed = ts.createSourceFile("index.tsx", source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
-const functionNames = new Set(["isPlainObject", "controlProject", "runResultType", "serializeRunResult", "hostVersionField", "sessionCallAvailable", "nativeArchiveExtractAvailable", "extractVerifiedZip", "scriptingStatusPayload", "parseRunJson", "checkRunParameterKeys", "scriptingRunPayload"]);
+const functionNames = new Set(["isPlainObject", "controlProject", "runResultType", "serializeRunResult", "hostVersionField", "sessionCallAvailable", "nativeArchiveExtractAvailable", "extractVerifiedZip", "scriptingStatusPayload", "parseRunJson", "checkRunParameterKeys", "sessionCallError", "scriptingRunPayload"]);
 const constants = new Set(["VERSION", "TUNNEL_WIRE_VERSION", "MAX_RUN_QUERY_PARAMETERS", "MAX_RUN_RESULT_BYTES", "MAX_RUN_JSON_BYTES", "MAX_RUN_JSON_DEPTH", "MAX_ARCHIVE_ENTRIES", "MAX_ARCHIVE_UNCOMPRESSED_BYTES", "SCRIPTING_RUN_TOOL", "SCRIPTING_STATUS_TOOL", "SCRIPTING_VALIDATE_TOOL"]);
 const selected = parsed.statements.filter(n => ts.isFunctionDeclaration(n) && n.name && functionNames.has(n.name.text) || ts.isVariableStatement(n) && n.declarationList.declarations.some(d => constants.has(d.name.getText(parsed)))).map(n=>n.getText(parsed)).join("\n");
-const compiled = ts.transpileModule(selected + "\nmodule.exports = { scriptingRunPayload, scriptingStatusPayload, parseRunJson, extractVerifiedZip, SCRIPTING_RUN_TOOL, SCRIPTING_STATUS_TOOL, SCRIPTING_VALIDATE_TOOL };", { compilerOptions: options, reportDiagnostics: true });
+const compiled = ts.transpileModule(selected + "\nmodule.exports = { scriptingRunPayload, scriptingStatusPayload, parseRunJson, extractVerifiedZip, sessionCallError, SCRIPTING_RUN_TOOL, SCRIPTING_STATUS_TOOL, SCRIPTING_VALIDATE_TOOL };", { compilerOptions: options, reportDiagnostics: true });
 assert.equal(compiled.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
 function harness({oldHost=false, sessionFailure=false, archiveFailure=false, stageExists=false, stageLink=false, missingAfterExtract=false}={}) {
   const calls=[];
@@ -32,7 +32,7 @@ function harness({oldHost=false, sessionFailure=false, archiveFailure=false, sta
     stopRequested:false, running:true, starting:false, controlConnectionHealthy:()=>true, keeperHealthy:()=>true,connectionEvents:[],
   };
   if(!oldHost)ctx.Archive={extractZip:async o=>{calls.push(["archive",o]);if(archiveFailure)throw Error("native archive rejected");exists=!missingAfterExtract;}};
-  if(!oldHost)ctx.ScriptSession={call:async o=>{calls.push(["session",o]);if(sessionFailure)throw Error("native failure");return {reply:o.message};}};
+  if(!oldHost)ctx.ScriptSession={call:async o=>{calls.push(["session",o]);if(sessionFailure)throw sessionFailure===true?Error("native failure"):sessionFailure;return {reply:o.message};}};
   vm.runInNewContext(compiled.outputText,ctx);
   return {...module.exports,calls};
 }
@@ -83,7 +83,7 @@ test("session calls native service without Script.run fallback",async()=>{
 });
 test("session failure is not replayed",async()=>{
   const h=harness({sessionFailure:true});
-  await assert.rejects(h.scriptingRunPayload({project:"Example",mode:"session",session_message_json:"null"}),/native failure/);
+  await assert.rejects(h.scriptingRunPayload({project:"Example",mode:"session",session_message_json:"null"}),/SCRIPTINGPLUS_SESSION_UNKNOWN/);
   assert.deepEqual(h.calls.map(c=>c[0]),["resolve","session"]);assert.equal(h.calls[1][1].timeout,30000);
 });
 test("old host still runs legacy calls, unavailable session fails before invocation",async()=>{
@@ -172,4 +172,51 @@ test("all four extraction call sites retain prior metadata validation and use sh
   assert.equal((source.match(/await FileManager\.unzip\(/g)||[]).length,1);
   assert.ok(source.includes("const inspected = inspectZipArchive(archiveBytes)"));
   assert.ok(source.includes("const inspected = inspectZipArchive(currentBytes)"));
+});
+
+
+test("native session error code and timeout diagnostics are preserved without replay or secret echo",async()=>{
+  const h=harness({sessionFailure:{code:"SCRIPT_SESSION_TIMEOUT",message:"secret should never be returned"}});
+  await assert.rejects(h.scriptingRunPayload({project:"Example",mode:"session",session_message_json:"null",session_timeout_ms:1000}),e=>{
+    assert.match(e.message,/\[SCRIPT_SESSION_TIMEOUT\]/);
+    assert.match(e.message,/elapsed_ms=\d+ budget_ms=1000/);
+    assert.match(e.message,/Accepted work may still run/);
+    assert.ok(!e.message.includes("secret"));
+    return true;
+  });
+  assert.deepEqual(h.calls.map(c=>c[0]),["resolve","session"]);
+  const fn=h.sessionCallError;
+  for(const code of ["SCRIPT_SESSION_SERVER_NOT_REGISTERED","SCRIPT_SESSION_START_FAILED","SCRIPT_SESSION_CLOSED","SCRIPT_SESSION_HANDLER_FAILED","SCRIPT_SESSION_INVALID_DATA","SCRIPT_SESSION_BUSY","SCRIPT_SESSION_SELF_CALL","SCRIPT_INVOCATION_BLOCKED","SCRIPT_SESSION_SCRIPT_NOT_FOUND"]){
+    assert.ok(fn({code},12,30000).message.startsWith("["+code+"]"));
+  }
+  for(const e of [null,"SCRIPT_SESSION_TIMEOUT",{code:"unknown"},{code:"constructor"},{get code(){throw Error("secret")}}]){
+    assert.match(fn(e,0,30000).message,/^\[SCRIPTINGPLUS_SESSION_UNKNOWN\]/);
+  }
+});
+test("create_project success flags verified in actual branch; legacy ZIP flags and source semantics retained",async()=>{
+  const apply=parsed.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==="applyProjectPreview");
+  const create=apply.body.statements.find(n=>ts.isIfStatement(n)&&n.expression.getText(parsed)==='operation === "create_project"');
+  assert.ok(create);
+  const code=ts.transpileModule("async function createFixture(previewId, preview, projectPath, root, operation)"+create.thenStatement.getText(parsed)+"\nmodule.exports=createFixture;",{compilerOptions:options}).outputText;
+  const module={exports:{}};
+  const paths=new Map();
+  const files=new Map();
+  const fsMock={
+    exists:async p=>paths.has(p)||files.has(p),
+    isDirectory:async p=>paths.has(p),
+    isLink:async()=>false,
+    isFile:async p=>files.has(p),
+    createDirectory:async p=>{paths.set(p,true)},
+    readAsString:async p=>files.get(p),
+    rename:async (a,b)=>{paths.delete(a);paths.set(b,true);for(const [k,v] of [...files])if(k.startsWith(a+"/")){files.delete(k);files.set(b+k.slice(a.length),v);}},
+    remove:async p=>{paths.delete(p)}
+  };
+  vm.runInNewContext(code,{module,FileManager:fsMock,Path:{join:(a,b)=>a+"/"+b},pendingChangePreviews:new Map([["p",true]]),stagingProjectPath:()=>"/root/stage",populateSeedDirectory:async (stage,seed)=>{for(const f of seed)files.set(stage+"/"+f.relativePath,f.content)}});
+  const seed=[{relativePath:"index.tsx",content:"test"}];
+  const result=await module.exports("p",{project:"test",projectSeedFiles:seed,newSizeBytes:4},"/root/test","/root","create_project");
+  assert.equal(result.created,true);assert.equal(result.directory_created,true);assert.equal(files.get("/root/test/index.tsx"),"test");
+  const schemaText=source.match(/const SCRIPTING_CHANGE_PREVIEW_TOOL = \{[\s\S]*?const SCRIPTING_MOVE_PREVIEW_TOOL/)[0];
+  assert.match(schemaText,/Existence of path before apply/);
+  assert.match(source,/copied: true, destination_path: preview.destinationPath/);
+  assert.match(source,/zip retains legacy copied=true/);
 });
