@@ -1,4 +1,4 @@
-# ScriptingPlus 1.5.0
+# ScriptingPlus 1.5.7
 
 ScriptingPlus is a low-frequency project control plane for Scripting on iPhone. It is not a remote IDE.
 
@@ -90,3 +90,14 @@ Declare the existing GitHub preview SHA and existence fields (`githubExpectedSha
 ## 1.5.6 BackgroundKeeper recovery and diagnostics
 
 Serialize native keeper observations, acquisition and release. Check every 5 seconds while the runtime executes, recheck on scene/scheduler resume, retry a freshly observed inactive keeper at most every 15 seconds, and do not attempt to restart during an active audio interruption or against a background resume-not-permitted state. Stale samples older than 15 seconds no longer report a confirmed active keeper. A stalled native operation is logged once rather than overlapped. The persistent 48-event ring now records measured heartbeat gaps, scene phase, allowlisted native keeper state, ownership, activity, failure reason, and the age of the observation; the first fresh sample after a gap is recorded separately. No credentials, URLs or raw failure messages enter these records. Tunnel polling, authorization and transactions remain unchanged. Source-level keeper simulation passed 14 cases, and isolated native state/diagnostic verification passed 7 checks on the phone without acquiring a second audio keeper. Test fixture removed. A scheduler gap is not proof of the exact OS/audio cause; recovery cannot execute while iOS suspends the runtime, and stalled native calls cannot safely be overlapped. Real locked-screen/other-app long-duration acceptance remains pending.
+
+
+## 1.5.7 native API compatibility
+
+The 19 tool names, transport, background keeper, legacy string query parameters and @github compatibility route are unchanged. `scripting_status` adds host App version/build, OS version ScriptSession.call availability and native Archive.extractZip availability (empty version strings when unavailable; availability is not permission or runtime acceptance). `scripting_validate` explicitly reports structure_only, not TypeScript compilation.
+
+`scripting_run` accepts optional `query_parameters_json` (a JSON object, mutually exclusive with legacy string query_parameters). The typed path is bounded to 64 KiB, 50 top-level keys and depth 32; non-finite numbers and reserved property names are rejected. `@github` retains its string-only compatibility contract.
+
+For a project that explicitly exposes ScriptSession.serve, use mode=session with session_message_json (any valid JSON value) and optional session_timeout_ms (100–30000, default 30000). This invokes the native public service API; it may cold-start a target with the host's permission decisions. It never falls back to Script.run or automatically retries. A timeout does not undo accepted work. Control projects remain blocked. Legacy callers can continue using the previous schema; clients may need to refresh their tool schemas to discover optional fields.
+
+The existing ZIP header checks, extracted snapshot checks and transaction/rollback code remain in place. On hosts exposing Archive.extractZip (PRO), the four extraction paths now use its native per-entry, total expansion and entry-count limits; the destination must not already exist. Hosts lacking that API use the previous FileManager.unzip path. A native extraction failure is never retried with the legacy extractor. The previous ZIP creation API remains unchanged. Native extraction and adversarial archive tests on hardware are still pending; this change is not a claim of native security acceptance. No native SDK declarations were synced from the phone. Scripting-cli type checking and actual host/session/Tunnel acceptance remain pending. The test harness is excluded from the installation package.
