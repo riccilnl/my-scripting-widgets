@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.17.6
+ * CASIO WATCHES for Scripting 0.17.7
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.17.6"
+const APP_VERSION = "0.17.7"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -2087,7 +2087,8 @@ class WatchSessionController {
       waiter.timer = setTimeout(() => {
         const idx = this.responseWaiters.indexOf(waiter)
         if (idx >= 0) this.responseWaiters.splice(idx, 1)
-        const error = new Error(`${label} timeout`)
+        const observed=label.includes("GBD-200")?this.last2DResponses.filter(item=>item.at>=since).slice(-16).map(item=>normalizeFeatureResponse(item.bytes).slice(0,2).map(b=>b.toString(16).padStart(2,"0")).join(" ")):[]
+        const error = new Error(`${label} timeout${label.includes("GBD-200")?"；等待期间 RX 特征头："+(observed.join(", ")||"无"):""}`)
         this.abortLink(error, epoch, p)
         reject(error)
       }, timeoutMs)
@@ -5244,7 +5245,7 @@ async function prepareGbdBackgroundOnReady(target:TargetWatch){
   if(target.module!=="3506"||clientClosing||!nativeAutoAllowed())return
   await serializeNativeTask(async()=>{
     const watch=registry.getWatch("3506"),v=session.getState()
-    if(clientClosing||!nativeAutoAllowed()||v.module!=="3506"||!session.isProtocolReady()||!watch.peripheralId||!sameRegisteredId(v.peripheralId,watch.peripheralId)||!watch.gbd200Enrolled||!MODULE_TARGETS["3506"].advertisedName.test(watch.name))return
+    if(clientClosing||!nativeAutoAllowed()||v.module!=="3506"||!session.isProtocolReady()||!watch.peripheralId||!sameRegisteredId(v.peripheralId,watch.peripheralId)||!watch.gbd200Enrolled||!watch.name||!MODULE_TARGETS["3506"].advertisedName.test(watch.name))return
     if(nativePrepareAttempted.has(watch.peripheralId))return
     nativePrepareAttempted.add(watch.peripheralId)
     try{

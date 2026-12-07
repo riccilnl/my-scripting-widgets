@@ -223,6 +223,7 @@ export async function prepareGbd200Protocol(session: Gbd200InitPort, initialEnro
 }
 
 export async function finishGbd200Protocol(session: Gbd200InitPort, initialEnrollment: boolean, signal: number[], signalStart: number, allowInteractivePairing = true): Promise<void> {
+  signal = normalizeGbdFrame(signal)
   if (signal[0] !== FEATURE.SERVICE_DISCOVERY_MANAGER || (signal[1] !== 1 && signal[1] !== 2)) throw new Error("无效的 GBD-200 连接确认")
   if (signal[1] === 0x02) {
     if (!allowInteractivePairing) throw new Error("手表要求交互式绑定确认，请在前台连接；后台不重写绑定")
@@ -230,7 +231,7 @@ export async function finishGbd200Protocol(session: Gbd200InitPort, initialEnrol
     // iOS handles link authentication. Never treat an unrelated 3D packet as a bond.
     await session.sendFeatureRequest([FEATURE.WATCH_CONDITION], "GBD-200 Pair · 47 02 / Watch Condition 0x28")
     await session.waitForResponse("GBD-200 Pair · 等待手表确认 47 01",
-      bytes => bytes[0] === FEATURE.SERVICE_DISCOVERY_MANAGER && bytes[1] === 0x01, 20000, signalStart)
+      bytes => matchesGbdFrame([FEATURE.SERVICE_DISCOVERY_MANAGER, 0x01], bytes), 20000, signalStart)
     await session.requestFeature([FEATURE.BLE_PARAM, 0x30], "GBD-200 Pair · BLE Param 3D 30", 6000)
   }
 
@@ -251,7 +252,7 @@ export async function initializeGbd200Protocol(session: Gbd200InitPort, initialE
   const signalStart = await prepareGbd200Protocol(session, initialEnrollment)
   const signal = await session.waitForResponse(
     "GBD-200 Init · 47 01/02",
-    bytes => bytes[0] === FEATURE.SERVICE_DISCOVERY_MANAGER && (bytes[1] === 0x01 || bytes[1] === 0x02),
+    bytes => matchesGbdFrame([FEATURE.SERVICE_DISCOVERY_MANAGER, 0x01], bytes) || matchesGbdFrame([FEATURE.SERVICE_DISCOVERY_MANAGER, 0x02], bytes),
     20000,
     signalStart,
   )

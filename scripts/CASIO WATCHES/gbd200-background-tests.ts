@@ -93,13 +93,23 @@ export async function runGbdBackgroundTests(){
     },false)
     equal(stableTrace(f.trace),stableTrace(trace),"wire trace")
   })
+  await test("foreground accepts wrapped 47 confirmation without extra writes",async()=>{
+    const f=new Fake();await f.ready();const trace:Trace[]=[]
+    await initializeGbd200Protocol({
+      requestFeature:async(a)=>{trace.push({char:GBD_TX.characteristicUUID,bytes:[...a]});return response(a)},
+      write2D:async(a)=>{trace.push({char:GBD_RX.characteristicUUID,bytes:[...a]})},
+      sendFeatureRequest:async(a)=>{trace.push({char:GBD_TX.characteristicUUID,bytes:[...a]})},
+      waitForResponse:async(_l,match)=>{const a=[0xff,0x81,0x47,1];assert(match(a),"wrapped confirmation");assert(!match([0xff,0x81,0x47,3]),"unexpected signal");return a}
+    },false)
+    equal(stableTrace(f.trace),stableTrace(trace),"wire trace")
+  })
   await test("first enrollment preserves interactive confirmation",async()=>{
     let n=0;const f=new Fake()
     await initializeGbd200Protocol({
       requestFeature:async(a)=>{f.trace.push({char:GBD_TX.characteristicUUID,bytes:a});return response(a)},
       write2D:async(a)=>{f.trace.push({char:GBD_RX.characteristicUUID,bytes:a})},
       sendFeatureRequest:async(a)=>{f.trace.push({char:GBD_TX.characteristicUUID,bytes:a})},
-      waitForResponse:async(_l,match)=>{const a=[0x47,++n===1?2:1];assert(match(a),"pair signal");return a}
+      waitForResponse:async(_l,match)=>{const a=[0xff,0x81,0x47,++n===1?2:1];assert(match(a),"pair signal");return a}
     },true)
     assert(n===2&&f.requests().some(a=>a[0]===0x3d),"pair continuation")
   })
