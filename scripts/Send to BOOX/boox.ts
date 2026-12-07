@@ -815,7 +815,7 @@ function savePending(key: string, pending: PendingSend): void {
   })) throw new SendNeedsReview("无法保存发送恢复记录，已停止云端写入")
 }
 type PendingIdentity = { key: string; name: string; size: number; ext: string; content: Record<string, any> }
-export type PendingHistory = RecentSend & { recoveryId: string; canRetry: boolean; expiresAt: number }
+export type PendingHistory = RecentSend & { detail: string; recoveryId: string; canRetry: boolean; expiresAt: number }
 
 function pendingIdentity(session: BooxSession, id: string, pending: PendingSend): PendingIdentity | null {
   try {

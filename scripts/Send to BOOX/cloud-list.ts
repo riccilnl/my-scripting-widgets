@@ -1,6 +1,7 @@
 import type { BooxPushBook } from "./boox"
 
-export type PushMessagePage = { totalEntries: number; books: BooxPushBook[] }
+export type PushMessageBook = BooxPushBook & { rev: ""; source: "push_message" }
+export type PushMessagePage = { totalEntries: number; books: PushMessageBook[] }
 
 function asObject(v: unknown): Record<string, any> | null {
   return v !== null && typeof v === "object" && !Array.isArray(v)
@@ -27,7 +28,7 @@ export function parsePushMessagePage(payload: unknown): PushMessagePage {
     : null
   if (list === null) throw new Error("BOOX 备用列表返回了未知数据格式")
 
-  const books: BooxPushBook[] = []
+  const books: PushMessageBook[] = []
   for (const raw of list) {
     const entry = asObject(raw)
     const entryData = asObject(entry?.data)
