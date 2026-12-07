@@ -17,6 +17,7 @@
 - [ScriptingPlus Local](https://github.com/riccilnl/my-scripting-widgets/raw/main/ScriptingPlus%20Local.scripting)
 - [ScriptingPlus](https://github.com/riccilnl/my-scripting-widgets/raw/main/ScriptingPlus.scripting)
 - [Send to BOOX](https://github.com/riccilnl/my-scripting-widgets/raw/main/Send%20to%20BOOX.scripting)
+- [StayOn](https://github.com/riccilnl/my-scripting-widgets/raw/main/StayOn.scripting)
 - [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
 - [Z-Library](https://github.com/riccilnl/my-scripting-widgets/raw/main/Z-Library.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)

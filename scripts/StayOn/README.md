@@ -6,7 +6,7 @@
 打开即开启常亮。最小化后可以运行其他脚本。离开 Scripting 时由原生 PiP 自动显示浮窗，返回时自动关闭。停止常亮会关闭页面并恢复启动前的 Wake Lock 状态。手动关闭系统浮窗会结束本次跨 App 常亮；下次离开 Scripting 时再次尝试启动。请勿通过强制结束脚本或 App 来代替正常停止。
 
 ## 远程资源
-https://github.com/riccilnl/my-scripting-widgets/tree/main/scripts/StayOn
+https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/StayOn.scripting
 
 ## 实现与验收边界
 0.1.0 使用自定义原生 PiP，不播放音视频、不改变音频会话、不联网、不修改系统自动锁屏设置。PiP 自动切换属性位于浮窗内容视图，AppEvents 只负责前台 Wake Lock 恢复。正常退出还原原先的锁状态；其他脚本同时修改全局 Wake Lock 时无法保证独立所有权。

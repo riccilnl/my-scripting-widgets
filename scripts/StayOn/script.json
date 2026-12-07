@@ -6,5 +6,9 @@
   "color": "rgba(52, 199, 89, 1.00)",
   "runInApp": true,
   "intentInputTypes": [],
-  "entry": "index.tsx"
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/StayOn.scripting",
+    "autoUpdateInterval": 3600
+  }
 }
