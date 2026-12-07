@@ -12,6 +12,12 @@ export class VisibilityState{
  subscribe(fn:Listener){this.listeners.add(fn);fn(this.hidden);return ()=>{this.listeners.delete(fn)}}
 }
 export const uiVisibility=new VisibilityState()
+// Keyboard is a Scripting runtime global, not a named module export.
+// Failure to dismiss the keyboard must never block navigation or minimization.
+type KeyboardControl={hide:()=>void}
+function runtimeKeyboard():KeyboardControl|undefined{try{return typeof Keyboard!=="undefined"&&typeof Keyboard?.hide==="function"?Keyboard:undefined}catch{return undefined}}
+export function canHideKeyboard(){return !!runtimeKeyboard()}
+export function hideKeyboardSafely(keyboard:KeyboardControl|null|undefined=runtimeKeyboard()):boolean{try{if(!keyboard||typeof keyboard.hide!=="function")return false;keyboard.hide();return true}catch{return false}}
 export function canMinimize(){try{return typeof Script.supportsMinimization==="function"&&Script.supportsMinimization()}catch{return false}}
 export async function minimizeUI(){try{return canMinimize()&&await Script.minimize()===true}catch{return false}}
 export function installUILifecycle(){
@@ -40,5 +46,11 @@ export function lifecycleSelfTest(){
  const holds=v.hidden
  v.setBackground(false);v.setBackground(false);off();v.setMinimized(true)
  const checks=[{name:"combined_visibility",ok:holds&&events.join(",")==="false,true,false"},{name:"listener_removed",ok:events.length===3},{name:"native_minimization_available",ok:canMinimize()&&typeof Script.onMinimize==="function"&&typeof Script.onResume==="function"},{name:"native_scene_api",ok:typeof AppEvents!=="undefined"&&typeof AppEvents.scenePhase.addListener==="function"}]
- return {ok:checks.every(x=>x.ok),passed:checks.filter(x=>x.ok).length,checks}
+ let calls=0
+ const supported=hideKeyboardSafely({hide(){calls++}})
+ const absent=hideKeyboardSafely(null)
+ const thrown=hideKeyboardSafely({hide(){throw Error("simulated keyboard failure")}})
+ let continued=0;for(const keyboard of [null,{hide(){throw Error("simulated keyboard failure")}}]){hideKeyboardSafely(keyboard);continued++}
+ checks.push({name:"keyboard_hide_supported",ok:supported&&calls===1},{name:"keyboard_hide_absent_nonblocking",ok:!absent},{name:"keyboard_hide_throw_nonblocking",ok:!thrown&&continued===2})
+ return {ok:checks.every(x=>x.ok),passed:checks.filter(x=>x.ok).length,checks,runtime_keyboard_available:canHideKeyboard()}
 }

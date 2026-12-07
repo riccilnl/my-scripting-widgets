@@ -1,11 +1,11 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'self' 'unsafe-inline' file:; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><link rel="stylesheet" href="xterm_vendor.css"><style>html,body{margin:0;width:100%;height:100%;background:#101114;color:#e5e7eb;overflow:hidden}#terminal{height:100%;width:100%;overflow:auto}.xterm{height:100%;padding:2px 0;box-sizing:border-box}.xterm .xterm-viewport{overscroll-behavior:contain}.xterm-helper-textarea{font-size:16px!important}#status{position:absolute;top:4px;right:4px;z-index:10;pointer-events:none;padding:4px 8px;border-radius:5px;background:#292d35;font:11px system-ui;color:#fbbf24}</style></head>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'self' 'unsafe-inline' file:; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><link rel="stylesheet" href="xterm_vendor.css"><style>html,body{margin:0;width:100%;height:100%;background:#101114;color:#e5e7eb;overflow:hidden}#terminal{height:100%;width:100%;padding:5px 8px;box-sizing:border-box;overflow:auto}.xterm{height:100%;padding:2px 0;box-sizing:border-box}.xterm .xterm-viewport{overscroll-behavior:contain}.xterm-helper-textarea{font-size:16px!important}#status{position:absolute;top:4px;right:4px;z-index:10;pointer-events:none;padding:4px 8px;border-radius:5px;background:#292d35;font:11px system-ui;color:#fbbf24}</style></head>
 <body><div id="terminal"></div><div id="status" hidden></div><script src="xterm_vendor.js"></script><script src="xterm_unicode11.js"></script><script>
 (function(){
 "use strict";
 const node=document.getElementById("terminal");
 if(typeof Terminal!=="function"){window.ansiError="xterm not loaded";return}
-const term=new Terminal({cols:80,rows:24,scrollback:2000,fontFamily:"Menlo, monospace",fontSize:11,lineHeight:1.05,convertEol:false,cursorBlink:false,allowProposedApi:true,disableStdin:false,theme:{background:"#101114",foreground:"#e5e7eb",cursor:"#e5e7eb",selectionBackground:"#345273",black:"#30343c",brightBlack:"#787f8a"},linkHandler:{activate(){}}});
+const term=new Terminal({cols:80,rows:24,scrollback:2000,fontFamily:"Menlo, monospace",fontSize:17,lineHeight:1.12,convertEol:false,cursorBlink:false,allowProposedApi:true,disableStdin:false,theme:{background:"#101114",foreground:"#e5e7eb",cursor:"#e5e7eb",selectionBackground:"#345273",black:"#30343c",brightBlack:"#787f8a"},linkHandler:{activate(){}}});
 if(typeof Unicode11Addon==="undefined"){window.ansiError="Unicode 11 addon not loaded";return}
 term.loadAddon(new Unicode11Addon.Unicode11Addon());term.unicode.activeVersion="11";
 term.open(node);
@@ -23,17 +23,24 @@ document.addEventListener("paste",e=>{e.preventDefault();e.stopImmediatePropagat
 document.addEventListener("beforeinput",e=>{if(e.inputType==="insertFromPaste"){e.preventDefault();e.stopImmediatePropagation()}},true);
 let inputEnabled=false;
 term.onData(data=>{if(!inputEnabled||(data.length>1&&/[\r\n]/.test(data)))return;const h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.terminalInput;if(h){const status=document.getElementById("status");Promise.resolve(h.postMessage(data)).then(ok=>{status.hidden=ok===true;status.textContent=ok===true?"":"输入未发送，请重试"}).catch(()=>{status.hidden=false;status.textContent="输入未发送，请重试"})}});
-function fit(){const w=node.clientWidth,h=node.clientHeight;const c=document.createElement("canvas").getContext("2d");c.font="11px Menlo, monospace";const cw=c.measureText("W").width;const cols=Math.max(20,Math.min(160,Math.floor((w-8)/Math.max(1,cw)))),rows=Math.max(6,Math.min(60,Math.floor((h-8)/13)));return {cols,rows}}
+function fitGeometry(w,h,cw,ch){if(![w,h,cw,ch].every(v=>Number.isFinite(v)&&v>0))return null;const cols=Math.min(160,Math.floor(w/cw)),rows=Math.min(60,Math.floor(h/ch));return cols>=20&&rows>=6?{cols,rows}:null}
+function fit(){const style=getComputedStyle(node),xterm=node.querySelector(".xterm"),screen=node.querySelector(".xterm-screen"),viewport=node.querySelector(".xterm-viewport");if(!xterm||!screen||!viewport||!node.clientWidth||!node.clientHeight)return null;const box=screen.getBoundingClientRect(),padding=getComputedStyle(xterm),scrollbar=Math.max(0,viewport.offsetWidth-viewport.clientWidth);const w=node.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-scrollbar,h=node.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)-parseFloat(padding.paddingTop)-parseFloat(padding.paddingBottom);return fitGeometry(w,h,box.width/term.cols,box.height/term.rows)}
+function pinGrid(){const screen=node.querySelector(".xterm-screen");const root=term.element;if(!screen||!root)return;const height=screen.getBoundingClientRect().height;if(height>0)root.style.height=Math.ceil(height+4)+"px"}
+function revealCursor(){const b=term.buffer.active,screen=node.querySelector(".xterm-screen");if(!screen||b.viewportY!==b.baseY||!node.clientHeight)return;const rect=screen.getBoundingClientRect(),outer=node.getBoundingClientRect(),ch=rect.height/term.rows;if(!(ch>0))return;const y=rect.top-outer.top+node.scrollTop+b.cursorY*ch;if(y<node.scrollTop)node.scrollTop=y;else if(y+ch>node.scrollTop+node.clientHeight)node.scrollTop=Math.ceil(y+ch-node.clientHeight+4)}
+function following(){const b=term.buffer.active;return b.viewportY===b.baseY&&node.scrollTop+node.clientHeight>=node.scrollHeight-6}
+if(typeof ResizeObserver==="function")new ResizeObserver(()=>{pinGrid();revealCursor()}).observe(node);
 function capture(){const b=term.buffer.active;let rows=[];for(let i=0;i<b.length;i++){const l=b.getLine(i),next=b.getLine(i+1);if(!l){rows.push("");continue}let end=term.cols;if(next?.isWrapped&&l.getCell(end-1)?.getChars()===""&&next.getCell(0)?.getWidth()===2)end--;const text=l.translateToString(!next?.isWrapped,0,end);if(l.isWrapped&&rows.length)rows[rows.length-1]+=text;else rows.push(text)}while(rows.length&&rows[rows.length-1]==="")rows.pop();return rows.join("\n")}
 window.ansi={
- init(cols,rows){term.reset();term.resize(cols,rows);return {cols:term.cols,rows:term.rows}},
+ init(cols,rows){term.reset();term.resize(cols,rows);pinGrid();revealCursor();return {cols:term.cols,rows:term.rows}},
  fit,
  enable(v){inputEnabled=!!v;term.options.disableStdin=!inputEnabled;return true},
- write(data){return new Promise(resolve=>term.write(data,()=>resolve(true)))},
+ write(data){const follow=following();return new Promise(resolve=>term.write(data,()=>{if(follow)revealCursor();resolve(true)}))},
  clear(){return new Promise(resolve=>term.write("\x1b[2J\x1b[3J\x1b[H",()=>resolve(true)))},
  key(k){if(!["A","B","C","D"].includes(k))return null;return "\x1b"+(term.modes.applicationCursorKeysMode?"O":"[")+k},
  capture,
- test(){return {cols:term.cols,rows:term.rows,screen:capture(),cursorX:term.buffer.active.cursorX,cursorY:term.buffer.active.cursorY,alt:term.buffer.active.type==="alternate",color:term.buffer.active.getLine(0)?.getCell(0)?.getFgColor(),mode:term.buffer.active.getLine(0)?.getCell(0)?.getFgColorMode()}}
+ // Test-only viewport override; no SSH window-change or terminal resize is performed.
+ testViewport(width,height){node.style.width=width==null?"":width+"px";node.style.height=height==null?"":height+"px";pinGrid();revealCursor();return {fit:fit(),cols:term.cols,rows:term.rows,scrollHeight:node.scrollHeight,clientHeight:node.clientHeight,scrollTop:node.scrollTop}},
+ test(){return {fontSize:term.options.fontSize,geometryExample:fitGeometry(360,240,9,18),invalidGeometry:fitGeometry(0,0,9,18),cols:term.cols,rows:term.rows,screen:capture(),cursorX:term.buffer.active.cursorX,cursorY:term.buffer.active.cursorY,alt:term.buffer.active.type==="alternate",color:term.buffer.active.getLine(0)?.getCell(0)?.getFgColor(),mode:term.buffer.active.getLine(0)?.getCell(0)?.getFgColorMode()}}
 };
 window.ansiReady=true;
 })();

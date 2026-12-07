@@ -1,7 +1,7 @@
-import { WebView,Text,VStack,HStack,Button,Spacer,ScrollView,useState,useRef,useEffect } from "scripting"
+import { WebView,Text,Image,TextField,VStack,HStack,Button,Spacer,ScrollView,useKeyboardVisible,useState,useRef,useEffect } from "scripting"
 import { AnsiSurface } from "./ansi_surface"
 import { TextTerminal } from "./text_terminal"
-import { uiVisibility } from "./ui_lifecycle"
+import { uiVisibility,canHideKeyboard,hideKeyboardSafely } from "./ui_lifecycle"
 
 export class TerminalInputQueue{
  private current={tail:Promise.resolve(),bytes:0,count:0,revision:0,interrupt:false}
@@ -94,13 +94,36 @@ export function useAnsiDisplay(onInput:(s:string)=>Promise<boolean>,onFailure:(s
  return {controller,text,notice,size,prepare,receive,activate,deactivate,cancelPrepare,copy,clear,arrow}
 }
 export function TerminalDisplay({controller,text,placeholder}:{controller:WebViewController|null,text:string,placeholder:string}){
- return controller?<WebView controller={controller} frame={{maxWidth:"infinity",maxHeight:"infinity"}} background="#101114"/>:<ScrollView defaultScrollAnchor="bottom" frame={{maxWidth:"infinity",maxHeight:"infinity"}} background="#101114"><VStack alignment="leading" spacing={6} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font={13} fontDesign="monospaced" foregroundStyle="#E5E7EB">{text||placeholder}</Text>{text.length>=60000?<Text font="caption" foregroundStyle="#9CA3AF">仅保留最近 60,000 个字符</Text>:null}</VStack></ScrollView>
+ return controller?<WebView controller={controller} frame={{maxWidth:"infinity",maxHeight:"infinity"}} background="#101114"/>:<ScrollView defaultScrollAnchor="bottom" frame={{maxWidth:"infinity",maxHeight:"infinity"}} background="#101114"><VStack alignment="leading" spacing={6} padding={12} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font={17} fontDesign="monospaced" foregroundStyle="#E5E7EB">{text||placeholder}</Text>{text.length>=60000?<Text font="caption" foregroundStyle="#9CA3AF">仅保留最近 60,000 个字符</Text>:null}</VStack></ScrollView>
 }
-export function TerminalControls({ready,hasOutput,canPrevious,canNext,lines,write,arrow,paste,copy,clear,history,initialExpanded=false}:{initialExpanded?:boolean,ready:boolean,hasOutput:boolean,canPrevious:boolean,canNext:boolean,lines:number,write:(s:string)=>unknown,arrow:(s:string)=>unknown,paste:()=>unknown,copy:()=>unknown,clear:()=>unknown,history:(d:number)=>void}){
- const [expanded,SE]=useState(initialExpanded)
- return <VStack spacing={5}><HStack spacing={6}><Button title="Ctrl-C" buttonStyle="bordered" disabled={!ready} action={()=>write("\x03")}/><Button title="Tab" buttonStyle="bordered" disabled={!ready} action={()=>write("\t")}/><Button title="Esc" buttonStyle="bordered" disabled={!ready} action={()=>write("\x1b")}/><Spacer/><Button title="粘贴" disabled={!ready} action={paste}/><Button title={expanded?"收起":"更多"} action={()=>SE(v=>!v)}/></HStack>
- {expanded?<VStack spacing={5}><HStack spacing={6}>{["A","B","D","C"].map((k,i)=><Button key={k} title={["↑","↓","←","→"][i]} buttonStyle="bordered" disabled={!ready} action={()=>arrow(k)}/>)}<Spacer/><Button title="Ctrl-D" buttonStyle="bordered" disabled={!ready} action={()=>write("\x04")}/></HStack><HStack spacing={6}><Button title="上一条" disabled={!canPrevious} action={()=>history(1)}/><Button title="下一条" disabled={!canNext} action={()=>history(-1)}/><Spacer/><Button title="复制" disabled={!hasOutput} action={copy}/><Button title="清屏" disabled={!hasOutput} action={clear}/></HStack></VStack>:null}
- {lines>1?<Text font="caption" foregroundStyle="secondaryLabel">{lines+" 行 · 点击发送才执行"}</Text>:null}</VStack>
+// Shared SSH/ADB keyboard deck. The transport and its input queue remain independent.
+function TerminalKey({title,icon,ready=true,action,width,interrupt=false}:{title:string,icon?:string,ready?:boolean,action:()=>unknown,width:number,interrupt?:boolean}){
+ const [pressed,SP]=useState(false),timer=useRef<any>(null)
+ useEffect(()=>()=>clearTimeout(timer.current),[])
+ function tap(){clearTimeout(timer.current);SP(true);timer.current=setTimeout(()=>SP(false),160);action()}
+ return <Button buttonStyle="plain" disabled={!ready} accessibilityLabel={title} action={tap}><VStack alignment="center" spacing={0} frame={{width,height:44}} background={pressed?"#387CC7":interrupt?"#392B2E":"#272B33"} clipShape={{type:"rect",cornerRadius:8}}>{icon?<Image systemName={icon} font={16} fontWeight="medium" foregroundStyle={ready?"#E5E7EB":"#666B75"}/>:<Text font={12} fontDesign="monospaced" fontWeight="medium" lineLimit={1} foregroundStyle={!ready?"#666B75":interrupt?"#FFB4B4":"#E5E7EB"}>{title}</Text>}</VStack></Button>
+}
+export function TerminalControls({ready,hasOutput,canPrevious,canNext,lines,write,arrow,copy,clear,history}:{ready:boolean,hasOutput:boolean,canPrevious:boolean,canNext:boolean,lines:number,write:(s:string)=>unknown,arrow:(s:string)=>unknown,copy:()=>unknown,clear:()=>unknown,history:(d:number)=>void}){
+ return <VStack spacing={5}>
+ <ScrollView axes="horizontal" scrollIndicator="hidden" frame={{height:44,maxWidth:"infinity"}}>
+ <HStack spacing={5}>
+ <TerminalKey title="Ctrl-C" width={62} interrupt ready={ready} action={()=>write("\x03")}/>
+ <TerminalKey title="Esc" width={44} ready={ready} action={()=>write("\x1b")}/>
+ <TerminalKey title="Tab" width={44} ready={ready} action={()=>write("\t")}/>
+ {["D","A","B","C"].map((k,i)=><TerminalKey key={k} title={["左方向键","上方向键","下方向键","右方向键"][i]} width={44} icon={["arrow.left","arrow.up","arrow.down","arrow.right"][i]} ready={ready} action={()=>arrow(k)}/>)}
+ <TerminalKey title="Ctrl-D" width={62} ready={ready} action={()=>write("\x04")}/>
+ <TerminalKey title="上一条" width={52} ready={canPrevious} action={()=>history(1)}/>
+ <TerminalKey title="下一条" width={52} ready={canNext} action={()=>history(-1)}/>
+ <TerminalKey title="复制" width={48} ready={hasOutput} action={copy}/>
+ <TerminalKey title="清屏" width={48} ready={hasOutput} action={clear}/>
+ </HStack>
+ </ScrollView>
+ {lines>1?<HStack><Text font="caption" foregroundStyle="#A0A8B5">{lines+" 行 · 点击发送才执行"}</Text><Spacer/></HStack>:null}
+ </VStack>
+}
+export function TerminalCommandBar({ready,sending=false,controller,cmd,onChanged,paste,send}:{ready:boolean,sending?:boolean,controller:WebViewController|null,cmd:string,onChanged:(v:string)=>void,paste:()=>unknown,send:()=>unknown}){
+ const keyboardVisible=useKeyboardVisible()
+ return <HStack spacing={6} alignment="center">{keyboardVisible&&canHideKeyboard()?<Button buttonStyle="plain" accessibilityLabel="隐藏键盘" action={()=>hideKeyboardSafely()}><Image systemName="keyboard.chevron.compact.down" font={19} foregroundStyle="#B8BFCC" frame={{width:36,height:44}}/></Button>:null}<HStack spacing={6} padding={{horizontal:10,vertical:6}} background="#24272D" clipShape={{type:"rect",cornerRadius:14}} frame={{maxWidth:"infinity"}}><Text font={16} fontDesign="monospaced" fontWeight="medium" foregroundStyle="#69D59B">$</Text><TextField title="输入命令" axis="vertical" key={ready?"connected":"disconnected"} autofocus={false} value={cmd} onChanged={onChanged} font={17} fontDesign="monospaced" textInputAutocapitalization="never" autocorrectionDisabled={true} disabled={!ready}/><Button buttonStyle="plain" disabled={!ready} action={paste}><Image systemName="doc.on.clipboard" font={17} foregroundStyle={ready?"#B8BFCC":"#666B75"} frame={{width:32,height:32}}/></Button></HStack><Button buttonStyle="plain" disabled={!ready||sending} action={send}><Image systemName="arrow.up" font={19} fontWeight="semibold" foregroundStyle={ready&&!sending?"#FFFFFF":"#858A94"} frame={{width:44,height:44}} background={ready&&!sending?"#2879F0":"#343840"} clipShape={{type:"rect",cornerRadius:14}}/></Button></HStack>
 }
 export async function inputQueueSelfTest(){
  const q=new TerminalInputQueue(),order:string[]=[]

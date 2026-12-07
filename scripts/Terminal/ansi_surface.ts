@@ -14,7 +14,7 @@ export class AnsiSurface{
  private enabled=false
  private suspended=false
  private deferredError:string|null=null
- private geometry:TerminalGeometry={cols:80,rows:24}
+ private geometry:TerminalGeometry={cols:40,rows:16}
  constructor(private input:(s:string)=>Promise<boolean>,private error:(message:string)=>void){}
  get available(){return this.loaded&&!this.disposed&&!this.failed}
  async prepare(){
@@ -36,13 +36,13 @@ export class AnsiSurface{
   if(!this.available)throw Error("ANSI 渲染器不可用")
   // Wait for the embedded native view to get a viewport. Avoid reporting a tiny pre-mount size.
   let found:TerminalGeometry|undefined
-  for(let i=0;i<5;i++){
+  for(let i=0;i<8;i++){
    const g=await bounded(this.controller.evaluateJavaScript("return window.ansi.fit()"))
-   if(g&&Number.isInteger(g.cols)&&Number.isInteger(g.rows)&&g.cols>=24&&g.cols<=160&&g.rows>=8&&g.rows<=60){found=g;break}
+   if(g&&Number.isInteger(g.cols)&&Number.isInteger(g.rows)&&g.cols>=20&&g.cols<=160&&g.rows>=6&&g.rows<=60){found=g;break}
    await pause(100)
    if(!this.available)throw Error("ANSI 页面已关闭")
   }
-  this.geometry=found??{cols:80,rows:24}
+  this.geometry=found??{cols:40,rows:16}
   const g=await bounded(this.controller.callAsyncJavaScript("return window.ansi.init(cols, rows)",this.geometry))
   if(g?.cols!==this.geometry.cols||g?.rows!==this.geometry.rows)throw Error("ANSI 终端尺寸校验失败")
   return this.geometry
@@ -105,6 +105,10 @@ export async function ansiSelfTest(){
   const w=surface.controller
   const init=async()=>{await w.callAsyncJavaScript("return window.ansi.init(80,24)",{})}
   const state=()=>w.evaluateJavaScript("return window.ansi.test()")
+  const metrics=await state();t("readable_font_size",metrics.fontSize===17);t("geometry_from_cell_dimensions",metrics.geometryExample?.cols===40&&metrics.geometryExample?.rows===13&&metrics.invalidGeometry===null)
+  const narrow=await w.callAsyncJavaScript("return window.ansi.testViewport(320,480)",{});t("narrow_viewport_measured",!!narrow.fit&&narrow.fit.cols>=20&&narrow.fit.cols<=32&&narrow.fit.rows>=6)
+  if(narrow.fit){await w.callAsyncJavaScript("return window.ansi.init(cols,rows)",narrow.fit);surface.append("line\r\n".repeat(narrow.fit.rows+4)+"cursor");await surface.flush();const before=await state(),small=await w.callAsyncJavaScript("return window.ansi.testViewport(320,210)",{}),after=await state();t("keyboard_shrink_fixed_geometry",small.cols===before.cols&&small.rows===before.rows&&small.fit?.rows<before.rows);t("keyboard_shrink_scroll_and_cursor",small.scrollHeight>small.clientHeight&&small.scrollTop>0&&after.cursorX===before.cursorX&&after.cursorY===before.cursorY&&after.screen===before.screen&&after.screen.endsWith("cursor"));}
+  await w.callAsyncJavaScript("return window.ansi.testViewport(null,null)",{});
   await init();surface.append("\x1b[31mR\x1b[0m");await surface.flush();let s=await state();t("ansi_16_color",s.screen==="R"&&s.color===1&&s.mode===16777216)
   await init();surface.append("\x1b[38;5;196mX");await surface.flush();s=await state();t("ansi_256_color",s.color===196&&s.mode===33554432)
   await init();surface.append("\x1b[38;2;12;34;56mT");await surface.flush();s=await state();t("truecolor",s.color===0x0c2238&&s.mode===50331648)

@@ -1,6 +1,6 @@
 {
   "name": "Terminal",
-  "version": "0.6.6",
+  "version": "0.6.8",
   "description": "SSH and ADB terminal with authorized MCP command runner",
   "icon": "terminal",
   "color": "rgba(0, 122, 255, 1.00)",

@@ -1,8 +1,8 @@
-import { Button,List,Section,Text,TextField,Navigation,NavigationStack,useState,useEffect,useRef,VStack,HStack,Spacer,Image,ScrollView } from "scripting"
+import { Button,List,Section,Text,TextField,Navigation,NavigationStack,useState,useEffect,useRef,VStack,HStack,Spacer,Image,ScrollView,ZStack } from "scripting"
 import { AdbSession,validAdbTarget,validAdbInput,removeAdbKey,type AdbTarget } from "./adb"
 import { normalizeTerminalInput,terminalInput } from "./text_terminal"
-import { useAnsiDisplay,TerminalDisplay,TerminalControls,TerminalInputQueue } from "./terminal_display"
-import { canMinimize,minimizeUI } from "./ui_lifecycle"
+import { useAnsiDisplay,TerminalDisplay,TerminalControls,TerminalCommandBar,TerminalInputQueue } from "./terminal_display"
+import { canMinimize,minimizeUI,hideKeyboardSafely } from "./ui_lifecycle"
 
 const STORE="terminal.adb.devices.v1"
 function devices():AdbTarget[]{const raw=Storage.get(STORE);if(raw==null)return [];if(!Array.isArray(raw)||raw.some(x=>!validAdbTarget(x))||new Set(raw.map(x=>x.id)).size!==raw.length)throw Error("ADB 设备配置异常");return raw}
@@ -32,8 +32,8 @@ function EditDevice({initial,onSave,onRemove}:{initial?:AdbTarget,onSave:(h:AdbT
  {initial?<Section><Button title={confirm?"确认移除设备":"移除设备"} role="destructive" action={remove}/>{confirm?<><Text font="caption" foregroundStyle="secondaryLabel">删除本机连接及 ADB 私钥，不修改电视的授权列表。</Text><Button title="取消移除" action={()=>SC(false)}/></>:null}</Section>:null}
  </List></NavigationStack>
 }
-export function AdbTerminal({h}:{h:AdbTarget}){
- const dismiss=Navigation.useDismiss(),[state,SS]=useState("未连接"),[active,SA]=useState(false),[cmd,SC]=useState(""),[sending,SB]=useState(false),[error,SE]=useState(""),[hist,SH]=useState<string[]>([]),[idx,SI]=useState(-1)
+export function AdbTerminal({h,onReturn}:{h:AdbTarget,onReturn:(retained:boolean)=>void}){
+ const [state,SS]=useState("未连接"),[active,SA]=useState(false),[cmd,SC]=useState(""),[sending,SB]=useState(false),[error,SE]=useState(""),[hist,SH]=useState<string[]>([]),[idx,SI]=useState(-1)
  const current=useRef<{s:AdbSession|null,epoch:number,busy:boolean,starting:boolean}>({s:null,epoch:0,busy:false,starting:false}),draft=useRef(""),queue=useRef(new TerminalInputQueue()),sendGate=useRef(false),[preferAnsi,SPA]=useState(true)
  const display=useAnsiDisplay(write,message=>{close();SS("ANSI 渲染异常，已断开");SE(message)})
  function close(update=true){const x=current.current;x.epoch++;queue.current.reset();if(update){if(x.starting)display.cancelPrepare();else display.deactivate();}const s=x.s;x.s=null;x.busy=false;x.starting=false;s?.close();if(update){SA(false);SB(false);SS("未连接");SE("")}}
@@ -49,24 +49,28 @@ export function AdbTerminal({h}:{h:AdbTarget}){
  async function send(){if(sendGate.current)return;sendGate.current=true;try{const value=cmd;let payload:string;try{payload=terminalInput(value)}catch(e){SE(e instanceof Error?e.message:"输入无效");return}if(await write(payload)){if(value.trim())SH(prev=>[value,...prev.filter(x=>x!==value)].slice(0,30));SC(prev=>prev===value?"":prev);SI(-1);draft.current=""}}finally{sendGate.current=false}}
  function history(delta:number){if(!hist.length)return;if(idx<0&&delta>0)draft.current=cmd;const next=Math.max(-1,Math.min(hist.length-1,idx+delta));SI(next);SC(next<0?draft.current:hist[next])}
  const ready=state==="已连接"
- return <NavigationStack><VStack preferredColorScheme="dark" spacing={0} navigationTitle={h.name} navigationBarTitleDisplayMode="inline" toolbar={{topBarLeading:[<Button key="close" title="关闭" action={()=>{close(false);dismiss()}}/>,...(canMinimize()?[<Button key="minimize" title="后台" action={async()=>{if(!await minimizeUI())SE("最小化未执行")}}/>]:[])],confirmationAction:<Button title={ready?"断开":active?"取消":"连接"} action={()=>active?close():start()}/>}}>
- <HStack spacing={8} padding={{horizontal:14,vertical:10}} background="secondarySystemBackground"><Image systemName="circle.fill" font={9} foregroundStyle={ready?"systemGreen":active?"systemOrange":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel">{state}</Text><Spacer/><Text font="caption" fontDesign="monospaced" foregroundStyle="secondaryLabel">{"ADB · "+addr(h)}</Text></HStack>
+ return <NavigationStack><VStack preferredColorScheme="dark" spacing={0} navigationTitle={h.name} navigationBarTitleDisplayMode="inline" toolbar={{topBarLeading:[<Button key="return" title="返回" action={()=>{hideKeyboardSafely();const x=current.current;onReturn(!!(x.s||x.starting))}}/>,...(canMinimize()?[<Button key="minimize" title="后台" action={async()=>{hideKeyboardSafely();if(!await minimizeUI())SE("最小化未执行")}}/>]:[])],confirmationAction:<Button title={ready?"断开":active?"取消":"连接"} action={()=>active?close():start()}/>}}>
+ <HStack spacing={8} padding={{horizontal:12,vertical:7}} background="#1C1E24"><Image systemName="circle.fill" font={9} foregroundStyle={ready?"systemGreen":active?"systemOrange":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel">{state}</Text><Spacer/><Text font="caption" fontDesign="monospaced" foregroundStyle="secondaryLabel">{"ADB · "+addr(h)}</Text></HStack>
  {error?<HStack padding={{horizontal:12,vertical:6}}><Text font="caption" foregroundStyle="systemOrange">{error}</Text><Spacer/><Button title="关闭" buttonStyle="borderless" action={()=>SE("")}/></HStack>:null}
- <HStack padding={{horizontal:12,vertical:4}}><Text font="caption" foregroundStyle="secondaryLabel">{display.controller?"ANSI · "+display.size:"文本模式"}</Text><Spacer/><Button title={preferAnsi?"改用文本":"改用 ANSI"} disabled={active} action={()=>SPA(v=>!v)}/></HStack>{display.notice?<Text font="caption" foregroundStyle="systemOrange">{display.notice}</Text>:null}
+ <HStack spacing={6} padding={{horizontal:12,vertical:4}} background="#1C1E24"><Text font="caption" foregroundStyle="secondaryLabel">{display.controller?"ANSI · "+display.size:"文本模式"}</Text><Spacer/><Button title={preferAnsi?"改用文本":"改用 ANSI"} disabled={active} action={()=>SPA(v=>!v)}/></HStack>{display.notice?<Text font="caption" foregroundStyle="systemOrange">{display.notice}</Text>:null}
  <TerminalDisplay controller={display.controller} text={display.text} placeholder={active?"等待远端 Shell…":"连接后显示 Android Shell 输出。"}/>
- <VStack spacing={5} padding={{horizontal:12,vertical:7}} background="secondarySystemBackground"><TerminalControls ready={ready} hasOutput={!!display.text||!!display.controller} canPrevious={hist.length>0&&idx<hist.length-1} canNext={idx>=0} lines={normalizeTerminalInput(cmd).split("\n").length} write={write} arrow={display.arrow} paste={paste} copy={display.copy} clear={display.clear} history={history}/><HStack spacing={10}><Text fontDesign="monospaced" foregroundStyle="systemGreen">$</Text><TextField title="输入或粘贴多行命令" axis="vertical" key={ready?"connected":"disconnected"} autofocus={ready&&!display.controller} value={cmd} onChanged={SC} textInputAutocapitalization="never" autocorrectionDisabled={true} disabled={!ready}/><Button title="发送" buttonStyle="borderedProminent" disabled={!ready||sending} action={send}/></HStack></VStack>
+ <VStack spacing={5} padding={{horizontal:10,vertical:8}} background="#1A1C21"><TerminalControls ready={ready} hasOutput={!!display.text||!!display.controller} canPrevious={hist.length>0&&idx<hist.length-1} canNext={idx>=0} lines={normalizeTerminalInput(cmd).split("\n").length} write={write} arrow={display.arrow} copy={display.copy} clear={display.clear} history={history}/><TerminalCommandBar ready={ready} sending={sending} controller={display.controller} cmd={cmd} onChanged={SC} paste={paste} send={send}/></VStack>
  </VStack></NavigationStack>
 }
 
-export function AdbDevices(){
- const dismiss=Navigation.useDismiss(),[rows,SR]=useState<AdbTarget[]>([]),[error,SE]=useState(""),lock=useRef(false)
+export function AdbDevices({onReturn}:{onReturn:()=>void}){
+ const [rows,SR]=useState<AdbTarget[]>([]),[error,SE]=useState(""),lock=useRef(false)
+ const [screen,setScreen]=useState(""),[retained,setRetained]=useState<AdbTarget[]>([])
+ function returnTerminal(h:AdbTarget,keep:boolean){setScreen("");if(!keep)setRetained(prev=>prev.filter(x=>x.id!==h.id));refresh(false)}
  function refresh(clearError=true){try{SR(devices());if(clearError)SE("")}catch{SE("ADB 设备配置无法读取")}}
  useEffect(()=>{refresh()},[])
- async function open(h:AdbTarget){if(lock.current)return;lock.current=true;SE("");try{const latest=devices().find(x=>x.id===h.id);if(!latest)throw Error("设备不存在");await Navigation.present({element:<AdbTerminal h={latest}/>,modalPresentationStyle:"fullScreen"})}catch{SE("ADB 终端未能打开")}finally{lock.current=false;refresh(false)}}
- async function edit(h?:AdbTarget){if(lock.current)return;lock.current=true;SE("");let saved:AdbTarget|undefined;try{await Navigation.present({element:<EditDevice initial={h} onSave={v=>{saved=v}} onRemove={()=>{}}/>})}catch{SE("编辑设备失败")}finally{lock.current=false;refresh(false)}if(saved&&!h)await open(saved)}
- return <NavigationStack><List preferredColorScheme="dark" navigationTitle="ADB 设备" navigationBarTitleDisplayMode="inline" onAppear={()=>refresh(false)} toolbar={{cancellationAction:<Button title="返回" action={dismiss}/>,confirmationAction:<Button title="添加" systemImage="plus" action={()=>edit()}/>}}>
+ async function open(h:AdbTarget){if(lock.current)return;lock.current=true;SE("");try{const latest=devices().find(x=>x.id===h.id);if(!latest)throw Error("设备不存在");setRetained(prev=>prev.some(x=>x.id===latest.id)?prev:[...prev,latest]);setScreen(latest.id)}catch{SE("ADB 终端未能打开")}finally{lock.current=false;refresh(false)}}
+ async function edit(h?:AdbTarget){if(lock.current)return;if(h&&retained.some(x=>x.id===h.id)){SE("请先进入该终端并断开会话，再编辑设备。");return}lock.current=true;SE("");let saved:AdbTarget|undefined;try{await Navigation.present({element:<EditDevice initial={h} onSave={v=>{saved=v}} onRemove={()=>{}}/>})}catch{SE("编辑设备失败")}finally{lock.current=false;refresh(false)}if(saved&&!h)await open(saved)}
+ return <ZStack><VStack spacing={0} frame={{maxWidth:"infinity",maxHeight:"infinity"}} opacity={screen===""?1:0} disabled={screen!==""} accessibilityHidden={screen!==""} zIndex={screen===""?1:0}><NavigationStack><List preferredColorScheme="dark" navigationTitle="ADB 设备" navigationBarTitleDisplayMode="inline" onAppear={()=>refresh(false)} toolbar={{cancellationAction:<Button title="返回" action={()=>{hideKeyboardSafely();onReturn()}}/>,confirmationAction:<Button title="添加" systemImage="plus" action={()=>edit()}/>}}>
  {error?<Section><Text foregroundStyle="systemOrange">{error}</Text></Section>:null}
  <Section title={"设备 · "+rows.length}>{rows.length?rows.map(h=><HStack key={h.id} spacing={12}><Button buttonStyle="plain" action={()=>open(h)}><HStack spacing={12}><Image systemName="tv" font={24} foregroundStyle="systemBlue" frame={{width:42,height:42}} background="secondarySystemBackground" clipShape={{type:"rect",cornerRadius:10}}/><VStack alignment="leading" spacing={3}><Text font="headline" foregroundStyle="label">{h.name}</Text><Text font="caption" fontDesign="monospaced" foregroundStyle="secondaryLabel">{addr(h)}</Text></VStack><Spacer/><Image systemName="chevron.right" font="caption" foregroundStyle="secondaryLabel"/></HStack></Button><Button title="编辑" systemImage="gearshape" buttonStyle="borderless" action={()=>edit(h)}/></HStack>):<VStack alignment="center" spacing={8} padding={16}><Image systemName="tv" font={32} foregroundStyle="secondaryLabel"/><Text font="headline">添加 Android 设备</Text><Text font="caption" foregroundStyle="secondaryLabel">通过当前网络直连 ADB，无需 SSH 主机。</Text><Button title="添加设备" buttonStyle="borderedProminent" action={()=>edit()}/></VStack>}</Section>
- <Section><Text font="caption" foregroundStyle="secondaryLabel">ADB 连接仅在手机前台使用。关闭页面即关闭连接；未将 ADB 设备加入远程 MCP 授权范围。</Text></Section>
- </List></NavigationStack>
+ <Section><Text font="caption" foregroundStyle="secondaryLabel">返回设备列表保留当前会话；主动断开或关闭脚本才清理连接。后台网络状态仍受 iOS 限制；未将 ADB 设备加入远程 MCP 授权范围。</Text></Section>
+ </List></NavigationStack></VStack>
+ {retained.map(h=><VStack key={h.id} spacing={0} frame={{maxWidth:"infinity",maxHeight:"infinity"}} opacity={screen===h.id?1:0} disabled={screen!==h.id} accessibilityHidden={screen!==h.id} zIndex={screen===h.id?1:0}><AdbTerminal h={h} onReturn={keep=>returnTerminal(h,keep)}/></VStack>)}
+ </ZStack>
 }

@@ -32,7 +32,7 @@ function decodeTerminalUtf8(tail:Uint8Array,chunk:Uint8Array){
  return {text,tail:a.slice(p)}
 }
 function checksum(a:Uint8Array){let x=0;for(const b of a)x=(x+b)>>>0;return x}
-function frame(cmd:number,a=0,b=0,data=new Uint8Array(0)){if(data.length>MAX)throw Error("ADB payload too large");const out=new Uint8Array(24+data.length),v=new DataView(out.buffer);[cmd,a,b,data.length,checksum(data),(cmd^0xffffffff)>>>0].forEach((n,i)=>v.setUint32(i*4,n>>>0,true));out.set(data,24);return out}
+function frame(cmd:number,a=0,b=0,data:Uint8Array=new Uint8Array(0)){if(data.length>MAX)throw Error("ADB payload too large");const out=new Uint8Array(24+data.length),v=new DataView(out.buffer);[cmd,a,b,data.length,checksum(data),(cmd^0xffffffff)>>>0].forEach((n,i)=>v.setUint32(i*4,n>>>0,true));out.set(data,24);return out}
 class FrameReader{
  private bytes=new Uint8Array(0)
  push(chunk:Uint8Array,consume:(f:Frame)=>void){
@@ -69,8 +69,10 @@ function signToken(k:AdbKey,token:Uint8Array){
  }throw Error("RSA blinding failed")
 }
 async function generateKey():Promise<AdbKey>{
- const pair=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]) as CryptoKeyPair
- const jwk=await crypto.subtle.exportKey("jwk",pair.privateKey);if(!jwk.n||!jwk.e||!jwk.d)throw Error("RSA 密钥生成失败");const k={n:jwk.n,e:jwk.e,d:jwk.d};keyNumbers(k);return k
+ const pair:unknown=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"])
+ if(!pair||typeof pair!=="object"||!("privateKey" in pair)||!("publicKey" in pair)||!pair.privateKey||!pair.publicKey)throw Error("RSA 密钥对生成失败")
+ const privateKey=pair.privateKey as CryptoKey
+ const jwk=await crypto.subtle.exportKey("jwk",privateKey);if(!jwk.n||!jwk.e||!jwk.d)throw Error("RSA 密钥生成失败");const k={n:jwk.n,e:jwk.e,d:jwk.d};keyNumbers(k);return k
 }
 function markKey(id:string){if(Storage.get(keyMarker(id))!==true&&(!Storage.set(keyMarker(id),true)||Storage.get(keyMarker(id))!==true))throw Error("ADB 密钥状态保存失败")}
 function readKey(id:string){
@@ -114,7 +116,7 @@ export class AdbSession{
  constructor(private target:AdbTarget,private cb:Callbacks,private getKey:(alive:()=>boolean)=>Promise<AdbKey>=alive=>storedKey(target.id,alive)){}
  get ready(){return this.phase==="ready"}
  private setPhase(p:typeof this.phase,msg:string,ms=0){this.phase=p;clearTimeout(this.timer);this.cb.state(msg);if(ms)this.timer=setTimeout(()=>this.fail(p==="auth"?"ADB 授权超时，请检查电视上的授权提示":"ADB 连接或 Shell 握手超时"),ms)}
- private send(cmd:number,a=0,b=0,data=new Uint8Array(0)){if(!this.socket||this.phase==="closed")throw Error("ADB 已断开");this.socket.write(frame(cmd,a,b,data))}
+ private send(cmd:number,a=0,b=0,data:Uint8Array=new Uint8Array(0)){if(!this.socket||this.phase==="closed")throw Error("ADB 已断开");this.socket.write(frame(cmd,a,b,data))}
  start(){
   if(this.phase!=="new"||!validAdbTarget(this.target))throw Error("ADB 设备配置无效")
   this.setPhase("connect","连接中",12000)
