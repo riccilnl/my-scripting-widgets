@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.5"
+const VERSION = "1.5.6"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -94,7 +94,7 @@ const SCRIPTING_STATUS_TOOL = {
       tunnel: { type: "string" },
       wire_protocol: { type: "string" },
       background_keep_alive: { type: "boolean" },
-      connection_events: {type:"array",items:{type:"object",properties:{at:{type:"string"},event:{type:"string"},http_status:{type:"integer"}},required:["at","event"],additionalProperties:false}},
+      connection_events: {type:"array",items:{type:"object",properties:{at:{type:"string"},event:{type:"string"},http_status:{type:"integer"},gap_ms:{type:"integer"},keeper_status:{type:"string"},keeper_requested:{type:"boolean"},keeper_active:{type:"boolean"},keeper_failure:{type:"string"},keeper_sample_age_ms:{type:"integer"},scene:{type:"string"}},required:["at","event"],additionalProperties:false}},
     },
     required: [
       "ok",
@@ -901,6 +901,9 @@ let networkQuerySequence=0
 let lastNetworkQuery=0
 let lastHeartbeatAt=0
 let lastKeeperRetry=0
+const KEEPER_CHECK_MS=5000
+const KEEPER_RETRY_MS=15000
+const KEEPER_FRESH_MS=15000
 let lastScenePhase:ScenePhase="active"
 const MAX_LOG_LINES = 300
 const DISPLAY_LOG_LINES = 60
@@ -911,21 +914,36 @@ let controlRecheckRequested=false
 let consecutiveAuthRechecks=0
 const MAX_AUTH_RECHECKS=3
 const CONNECTION_EVENT_LIMIT=48
-const CONNECTION_EVENT_NAMES=new Set(["started","stopped","online","waiting_network","reconnecting","control_timeout","network_change","network_hint","network_restored","readiness_poll","foreground_resume","background_resume","poll_transport_error","poll_http","poll_invalid_payload","poll_invalid_routing","poll_auth_recheck","response_auth_recheck","metadata_transport_error","metadata_http","metadata_auth_confirmed","metadata_auth_ambiguous","auth_retry_limit","metadata_invalid_payload","terminal_protocol","ownership_lost","runtime_error"])
-type ConnectionEvent={at:string;event:string;http_status?:number}
+const CONNECTION_EVENT_NAMES=new Set(["started","stopped","online","waiting_network","reconnecting","control_timeout","network_change","network_hint","network_restored","readiness_poll","foreground_resume","background_resume","poll_transport_error","poll_http","poll_invalid_payload","poll_invalid_routing","poll_auth_recheck","response_auth_recheck","metadata_transport_error","metadata_http","metadata_auth_confirmed","metadata_auth_ambiguous","auth_retry_limit","metadata_invalid_payload","terminal_protocol","ownership_lost","runtime_error","heartbeat_gap","keeper_resume_sample","keeper_state","keeper_query_failed","keeper_request_failed","keeper_operation_stalled","keeper_release_failed"])
+const KEEPER_STATUSES=new Set(["idle","active","interrupted","inactive","unknown"])
+const KEEPER_FAILURES=new Set(["audio-session-failed","audio-start-failed","audio-restart-failed","audio-state-failed","audio-interrupted","resume-not-permitted","unknown"])
+type ConnectionDetails={gap_ms?:number;keeper_status?:string;keeper_requested?:boolean;keeper_active?:boolean;keeper_failure?:string;keeper_sample_age_ms?:number;scene?:string}
+type ConnectionEvent=ConnectionDetails&{at:string;event:string;http_status?:number}
+function connectionDetails(x:any):ConnectionDetails{
+  const d:ConnectionDetails={}
+  for(const key of ["gap_ms","keeper_sample_age_ms"] as const){
+    if(Number.isSafeInteger(x?.[key])&&x[key]>=0)d[key]=x[key]
+  }
+  if(KEEPER_STATUSES.has(x?.keeper_status))d.keeper_status=x.keeper_status
+  if(typeof x?.keeper_requested==="boolean")d.keeper_requested=x.keeper_requested
+  if(typeof x?.keeper_active==="boolean")d.keeper_active=x.keeper_active
+  if(KEEPER_FAILURES.has(x?.keeper_failure))d.keeper_failure=x.keeper_failure
+  if(["active","inactive","background"].includes(x?.scene))d.scene=x.scene
+  return d
+}
 function readConnectionEvents():ConnectionEvent[]{
   try{
     const value=Storage.get<any>(STORAGE_CONNECTION_EVENTS)
     if(!Array.isArray(value))return []
-    return value.filter(x=>x&&typeof x.at==="string"&&x.at.length<=32&&Number.isFinite(Date.parse(x.at))&&CONNECTION_EVENT_NAMES.has(x.event)).slice(-CONNECTION_EVENT_LIMIT).map(x=>({at:x.at,event:x.event,...(Number.isInteger(x.http_status)&&x.http_status>=100&&x.http_status<=599?{http_status:x.http_status}:{})}))
+    return value.filter(x=>x&&typeof x.at==="string"&&x.at.length<=32&&Number.isFinite(Date.parse(x.at))&&CONNECTION_EVENT_NAMES.has(x.event)).slice(-CONNECTION_EVENT_LIMIT).map(x=>({at:x.at,event:x.event,...(Number.isInteger(x.http_status)&&x.http_status>=100&&x.http_status<=599?{http_status:x.http_status}:{}),...connectionDetails(x)}))
   }catch{return []}
 }
 let connectionEvents:ConnectionEvent[]=readConnectionEvents()
-function connectionEvent(event:string,httpStatus?:number):void{
+function connectionEvent(event:string,httpStatus?:number,details?:ConnectionDetails):void{
   if(!CONNECTION_EVENT_NAMES.has(event))return
-  const now=Date.now(),last=connectionEvents[connectionEvents.length-1]
-  if(last&&last.event===event&&last.http_status===httpStatus&&now-Date.parse(last.at)<5000)return
-  connectionEvents.push({at:new Date(now).toISOString(),event,...(Number.isInteger(httpStatus)&&httpStatus!>=100&&httpStatus!<=599?{http_status:httpStatus}:{})})
+  const now=Date.now(),last=connectionEvents[connectionEvents.length-1],extra=connectionDetails(details)
+  if(last&&last.event===event&&last.http_status===httpStatus&&now-Date.parse(last.at)<5000&&Object.keys(extra).length===0)return
+  connectionEvents.push({at:new Date(now).toISOString(),event,...(typeof httpStatus==="number"&&Number.isInteger(httpStatus)&&httpStatus>=100&&httpStatus<=599?{http_status:httpStatus}:{}),...extra})
   connectionEvents=connectionEvents.slice(-CONNECTION_EVENT_LIMIT)
   try{Storage.set(STORAGE_CONNECTION_EVENTS,connectionEvents)}catch{}
 }
@@ -933,6 +951,10 @@ let backgroundKeepAliveRequested = false
 let backgroundKeepAliveDesired = false
 let backgroundTransition: Promise<void> | null = null
 let backgroundState = "未申请"
+let keeperSnapshot:{status:string;requested:boolean;active:boolean;failure:string|null;at:number}|null=null
+let keeperOperationAt=0
+let keeperStallReported=false
+let keeperResumeSamplePending=false
 let lastBackgroundCheck = 0
 let scenePhaseListenerInstalled = false
 const pendingChangePreviews = new Map<string, PendingChangePreview>()
@@ -940,62 +962,130 @@ const pendingChangePreviews = new Map<string, PendingChangePreview>()
 type ScenePhase = "active" | "inactive" | "background"
 
 let backgroundGeneration = 0
-async function refreshBackgroundState(): Promise<void> {
-  if (!backgroundKeepAliveDesired) return
-  const generation = backgroundGeneration
-  try {
-    const state = await BackgroundKeeper.getState()
-    if (!backgroundKeepAliveDesired || generation !== backgroundGeneration) return
-    backgroundKeepAliveRequested = state.requested === true
-    backgroundState = backgroundKeepAliveRequested && state.isActive === true ? "已激活"
-      : state.status === "interrupted" ? "已中断"
-      : backgroundKeepAliveRequested ? "已申请 · 未激活" : "未获保活"
-  } catch { if (backgroundKeepAliveDesired && generation === backgroundGeneration) backgroundState = "状态未知" }
+function keeperDetails(now=Date.now()):ConnectionDetails{
+  const k=keeperSnapshot
+  return k?{keeper_status:k.status,keeper_requested:k.requested,keeper_active:k.active,...(k.failure?{keeper_failure:k.failure}:{}),keeper_sample_age_ms:Math.max(0,now-k.at),scene:lastScenePhase}:{keeper_status:"unknown",scene:lastScenePhase}
 }
-function queueBackground(work: () => Promise<void>): Promise<void> {
-  const next = (backgroundTransition ?? Promise.resolve()).then(work, work)
-  backgroundTransition = next
-  void next.finally(() => { if (backgroundTransition === next) backgroundTransition = null }).catch(() => {})
+function keeperFresh(now=Date.now()):boolean{
+  return !!keeperSnapshot&&now>=keeperSnapshot.at&&now-keeperSnapshot.at<=KEEPER_FRESH_MS
+}
+function keeperHealthy(now=Date.now()):boolean{
+  return backgroundKeepAliveDesired&&keeperFresh(now)&&keeperSnapshot?.requested===true&&keeperSnapshot?.active===true&&backgroundState==="已激活"
+}
+function keeperDisplay():string{
+  return backgroundState==="已激活"&&!keeperHealthy()?"状态待确认":backgroundState
+}
+async function refreshBackgroundState():Promise<boolean>{
+  if(!backgroundKeepAliveDesired)return false
+  const generation=backgroundGeneration,began=Date.now()
+  try{
+    const state=await BackgroundKeeper.getState()
+    if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return false
+    // A snapshot whose native query spans a long scheduler gap may be old.
+    if(Date.now()-began>KEEPER_FRESH_MS){backgroundState="状态未知";connectionEvent("keeper_query_failed",undefined,keeperDetails());return false}
+    const status=KEEPER_STATUSES.has(state.status)?state.status:"unknown"
+    const failure=state.lastFailure==null?null:KEEPER_FAILURES.has(state.lastFailure)?state.lastFailure:"unknown"
+    const prev=keeperSnapshot
+    keeperSnapshot={status,requested:state.requested===true,active:state.isActive===true,failure,at:Date.now()}
+    backgroundKeepAliveRequested=keeperSnapshot.requested
+    backgroundState=keeperSnapshot.requested&&keeperSnapshot.active?"已激活":status==="interrupted"?"已中断":keeperSnapshot.requested?"已申请 · 未激活":"未获保活"
+    if(!prev||prev.status!==status||prev.requested!==keeperSnapshot.requested||prev.active!==keeperSnapshot.active||prev.failure!==failure)connectionEvent("keeper_state",undefined,keeperDetails())
+    if(keeperResumeSamplePending){keeperResumeSamplePending=false;connectionEvent("keeper_resume_sample",undefined,keeperDetails())}
+    return true
+  }catch{
+    if(backgroundKeepAliveDesired&&generation===backgroundGeneration){
+      backgroundState="状态未知"
+      connectionEvent("keeper_query_failed")
+    }
+    return false
+  }
+}
+function queueBackground(work:()=>Promise<void>):Promise<void>{
+  const next=(backgroundTransition??Promise.resolve()).then(async()=>{
+    keeperOperationAt=Date.now();keeperStallReported=false
+    try{await work()}finally{keeperOperationAt=0}
+  },async()=>{
+    keeperOperationAt=Date.now();keeperStallReported=false
+    try{await work()}finally{keeperOperationAt=0}
+  })
+  backgroundTransition=next
+  void next.finally(()=>{if(backgroundTransition===next)backgroundTransition=null}).catch(()=>{})
   return next
 }
-async function requestBackgroundKeepAlive(): Promise<void> {
-  if (!running && !starting && !stopRequested) return
-  if (!backgroundKeepAliveDesired) backgroundGeneration++
-  backgroundKeepAliveDesired = true
-  await queueBackground(async () => {
-    if (!backgroundKeepAliveDesired) return
-    try {
-      if (Script.env !== "index") { backgroundState = "当前环境不支持"; return }
+async function requestBackgroundKeepAlive(initial=false):Promise<void>{
+  if(!tunnelWanted())return
+  if(!backgroundKeepAliveDesired){backgroundGeneration++;backgroundKeepAliveDesired=true;initial=true}
+  if(backgroundTransition)return
+  const generation=backgroundGeneration
+  lastBackgroundCheck=Date.now()
+  await queueBackground(async()=>{
+    if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return
+    try{
+      if(Script.env!=="index"){backgroundState="当前环境不支持";return}
+      const sampled=await refreshBackgroundState()
+      if(!backgroundKeepAliveDesired||generation!==backgroundGeneration||!tunnelWanted()||keeperHealthy())return
+      const k=sampled?keeperSnapshot:null
+      // Do not interrupt another audio session or retry contrary to the
+      // system's resume policy while the script is in the background.
+      if(k?.status==="interrupted"||(k?.failure==="resume-not-permitted"&&lastScenePhase!=="active"))return
+      if(!initial&&Date.now()-lastKeeperRetry<KEEPER_RETRY_MS)return
+      // A failed observation is not proof of a missing request. Only
+      // initial acquisition or a fresh inactive snapshot admits a retry.
+      if(!initial&&!sampled)return
+      lastKeeperRetry=Date.now()
+      backgroundState="申请中"
+      const granted=await BackgroundKeeper.keepAlive()
+      // Record successful ownership even if Stop arrived during acquisition.
+      if(granted===true)backgroundKeepAliveRequested=true
+      if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return
+      backgroundState=granted?"已申请":"系统拒绝"
       await refreshBackgroundState()
-      if (!backgroundKeepAliveDesired || backgroundState === "已激活") return
-      backgroundState = "申请中"
-      const granted = await BackgroundKeeper.keepAlive()
-      if (granted === true) backgroundKeepAliveRequested = true
-      backgroundState = granted ? "已申请" : "系统拒绝"
-      if (granted && backgroundKeepAliveDesired) await refreshBackgroundState()
-    } catch (error) { backgroundState = "申请失败"; log(safeError(error)) }
+      if(!granted)connectionEvent("keeper_request_failed",undefined,keeperDetails())
+    }catch{
+      if(backgroundKeepAliveDesired&&generation===backgroundGeneration){
+        backgroundState="申请失败"
+        connectionEvent("keeper_request_failed",undefined,keeperDetails())
+      }
+    }
   })
 }
-async function releaseBackgroundKeepAlive(): Promise<void> {
-  backgroundKeepAliveDesired = false
+async function releaseBackgroundKeepAlive():Promise<void>{
+  backgroundKeepAliveDesired=false
   backgroundGeneration++
-  await queueBackground(async () => {
-    if (backgroundKeepAliveDesired) return
-    try {
-      if (backgroundKeepAliveRequested) await BackgroundKeeper.stopKeepAlive()
-      backgroundKeepAliveRequested = false
-      backgroundState = "未申请"
-    } catch (error) { backgroundState = "释放失败"; log(safeError(error)) }
+  await queueBackground(async()=>{
+    if(backgroundKeepAliveDesired)return
+    try{
+      if(backgroundKeepAliveRequested)await BackgroundKeeper.stopKeepAlive()
+      backgroundKeepAliveRequested=false
+      keeperSnapshot=null
+      keeperResumeSamplePending=false
+      backgroundState="未申请"
+    }catch{
+      backgroundState="释放失败"
+      connectionEvent("keeper_release_failed",undefined,keeperDetails())
+    }
   })
 }
-function handleScenePhase(phase: ScenePhase): void {
+function checkBackgroundKeeper(now=Date.now(),force=false):void{
+  if(!tunnelWanted()||!backgroundKeepAliveDesired)return
+  if(backgroundTransition){
+    if(keeperOperationAt>0&&now-keeperOperationAt>KEEPER_FRESH_MS&&!keeperStallReported){
+      keeperStallReported=true
+      backgroundState="状态未知"
+      connectionEvent("keeper_operation_stalled",undefined,keeperDetails(now))
+    }
+    return
+  }
+  if(force||now-lastBackgroundCheck>=KEEPER_CHECK_MS)void requestBackgroundKeepAlive()
+}
+function handleScenePhase(phase:ScenePhase):void{
   const previous=lastScenePhase
   lastScenePhase=phase
   if(phase==="active"&&previous!=="active"&&tunnelWanted()){
     observeResume("foreground_resume")
     queryNetworkPath()
   }
-  if ((phase === "active" || phase === "background") && tunnelWanted()&&!backgroundTransition) void requestBackgroundKeepAlive()
+  if((phase==="active"||phase==="background")&&previous!==phase)checkBackgroundKeeper(Date.now(),true)
 }
 
 function installScenePhaseListener(): void {
@@ -1287,19 +1377,18 @@ function startRuntimeHeartbeat(): void {
         }
         const now=Date.now()
         if(tunnelWanted()){
-          if(now-lastHeartbeatAt>8000){observeResume("background_resume");queryNetworkPath()}
+          if(now-lastHeartbeatAt>8000){
+            connectionEvent("heartbeat_gap",undefined,{gap_ms:now-lastHeartbeatAt,...keeperDetails(now)})
+            keeperResumeSamplePending=true
+            observeResume("background_resume");queryNetworkPath();checkBackgroundKeeper(now,true)
+          }
           if(now-lastNetworkQuery>=5000)queryNetworkPath()
           checkControlWatchdog(now)
         }
         lastHeartbeatAt=now
         pruneChangePreviews()
         pruneSeenCommands()
-        if (!backgroundTransition && now-lastBackgroundCheck>=5000) {
-          lastBackgroundCheck=now
-          if(backgroundKeepAliveDesired&&tunnelWanted()&&backgroundState!=="已激活"&&now-lastKeeperRetry>=15000){
-            lastKeeperRetry=now;void requestBackgroundKeepAlive()
-          }else void refreshBackgroundState()
-        }
+        checkBackgroundKeeper(now)
         if (!lease.desired || stopRequested) {
           stopTunnel()
           if (stopRequested) { writeOwnedRuntimeLease("stopping", false); continue }
@@ -1681,7 +1770,7 @@ function scriptingStatusPayload(): Record<string, any> {
     environment: Script.env,
     tunnel: stopRequested ? "stopping" : controlConnectionHealthy() ? "online" : running || starting ? "connecting" : "stopped",
     wire_protocol: TUNNEL_WIRE_VERSION,
-    background_keep_alive: backgroundState === "已激活",
+    background_keep_alive: keeperHealthy(),
     connection_events:connectionEvents.slice(-20),
   }
 }
@@ -6412,7 +6501,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
       `ScriptingPlus v${VERSION}`,
       `status=${status}`,
       "Connection events (no credentials):",
-      ...connectionEvents.map(e=>e.at+" "+e.event+(e.http_status?" HTTP "+e.http_status:"")),
+      ...connectionEvents.map(e=>e.at+" "+e.event+(e.http_status?" HTTP "+e.http_status:"")+(Object.keys(connectionDetails(e)).length?" "+JSON.stringify(connectionDetails(e)):"")),
       "",
       body,
     ].join("\n")
@@ -6454,7 +6543,7 @@ function TunnelView({ onHide }: { onHide: () => () => void }) {
             </HStack>
             <Rule/>
             <InfoRow title="运行状态" value={statusDetail}/>
-            <InfoRow title="后台保活" value={foreignActive?"其他实例":backgroundState}/>
+            <InfoRow title="后台保活" value={foreignActive?"其他实例":keeperDisplay()}/>
             <MainAction title={stopping?"正在停止…":locked?"停止 Tunnel":"启动 Tunnel"} icon={stopping?"hourglass":locked?"stop.fill":"play.fill"} danger={locked} disabled={stopping} action={toggleTunnel}/>
             {(running||starting)&&!stopping&&typeof Script.onResume==="function"?<Button title="收起控制页 · 保持 Tunnel 运行" systemImage="chevron.down" action={hide}/>:null}
             {(running||starting)&&!stopping?<Text font={11} foregroundStyle={UI.muted}>再次打开脚本可恢复控制页。</Text>:null}
