@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.17.7
+ * CASIO WATCHES for Scripting 0.17.8
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.17.7"
+const APP_VERSION = "0.17.8"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -2044,13 +2044,15 @@ class WatchSessionController {
     const canWOR = hasProperty(requestChar, "writeWithoutResponse")
     if (!canWR && !canWOR) throw new Error("Casio 2C 不可写")
     const writeType = canWR ? "withResponse" : "withoutResponse"
+    const sentAt=Date.now()
     let pending!: PendingFeatureRequest
     const response = new Promise<number[]>((resolve, reject) => {
       pending = { request: [...request], label, resolve, reject, timer: null }
       pending.timer = setTimeout(() => {
         const idx = this.pendingFeatureRequests.indexOf(pending)
         if (idx >= 0) this.pendingFeatureRequests.splice(idx, 1)
-        reject(new Error(`${label} timeout`))
+        const observed=label.includes("GBD-200")?this.last2DResponses.filter(item=>item.at>=sentAt).slice(-16).map(item=>normalizeFeatureResponse(item.bytes).slice(0,2).map(b=>b.toString(16).padStart(2,"0")).join(" ")):[]
+        reject(new Error(`${label} timeout${label.includes("GBD-200")?"；等待期间 RX 特征头："+(observed.join(", ")||"无"):""}`))
       }, timeoutMs)
       this.pendingFeatureRequests.push(pending)
     })

@@ -107,7 +107,10 @@ export const GBD_ENROLLED_STEPS:readonly EnrolledStep[] = [
   // 47 confirmation is a separate phase, before these post-confirm requests.
   {request:[0x13],label:"post Basic"},
   {request:[0x20],label:"post Version"},
-  {request:[0x28],label:"post Watch Condition"},
+  // 47 01 already confirms initialization. Basic + Version are positive
+  // post-confirmation liveness checks. The reference probe treats its extra
+  // Watch Condition reads as optional; do not let a redundant 0x28 timeout
+  // tear down an initialized link. Earlier three 0x28 reads remain required.
 ]
 export const GBD_CONFIRM_AFTER = 14
 export function normalizeGbdFrame(frame:number[]):number[]{

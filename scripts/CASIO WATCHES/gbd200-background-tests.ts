@@ -79,9 +79,9 @@ export async function runGbdBackgroundTests(){
   const test=async(name:string,fn:()=>any)=>{try{await fn();passed.push(name)}catch(e){failed.push({test:name,error:String(e)})}}
   await test("exact UUID and encoded write modes",()=>{equal(parseTaskId(TASK),{id:ID,tx:"withResponse",rx:"withResponse"},"task ID");assert(!parseTaskId("gbd200-invalid-rr"),"reject bad ID")})
   await test("connected does not claim application READY",async()=>{const f=new Fake();await f.fire("connected");equal(f.state.phase,"connected","phase");equal(f.trace.length,0,"no I/O")})
-  await test("full 18-stage handshake across independent events",async()=>{
+  await test("full 17-stage handshake across independent events",async()=>{
     const f=new Fake();await f.fire("ready");equal(f.trace.length,1,"only first request");equal(f.state.phase,"waitingResponse","pending")
-    await f.drain();equal(f.state.phase,"ready","phase");equal(f.requests(),[[0x22],[0x10],[0x26],[0x28],[0x20],[0x28],[0x20],[0x28],[0x1d],[0x1e,0],[0x1e,1],[0x1f,0],[0x1f,1],[0x2f],[0x45],[0x13],[0x20],[0x28]],"historical request order");equal(f.trace.length,29,"all native writes")
+    await f.drain();equal(f.state.phase,"ready","phase");equal(f.requests(),[[0x22],[0x10],[0x26],[0x28],[0x20],[0x28],[0x20],[0x28],[0x1d],[0x1e,0],[0x1e,1],[0x1f,0],[0x1f,1],[0x2f],[0x45],[0x13],[0x20]],"required request order");equal(f.trace.length,28,"all native writes")
   })
   await test("foreground and background preserve enrolled wire order",async()=>{
     const f=new Fake();await f.ready();const trace:Trace[]=[]
@@ -92,6 +92,22 @@ export async function runGbdBackgroundTests(){
       waitForResponse:async(_l,match)=>{const a=[0x47,1];assert(match(a),"confirmation");return a}
     },false)
     equal(stableTrace(f.trace),stableTrace(trace),"wire trace")
+  })
+  await test("registered reopen requires confirmation and positive Basic/Version reads, not redundant Watch Condition",async()=>{
+    const requests:number[][]=[];let confirmed=false
+    await initializeGbd200Protocol({
+      requestFeature:async(a)=>{requests.push([...a]);if(confirmed&&a[0]===0x28)throw Error("post Watch Condition timeout");return response(a)},
+      write2D:async()=>{},sendFeatureRequest:async()=>{},
+      waitForResponse:async(_l,match)=>{const a=[0x47,1];assert(match(a),"confirmation");confirmed=true;return a}
+    },false)
+    equal(requests.slice(-2),[[0x13],[0x20]],"positive post confirmation readback")
+    let rejected=false
+    try{await initializeGbd200Protocol({
+      requestFeature:async(a)=>{if(confirmed&&a[0]===0x13)throw Error("Basic timeout");return response(a)},
+      write2D:async()=>{},sendFeatureRequest:async()=>{},
+      waitForResponse:async()=>[0x47,1]
+    },false)}catch(e){rejected=String(e).includes("Basic timeout")}
+    assert(rejected,"mandatory post confirmation read still blocks failure")
   })
   await test("foreground accepts wrapped 47 confirmation without extra writes",async()=>{
     const f=new Fake();await f.ready();const trace:Trace[]=[]
@@ -120,10 +136,10 @@ export async function runGbdBackgroundTests(){
   await test("incorrect peripheral never receives a write",async()=>{const f=new Fake();await f.fire("ready",{peripheralId:OTHER});equal(f.trace.length,0,"event ID");f.wrongNativeId=true;await f.fire("ready");equal(f.trace.length,0,"native ID")})
   await test("missing native epoch fails closed",async()=>{const f=new Fake();f.omitEpoch=true;await f.fire("ready");equal(f.trace.length,0,"no writes")})
   await test("old epoch and old revision rejected",async()=>{const f=new Fake();f.epoch=2;await f.fire("ready",{sessionEpoch:1});await f.fire("ready",{revision:0});await f.fire("ready",{generation:0});equal(f.trace.length,0,"old events")})
-  await test("new epoch after disconnect restores",async()=>{const f=new Fake();await f.ready();await f.fire("disconnected");equal(f.state.phase,"disconnected","phase");f.epoch++;await f.ready();equal(f.state.phase,"ready","phase");equal(f.trace.length,58,"two handshakes")})
+  await test("new epoch after disconnect restores",async()=>{const f=new Fake();await f.ready();await f.fire("disconnected");equal(f.state.phase,"disconnected","phase");f.epoch++;await f.ready();equal(f.state.phase,"ready","phase");equal(f.trace.length,56,"two handshakes")})
   await test("late gap from old epoch cannot invalidate new one",async()=>{const f=new Fake();await f.ready();f.epoch++;await f.ready();const old=f.state.epoch;await f.fire("gap",{sessionEpoch:1});equal(f.state.epoch,old,"epoch");equal(f.state.phase,"ready","phase")})
   await test("current gap requires new session",async()=>{const f=new Fake();await f.ready();await f.fire("gap");equal(f.state.phase,"recoveryRequired","phase");const n=f.trace.length;await f.fire("ready");equal(f.trace.length,n,"no replay");f.epoch++;await f.ready();equal(f.state.phase,"ready","new epoch")})
-  await test("delayed confirmation proceeds without replay",async()=>{const f=new Fake();f.delaySignal=true;await f.ready();equal(f.state.phase,"waitingConfirmation","phase");const n=f.trace.length;f.notify([0x47,1]);await f.drain();equal(f.state.phase,"ready","phase");equal(f.trace.length,n+3,"only post-confirmation")})
+  await test("delayed confirmation proceeds without replay",async()=>{const f=new Fake();f.delaySignal=true;await f.ready();equal(f.state.phase,"waitingConfirmation","phase");const n=f.trace.length;f.notify([0x47,1]);await f.drain();equal(f.state.phase,"ready","phase");equal(f.trace.length,n+2,"only post-confirmation")})
   await test("expired confirmation requires recovery on next event",async()=>{const f=new Fake();f.delaySignal=true;await f.ready();f.state.deadline=Date.now()-1;const n=f.trace.length;f.notify([0x47,1]);await f.drain();equal(f.state.phase,"recoveryRequired","phase");equal(f.trace.length,n,"no expired write")})
   await test("interactive binding not performed in background",async()=>{const f=new Fake();f.signal=2;await f.ready();equal(f.state.phase,"recoveryRequired","phase");assert(!f.requests().some(a=>a[0]===0x3d),"no pair write")})
   await test("blank binding info not overwritten",async()=>{const f=new Fake();f.blank=true;await f.ready();equal(f.state.phase,"recoveryRequired","phase");equal(f.trace.length,1,"read only")})
