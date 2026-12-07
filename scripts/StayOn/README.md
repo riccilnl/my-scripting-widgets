@@ -1,16 +1,26 @@
 # StayOn
 
-自动常亮工具，适用于支持原生 Wake Lock、PiP（PRO）和脚本最小化的 Scripting。
+自动常亮工具。适用于支持 Wake Lock、原生自定义 PiP（PRO）及脚本最小化的 Scripting。
 
 ## 使用
-打开即开启常亮。最小化后可以运行其他脚本。离开 Scripting 时请求开启原生 PiP，返回时请求关闭。停止常亮会关闭页面并恢复启动前的 Wake Lock 状态。手动关闭系统浮窗会结束本次跨 App 常亮；下次离开 Scripting 时再次尝试启动。请勿通过强制结束脚本或 App 来代替正常停止。
+打开即开启 Wake Lock；最小化后目标是继续使用其他脚本。离开 Scripting 时由原生 PiP 自动启动，返回时自动关闭。正常停止恢复原有 Wake Lock。自动切换及跨 App 常亮仍待实机验收。
 
 ## 远程资源
 https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/StayOn.scripting
 
-## 实现与验收边界
-0.1.1 使用自定义原生 PiP，不播放音视频、不改变音频会话、不联网、不修改系统自动锁屏设置。修正当前 SDK 拒绝的 PiP 内容视图专用属性以及 secondary 颜色值；改用 AppEvents.scenePhase 驱动 pip.isPresented，inactive 不触发切换。日志记录的是请求而非实际 PiP 启动成功。该方式仍须验证最小化后观察器、PiP 源视图与后台事件是否有效。正常退出还原原先的锁状态；其他脚本同时修改全局 Wake Lock 时无法保证独立所有权。
+## 0.1.2 故障修正与取证
+0.1.1 的已确认设计缺陷：删除原生自动 PiP 属性，改为在页面 useEffect 内收到 background 之后请求启动。最小化后是否仍有可用的 PiP 源、事件是否到达、系统是否接受请求均未取证。
 
-尚未在 iPhone 验收：最小化后原生 PiP 源视图是否仍然有效，自定义 PiP 是否阻止系统自动锁屏、边缘隐藏后是否有效、返回前台是否关闭浮窗、退出是否恢复锁屏。不能仅凭 PiP 显示判定跨 App 常亮有效。若自定义 PiP 无效，需要实测后改用视频 PiP，而非宣称已经实现全局常亮。
+恢复官方 PiP 文档定义的内容视图专用属性 pipShowOnBackground、pipHideOnForeground、onPipStart、onPipStop。当前宿主 VStackProps 缺少这些文档属性，故通过独立属性对象展开传递，不使用 any 或类型断言；是否被当前宿主桥接仍需验证。移除与原生机制竞争的 JS 启停逻辑。脚本层 AppEvents、onMinimize、onResume 独立于页面监听，前台恢复 Wake Lock。
 
-建议先将系统自动锁屏设为 30 秒，分别在 Scripting、其他脚本、Safari/微信和浮窗边缘隐藏状态下静置至少 60 秒，再检查恢复与停止行为。
+本地 stayon-diagnostics.log 每次运行覆盖，最多保留 100 条事件：start、wake.enabled、page.mount/unmount、minimize.request/result、script.minimized/resumed、scene、pip.didStart/didStop、wake.restored。异步写入在系统挂起时可能延迟；返回前台产生的新事件会保存已有内存日志。无网络上传。手动画中画按钮仅用于区分原生 PiP 能否启动与自动触发失败，不作为正常工作模式。请在正常停止后再更新脚本。
+
+## 验收
+在系统自动锁屏为 30 秒时测试：
+1. StayOn 前台直接离开 App，观察 PiP；返回是否关闭。
+2. 最小化后留在 Scripting 使用其他脚本，不应有 PiP。
+3. 最小化后切换 Safari，观察 PiP 并静置至少 60 秒；返回 Scripting 后确认浮窗关闭。
+4. 正常停止后确认自动锁屏恢复。
+5. 如未显示 PiP，使用诊断按钮一次，收集日志。
+
+PiP 回调未出现不代表事件必然没有发生；需要结合页面状态及真实 UI 判断。若原生自定义 PiP 在最小化后不可用或不能防熄屏，则需评估视频 PiP 及宿主支持，不能将本版当作已验收的全局常亮。
