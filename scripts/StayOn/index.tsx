@@ -4,7 +4,20 @@ import {
   useEffect, useObservable, useState,
 } from "scripting"
 
-const VERSION = "0.1.2"
+const VERSION = "0.1.3"
+let phase: "active" | "inactive" | "background" = "active"
+let inBackground = false
+let ending = false
+let setPiP: ((show: boolean, reason: string) => void) | undefined
+
+function requestPiP(show: boolean, reason: string) {
+  if (ending && show) return
+  if (!setPiP) {
+    record("pip.unbound reason=" + reason)
+    return
+  }
+  setPiP(show, reason)
+}
 const diagnosticPath = Script.directory + "/stayon-diagnostics.log"
 const events: string[] = []
 let writes = Promise.resolve()
@@ -29,8 +42,13 @@ function PiPContent() {
   const nativePiP = {
     pipShowOnBackground: true,
     pipHideOnForeground: true,
-    onPipStart: () => record("pip.didStart"),
-    onPipStop: () => record("pip.didStop"),
+    onPipStart: () => {
+      record("pip.didStart phase=" + phase)
+      if (ending || !inBackground && phase === "active") {
+        requestPiP(false, "lateStart")
+      }
+    },
+    onPipStop: () => record("pip.didStop phase=" + phase),
   }
   return <VStack {...nativePiP} spacing={6}
     frame={{ width: 320, height: 180 }} background="black">
@@ -41,7 +59,7 @@ function PiPContent() {
 }
 
 // App-scoped idle timer; keep the original value for normal termination.
-// Native PiP manages app transitions; the script-level listener records evidence.
+// Native transition plus script-level explicit observable reconciliation.
 function Page() {
   const dismiss = Navigation.useDismiss()
   const pipPresented = useObservable(false)
@@ -50,15 +68,26 @@ function Page() {
 
   useEffect(() => {
     record("page.mount")
+    const control = (show: boolean, reason: string) => {
+      try {
+        const before = pipPresented.value
+        pipPresented.setValue(show)
+        record("pip.request=" + show + " previous=" + before + " reason=" + reason + " current=" + pipPresented.value)
+      } catch (error) {
+        record("pip.request.error=" + String(error))
+      }
+    }
+    setPiP = control
     return () => {
       record("page.unmount")
-      // Do not clear native PiP during minimization or view lifecycle changes.
+      if (setPiP === control) setPiP = undefined
     }
   }, [])
 
   function stop() {
     record("user.stop")
-    pipPresented.setValue(false)
+    ending = true
+    requestPiP(false, "user.stop")
     dismiss()
   }
 
@@ -108,12 +137,6 @@ function Page() {
       <Spacer />
       {canMinimize ? <Button title="最小化" action={() => { void minimize() }} buttonStyle="borderedProminent" frame={{ maxWidth: "infinity" }} /> : <Text font="caption" foregroundStyle="secondaryLabel">当前环境不支持脚本最小化</Text>}
       <Button title="停止常亮" action={stop} buttonStyle="bordered" />
-      <Button title="诊断：手动画中画" action={() => {
-        const next = !pipPresented.value
-        record("manual.pip.request=" + next)
-        pipPresented.setValue(next)
-      }} buttonStyle="plain" />
-      <Text font="caption2" foregroundStyle="secondaryLabel">诊断仅用于验证系统浮窗，不是常亮模式</Text>
       <Text font="caption2" foregroundStyle="secondaryLabel">StayOn {VERSION}</Text>
     </VStack>
   </NavigationStack>
@@ -131,10 +154,17 @@ async function main() {
       record("wake.error=" + String(error))
     }
   }
-  const sceneChanged = (phase: "active" | "inactive" | "background") => {
-    record("scene." + phase)
-    // No JS PiP request here: do not race the documented native transition.
-    if (phase === "active") ensureWakeLock()
+  const sceneChanged = (next: "active" | "inactive" | "background") => {
+    phase = next
+    record("scene." + next)
+    if (next === "background") {
+      inBackground = true
+      requestPiP(true, "scene.background")
+    } else if (next === "active") {
+      inBackground = false
+      ensureWakeLock()
+      requestPiP(false, "scene.active")
+    }
   }
   try {
     original = await Device.isWakeLockEnabled
@@ -152,6 +182,7 @@ async function main() {
       removeResume = Script.onResume(() => {
         record("script.resumed")
         ensureWakeLock()
+        if (!inBackground && phase === "active") requestPiP(false, "script.resumed")
       })
     }
     await Navigation.present({
@@ -161,6 +192,8 @@ async function main() {
     })
   } finally {
     record("script.finally")
+    ending = true
+    requestPiP(false, "script.finally")
     if (listening) AppEvents.scenePhase.removeListener(sceneChanged)
     removeMinimize?.()
     removeResume?.()
