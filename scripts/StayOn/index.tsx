@@ -1,18 +1,35 @@
 import {
   AppEvents, Button, Device, HStack, Image, Navigation,
   NavigationStack, Script, Spacer, Text, VStack,
-  useObservable, useState,
+  useEffect, useObservable, useState,
 } from "scripting"
 
-const VERSION = "0.1.0"
+const VERSION = "0.1.1"
 
 // App-scoped idle timer; keep the original value for normal termination.
-// PiP is delegated to the native view modifier, not a background JS timer.
+// Use the typed PiP observable and app-level lifecycle events.
 function Page() {
   const dismiss = Navigation.useDismiss()
   const pipPresented = useObservable(false)
   const [message, setMessage] = useState("离开 Scripting 时自动开启画中画")
   const canMinimize = Script.supportsMinimization()
+
+  useEffect(() => {
+    const onScene = (phase: "active" | "inactive" | "background") => {
+      if (phase === "background") {
+        pipPresented.setValue(true)
+        console.log("StayOn: PiP start requested")
+      } else if (phase === "active") {
+        pipPresented.setValue(false)
+        console.log("StayOn: PiP stop requested")
+      }
+    }
+    AppEvents.scenePhase.addListener(onScene)
+    return () => {
+      AppEvents.scenePhase.removeListener(onScene)
+      pipPresented.setValue(false)
+    }
+  }, [])
 
   function stop() {
     pipPresented.setValue(false)
@@ -22,7 +39,7 @@ function Page() {
   async function minimize() {
     try {
       if (!await Script.minimize()) {
-        setMessage("最小化未成功，请检查 Scripting 的多窗口设置")
+        setMessage("最小化未成功，请检查是否启用了多窗口模式")
       }
     } catch (error) {
       setMessage("最小化失败：" + String(error))
@@ -40,16 +57,6 @@ function Page() {
           spacing={6}
           frame={{ width: 320, height: 180 }}
           background="black"
-          pipShowOnBackground={true}
-          pipHideOnForeground={true}
-          onPipStart={() => {
-            console.log("StayOn: native PiP started")
-            setMessage("画中画已启动；返回 Scripting 后自动关闭")
-          }}
-          onPipStop={() => {
-            console.log("StayOn: native PiP stopped")
-            setMessage("画中画已关闭；下次离开 Scripting 时自动启动")
-          }}
         >
           <Image systemName="power" font="largeTitle" foregroundStyle="green" />
           <Text font="headline" foregroundStyle="white">StayOn</Text>
@@ -60,26 +67,26 @@ function Page() {
       <Spacer />
       <Image systemName="power.circle.fill" font={96} foregroundStyle="green" />
       <Text font="title" fontWeight="semibold">常亮已开启</Text>
-      <Text font="subheadline" foregroundStyle="secondary">Scripting 内使用原生 Wake Lock</Text>
+      <Text font="subheadline" foregroundStyle="secondaryLabel">Scripting 内使用原生 Wake Lock</Text>
       <VStack spacing={12} padding={16} frame={{ maxWidth: "infinity" }}>
         <HStack>
           <Image systemName="iphone" foregroundStyle="green" />
           <Text>应用内常亮</Text>
           <Spacer />
-          <Text foregroundStyle="secondary">无浮窗</Text>
+          <Text foregroundStyle="secondaryLabel">无浮窗</Text>
         </HStack>
         <HStack>
           <Image systemName="pip" foregroundStyle="green" />
           <Text>跨 App 常亮</Text>
           <Spacer />
-          <Text foregroundStyle="secondary">自动切换</Text>
+          <Text foregroundStyle="secondaryLabel">自动切换</Text>
         </HStack>
-        <Text font="caption" foregroundStyle="secondary">{message}</Text>
+        <Text font="caption" foregroundStyle="secondaryLabel">{message}</Text>
       </VStack>
       <Spacer />
-      {canMinimize ? <Button title="最小化" action={() => { void minimize() }} buttonStyle="borderedProminent" frame={{ maxWidth: "infinity" }} /> : <Text font="caption" foregroundStyle="secondary">当前环境不支持脚本最小化</Text>}
+      {canMinimize ? <Button title="最小化" action={() => { void minimize() }} buttonStyle="borderedProminent" frame={{ maxWidth: "infinity" }} /> : <Text font="caption" foregroundStyle="secondaryLabel">当前环境不支持脚本最小化</Text>}
       <Button title="停止常亮" action={stop} buttonStyle="bordered" />
-      <Text font="caption2" foregroundStyle="secondary">StayOn {VERSION}</Text>
+      <Text font="caption2" foregroundStyle="secondaryLabel">StayOn {VERSION}</Text>
     </VStack>
   </NavigationStack>
 }
@@ -99,7 +106,7 @@ async function main() {
   const sceneChanged = (phase: "active" | "inactive" | "background") => {
     console.log("StayOn: scene", phase)
     // Do not treat transient inactive states as leaving the app.
-    // Native PiP flags handle actual app background/foreground transitions.
+    // Page's PiP observable is driven by the same app-level transitions.
     if (phase === "active") ensureWakeLock()
   }
   try {
