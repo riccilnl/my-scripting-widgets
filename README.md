@@ -14,6 +14,7 @@
 - [Home Assistant](https://github.com/riccilnl/my-scripting-widgets/raw/main/Home%20Assistant.scripting)
 - [IP检测](https://github.com/riccilnl/my-scripting-widgets/raw/main/IP%E6%A3%80%E6%B5%8B.scripting)
 - [Navidrome播放器](https://github.com/riccilnl/my-scripting-widgets/raw/main/Navidrome%E6%92%AD%E6%94%BE%E5%99%A8.scripting)
+- [ScriptingPlus Local](https://github.com/riccilnl/my-scripting-widgets/raw/main/ScriptingPlus%20Local.scripting)
 - [ScriptingPlus](https://github.com/riccilnl/my-scripting-widgets/raw/main/ScriptingPlus.scripting)
 - [Send to BOOX](https://github.com/riccilnl/my-scripting-widgets/raw/main/Send%20to%20BOOX.scripting)
 - [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
