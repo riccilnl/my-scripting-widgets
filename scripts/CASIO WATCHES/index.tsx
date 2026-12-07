@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.18.1
+ * CASIO WATCHES for Scripting 0.18.2
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.18.1"
+const APP_VERSION = "0.18.2"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"

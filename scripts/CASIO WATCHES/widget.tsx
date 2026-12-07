@@ -47,7 +47,7 @@ function HealthWidget({d}:{d:HealthWidgetData}){
      {d.module==="3516"?<><Metric label="静息心率" value={fmt(d.resting)} unit="bpm" icon="heart.text.square"/><Metric label="最近睡眠" value={sleep(d.sleepMinutes)} unit={d.sleepDate??"无记录"} icon="moon.zzz"/></>:<Text font="caption" foregroundStyle="secondaryLabel">活动记录 · 近七日</Text>}
    </HStack>
    <Text font="caption" fontWeight="semibold">近七日步数</Text>
-   {d.history.length?d.history.map(row=><HStack key={row.date} spacing={6}><Text font="caption2" foregroundStyle="secondaryLabel">{row.date.slice(5)}</Text><Spacer/><Text font="caption">{fmt(row.steps)} 步</Text></HStack>):<Text font="caption" foregroundStyle="secondaryLabel">尚无活动记录</Text>}
+   {d.history.length?<VStack spacing={3}>{d.history.map(row=><HStack key={row.date} spacing={6}><Text font="caption2" foregroundStyle="secondaryLabel">{row.date.slice(5)}</Text><Spacer/><Text font="caption2">{fmt(row.steps)} 步</Text></HStack>)}</VStack>:<Text font="caption" foregroundStyle="secondaryLabel">尚无活动记录</Text>}
    </>:null}
    <Spacer/><Footer d={d}/>
  </VStack>

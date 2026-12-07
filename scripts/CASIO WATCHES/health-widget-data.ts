@@ -11,6 +11,8 @@ export function readHealthWidget(read:(key:string)=>unknown,parameter:unknown,no
   let requested:any=parameter;
   if(typeof requested==="string"){try{requested=JSON.parse(requested)}catch(_){}}
   if(obj(requested))requested=requested.module;
+  if(requested===3506||requested===3516)requested=String(requested);
+  if(typeof requested==="string")requested=requested.trim();
   const normalized=requested==="3506"||requested==="GBD-200"?"3506":requested==="3516"||requested==="DW-H5600"?"3516":null;
   const registry=obj(read("casio.watches.registryV4")),watches=obj(registry?.watches);
   if(!registry||registry.version!==4||!watches)return blank(null,"请先在客户端添加手表");
