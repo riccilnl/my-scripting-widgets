@@ -576,18 +576,16 @@ function AccountEditor({ initial, initialProvider, autoStartAuthorization = fals
       <Section header={<Text>账号信息</Text>}>
         {initial ? <HStack spacing={10}><Image systemName={providerIcon(provider)} foregroundStyle={providerColor(provider)} font="title2" frame={{ width: 30 }} /><Text>{providerName(provider)}</Text><Spacer /><Text font="caption" foregroundStyle={connected ? "systemGreen" : "systemOrange"}>{connected ? "已连接" : "未连接"}</Text></HStack> : <Picker title="邮箱服务" value={provider} onChanged={(value: any) => {
           const next = value as Provider
-          if (initial && next !== initial.provider) { setLoginStatus("已有账号不能更改服务类型，请添加新账号"); return }
           setProvider(next)
           setSecret("")
-          if (!initial) setName(providerName(next))
+          setName(providerName(next))
         }}>
           <Text tag="cloudmail">Cloud Mail</Text>
-          {initial?.provider === "gmail" ? <Text tag="gmail">Gmail</Text> : null}
-          {microsoftOAuthConfigured() || initial?.provider === "microsoft" ? <Text tag="microsoft">Microsoft 365</Text> : null}
-          {imapGatewayConfigured() || initial?.provider === "qq" ? <Text tag="qq">QQ 邮箱</Text> : null}
-          {imapGatewayConfigured() || initial?.provider === "netease163" ? <Text tag="netease163">网易 163</Text> : null}
-          {imapGatewayConfigured() || initial?.provider === "netease126" ? <Text tag="netease126">网易 126</Text> : null}
-          {imapGatewayConfigured() || initial?.provider === "yeah" ? <Text tag="yeah">Yeah 邮箱</Text> : null}
+          {microsoftOAuthConfigured() ? <Text tag="microsoft">Microsoft 365</Text> : null}
+          {imapGatewayConfigured() ? <Text tag="qq">QQ 邮箱</Text> : null}
+          {imapGatewayConfigured() ? <Text tag="netease163">网易 163</Text> : null}
+          {imapGatewayConfigured() ? <Text tag="netease126">网易 126</Text> : null}
+          {imapGatewayConfigured() ? <Text tag="yeah">Yeah 邮箱</Text> : null}
         </Picker>}
         <TextField title="显示名称" value={name} onChanged={setName} disabled={busy} />
         {initial || provider === "gmail" || provider === "microsoft" ? <HStack><Text>邮箱地址</Text><Spacer minLength={8} /><Text foregroundStyle="secondaryLabel" lineLimit={2}>{address || "授权后获取"}</Text></HStack> : <TextField title="邮箱地址" prompt="name@example.com" value={address} onChanged={setAddress} disabled={busy} />}
