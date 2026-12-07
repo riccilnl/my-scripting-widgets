@@ -1,4 +1,4 @@
-# ScriptingPlus Local 1.0.5
+# ScriptingPlus Local 1.0.8
 
 Independent LAN MCP server derived from ScriptingPlus 1.4.4. The original OpenAI Tunnel project is unchanged. index.tsx retains the upstream core with Local-specific deployment and archive safety fixes; local.tsx is the HTTP transport and UI. No OpenAI API calls are made by the local entry point.
 
@@ -39,3 +39,16 @@ Uses the same staged verified transaction helper as ScriptingPlus 1.5.2. Journal
 ## 1.0.7 type declaration fix
 
 Declare the existing GitHub preview SHA and existence fields (`githubExpectedSha?: string | null`, `githubExpectedExists?: boolean`) in `PendingChangePreview`. No runtime logic change. A strict TypeScript reproduction of the nine diagnostics passes after this change; complete on-device SDK type checking remains pending.
+
+
+## 1.0.8 tool capability parity
+
+Aligned with Tunnel 1.5.7, whose new run/session and archive paths were accepted on-device. Local retains its independent LAN transport, bearer key, default read-only mode (7 tools), management mode (19 tools), protected-project policy, serialized HTTP tool execution, network recovery and background lifecycle. No Tunnel is started by Local.
+
+The authenticated scripting_status response retains existing Local-specific fields and adds host_app_version, host_app_build, host_system_version, session_call_available and native_archive_extract_available. These availability flags do not guarantee native authorization or runtime success. The scripting_validate result explicitly reports validation_scope=structure_only; no TSX compiler or external checking service is installed.
+
+Management scripting_run retains legacy string query_parameters and accepts optional query_parameters_json for typed JSON objects, with the same byte/key/depth limits and reserved-property rejection as Tunnel. Use mode=session, session_message_json and optional session_timeout_ms (100–30000, default 30000) for projects exposing ScriptSession.serve. Session calls may start a service, do not fall back to Script.run, and a timeout does not undo accepted work. Read-only mode denies both run modes. The @github path remains string-only and cannot bypass protected-project checks through typed/session arguments.
+
+All four ZIP extraction paths now use the same bounded native Archive.extractZip implementation (PRO) as Tunnel when present. Missing native API retains legacy FileManager.unzip; a native failure is never retried with legacy extraction. Existing ZIP admission checks, staging, snapshots, stale-preview checks and rollback remain. Native ZIP creation remains unchanged. Local self-test also checks the new status fields, run schema, read-only/session/protected-project and typed GitHub denial, and structure-only scope.
+
+No device connection or installed-script changes were made for this release. Local-specific HTTP integration and native device acceptance remain pending. Regression tests are repository-only and excluded from the installation package.

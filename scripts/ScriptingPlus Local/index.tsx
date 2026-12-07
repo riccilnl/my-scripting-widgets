@@ -1,5 +1,6 @@
 import {
   AppEvents,
+  Device,
   Button,
   List,
   Navigation,
@@ -15,7 +16,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.0.7"
+const VERSION = "1.0.8"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -37,6 +38,8 @@ const MAX_SEARCH_RESULTS = 100
 const MAX_SEARCH_PREVIEW_CHARS = 240
 const MAX_RUN_RESULT_BYTES = 256 * 1024
 const MAX_RUN_QUERY_PARAMETERS = 50
+const MAX_RUN_JSON_BYTES = 64 * 1024
+const MAX_RUN_JSON_DEPTH = 32
 const MAX_PATH_MUTATION_ENTRIES = 1000
 const MAX_PATH_MUTATION_BYTES = 8 * 1024 * 1024
 const MAX_VALIDATE_ENTRIES = 2000
@@ -83,6 +86,11 @@ const SCRIPTING_STATUS_TOOL = {
       environment: { type: "string" },
       tunnel: { type: "string" },
       wire_protocol: { type: "string" },
+      host_app_version: { type: "string" },
+      host_app_build: { type: "string" },
+      host_system_version: { type: "string" },
+      session_call_available: { type: "boolean" },
+      native_archive_extract_available: { type: "boolean" },
       background_keep_alive: { type: "boolean" },
     },
     required: [
@@ -333,7 +341,7 @@ const SCRIPTING_EDIT_TOOL = {
 
 const SCRIPTING_RUN_TOOL = {
   description:
-    "Run another Scripting project with the native Script.run API and wait for Script.exit(result). Defaults to single_mode=true. ScriptingPlus and the rescue bridge cannot be run through this tool.",
+    "Run a project with Script.run (default single_mode=true), or explicitly call a ScriptSession service without restarting it. For typed run arguments use query_parameters_json; legacy query_parameters remains string-only. Control projects are blocked. Session calls may start a service and a timeout does not undo work.",
   inputSchema: {
     type: "object",
     properties: {
@@ -342,6 +350,10 @@ const SCRIPTING_RUN_TOOL = {
         type: "object",
         additionalProperties: { type: "string" },
       },
+      query_parameters_json: { type: "string", description: "JSON object for typed Script.run parameters; mutually exclusive with query_parameters." },
+      mode: { type: "string", enum: ["run", "session"] },
+      session_message_json: { type: "string", description: "JSON message for mode=session; maximum 64 KiB." },
+      session_timeout_ms: { type: "integer", minimum: 100, maximum: 30000 },
       single_mode: { type: "boolean" },
     },
     required: ["project"],
@@ -354,6 +366,7 @@ const SCRIPTING_RUN_TOOL = {
       ok: { type: "boolean" },
       project: { type: "string" },
       single_mode: { type: "boolean" },
+      mode: { type: "string", enum: ["run", "session"] },
       result_type: { type: "string" },
       result_json: { type: "string" },
       result_size_bytes: { type: "integer" },
@@ -437,7 +450,7 @@ const SCRIPTING_PROJECT_DELETE_PREVIEW_TOOL = {
 
 const SCRIPTING_VALIDATE_TOOL = {
   description:
-    "Validate one Scripting project structure and manifest, detect symbolic links, check entrypoints, and conservatively check literal relative imports. Read-only.",
+    "Validate project structure, manifest, entrypoints, symbolic links and literal relative imports. Read-only structural check only; does not compile or type-check TypeScript or verify native APIs.",
   inputSchema: {
     type: "object",
     properties: { project: { type: "string", minLength: 1 } },
@@ -451,6 +464,7 @@ const SCRIPTING_VALIDATE_TOOL = {
       ok: { type: "boolean" },
       project: { type: "string" },
       valid: { type: "boolean" },
+      validation_scope: { type: "string", enum: ["structure_only"] },
       error_count: { type: "integer" },
       warning_count: { type: "integer" },
       file_count: { type: "integer" },
@@ -1426,6 +1440,30 @@ function validateModernRequest(
   return null
 }
 
+// Older hosts may not expose the latest Device fields. Never make status
+// (or the Tunnel itself) depend on a new native capability.
+function hostVersionField(read: () => unknown): string {
+  try {
+    const value = read()
+    return typeof value === "string" ? value : ""
+  } catch { return "" }
+}
+
+function sessionCallAvailable(): boolean {
+  try { return typeof ScriptSession !== "undefined" && typeof ScriptSession.call === "function" }
+  catch { return false }
+}
+
+function hostCapabilityPayload() {
+  return {
+    host_app_version: hostVersionField(() => Device.appVersion),
+    host_app_build: hostVersionField(() => Device.appBuildNumber),
+    host_system_version: hostVersionField(() => Device.systemVersion),
+    session_call_available: sessionCallAvailable(),
+    native_archive_extract_available: nativeArchiveExtractAvailable(),
+  }
+}
+
 function scriptingStatusPayload(): Record<string, any> {
   return {
     ok: true,
@@ -1433,6 +1471,7 @@ function scriptingStatusPayload(): Record<string, any> {
     environment: Script.env,
     tunnel: running ? "online" : "stopped",
     wire_protocol: TUNNEL_WIRE_VERSION,
+    ...hostCapabilityPayload(),
     background_keep_alive: backgroundKeepAliveRequested,
   }
 }
@@ -2057,8 +2096,7 @@ async function scriptingProjectDeployPreviewPayload(
   let staged: { entries: PathSnapshotEntry[]; totalBytes: number }
   try {
     await FileManager.writeAsBytes(zipPath, archiveBytes)
-    await FileManager.createDirectory(stage, false)
-    await FileManager.unzip(zipPath, stage)
+    await extractVerifiedZip(zipPath, stage)
     staged = await capturePathSnapshot(stage, "directory")
     if (staged.totalBytes !== inspected.totalUncompressedBytes) {
       throw new Error("deploy archive extracted size does not match ZIP metadata")
@@ -2178,8 +2216,7 @@ async function applyProjectDeployPreview(
   try {
     await FileManager.writeAsBytes(zipPath, archiveBytes)
     if (await FileManager.exists(stage)) throw new Error("deploy staging path collision")
-    await FileManager.createDirectory(stage, false)
-    await FileManager.unzip(zipPath, stage)
+    await extractVerifiedZip(zipPath, stage)
 
     const staged = await capturePathSnapshot(stage, "directory")
     if (!samePathSnapshot(staged.entries, expectedAfter)) {
@@ -2226,56 +2263,114 @@ async function applyProjectDeployPreview(
   }
 }
 
+function controlProject(v: unknown): boolean {
+  if (typeof v !== "string") return false
+  const s = v.normalize("NFKC").trim().toLowerCase()
+  return s === "scriptingplus" || s === "scriptingplus local" || s === "scripting tunnel probe" || s.startsWith("__scriptingplus_") || s.startsWith(".")
+}
+// Validate data before invoking native APIs. Never coerce typed values into
+// strings or retry a failed service call with Script.run.
+function parseRunJson(raw: unknown, label: string): any {
+  if (typeof raw !== "string") throw new Error(label + " must be a JSON string")
+  if (utf8ByteLength(raw) > MAX_RUN_JSON_BYTES) throw new Error(label + " exceeds JSON byte limit")
+  let value: any
+  try { value = JSON.parse(raw) } catch { throw new Error(label + " must be valid JSON") }
+  function visit(node: unknown, depth: number): void {
+    if (depth > MAX_RUN_JSON_DEPTH) throw new Error(label + " exceeds JSON nesting limit")
+    if (typeof node === "number" && !Number.isFinite(node)) throw new Error(label + " contains a non-finite number")
+    if (node !== null && typeof node === "object") {
+      for (const [key, child] of Object.entries(node)) {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") {
+          throw new Error(label + " contains a reserved property name")
+        }
+        visit(child, depth + 1)
+      }
+    }
+  }
+  visit(value, 0)
+  return value
+}
+
+function checkRunParameterKeys(parameters: Record<string, unknown>): void {
+  const keys = Object.keys(parameters)
+  if (keys.length > MAX_RUN_QUERY_PARAMETERS) {
+    throw new Error("query parameters exceed " + MAX_RUN_QUERY_PARAMETERS + " entries")
+  }
+  for (const key of keys) {
+    if (!key || key.length > 256) throw new Error("query parameter names must contain 1 to 256 characters")
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      throw new Error("reserved query parameter name")
+    }
+  }
+}
+
 async function scriptingRunPayload(args: Record<string, any>): Promise<Record<string, any>> {
   const project = typeof args.project === "string" ? args.project : ""
   const projectError = validateProjectName(project)
   if (projectError) throw new Error(projectError)
-  if (project === "ScriptingPlus" || project === "Scripting Tunnel Probe") {
-    throw new Error("running the MCP control project through scripting_run is not allowed")
-  }
+  if (controlProject(project)) throw new Error("running an MCP control project is not allowed")
 
+  const mode = args.mode === undefined ? "run" : args.mode
+  if (mode !== "run" && mode !== "session") throw new Error("mode must be run or session")
   const singleMode = args.single_mode === undefined ? true : args.single_mode
   if (typeof singleMode !== "boolean") throw new Error("single_mode must be a boolean")
-
-  let queryParameters: Record<string, string> | undefined
-  if (args.query_parameters !== undefined) {
-    if (!isPlainObject(args.query_parameters)) throw new Error("query_parameters must be an object")
-    const entries = Object.entries(args.query_parameters)
-    if (entries.length > MAX_RUN_QUERY_PARAMETERS) {
-      throw new Error(`query_parameters exceeds ${MAX_RUN_QUERY_PARAMETERS} entries`)
-    }
-    queryParameters = {}
-    for (const [key, value] of entries) {
-      if (!key || key.length > 256) throw new Error("query parameter names must contain 1 to 256 characters")
-      if (typeof value !== "string") throw new Error("query parameter values must be strings")
-      if (value.length > 4096) {
-        throw new Error("query parameter values must not exceed 4096 characters")
-      }
-      queryParameters[key] = value
-    }
-  }
-
   let result: unknown
-  if (project === "@github") {
-    result = await scriptingGitHubCompatRunPayload(queryParameters)
-  } else {
+
+  if (mode === "session") {
+    if (project === "@github") throw new Error("@github does not support session mode")
+    if (args.single_mode !== undefined || args.query_parameters !== undefined || args.query_parameters_json !== undefined) {
+      throw new Error("session mode does not accept Script.run parameters")
+    }
+    if (!sessionCallAvailable()) throw new Error("ScriptSession.call is unavailable on this Scripting host")
+    const message = parseRunJson(args.session_message_json, "session_message_json")
+    const timeout = args.session_timeout_ms === undefined ? 30000 : args.session_timeout_ms
+    if (!Number.isInteger(timeout) || timeout < 100 || timeout > 30000) {
+      throw new Error("session_timeout_ms must be an integer from 100 to 30000")
+    }
     await resolveExistingProject(project)
-    result = await Script.run({
-      name: project,
-      ...(queryParameters ? { queryParameters } : {}),
-      singleMode,
-    })
+    result = await ScriptSession.call({ name: project, message, timeout })
+  } else {
+    if (args.session_message_json !== undefined || args.session_timeout_ms !== undefined) {
+      throw new Error("session parameters require mode=session")
+    }
+    if (args.query_parameters !== undefined && args.query_parameters_json !== undefined) {
+      throw new Error("query_parameters and query_parameters_json are mutually exclusive")
+    }
+    let queryParameters: Record<string, any> | undefined
+    if (args.query_parameters_json !== undefined) {
+      if (project === "@github") throw new Error("@github requires legacy string query_parameters")
+      const parsed = parseRunJson(args.query_parameters_json, "query_parameters_json")
+      if (!isPlainObject(parsed)) throw new Error("query_parameters_json must decode to an object")
+      checkRunParameterKeys(parsed)
+      queryParameters = parsed
+    } else if (args.query_parameters !== undefined) {
+      if (!isPlainObject(args.query_parameters)) throw new Error("query_parameters must be an object")
+      checkRunParameterKeys(args.query_parameters)
+      const entries = Object.entries(args.query_parameters)
+      for (const [, value] of entries) {
+        if (typeof value !== "string") throw new Error("query parameter values must be strings; use query_parameters_json for typed values")
+        if (value.length > 4096) throw new Error("query parameter values must not exceed 4096 characters")
+      }
+      queryParameters = Object.fromEntries(entries)
+    }
+    if (project === "@github") {
+      result = await scriptingGitHubCompatRunPayload(queryParameters)
+    } else {
+      await resolveExistingProject(project)
+      result = await Script.run({ name: project, ...(queryParameters ? { queryParameters } : {}), singleMode })
+    }
   }
 
   const resultJson = serializeRunResult(result)
   const resultSizeBytes = utf8ByteLength(resultJson)
   if (resultSizeBytes > MAX_RUN_RESULT_BYTES) {
-    throw new Error(`Script.run result exceeds ${MAX_RUN_RESULT_BYTES} byte result limit`)
+    throw new Error("script result exceeds " + MAX_RUN_RESULT_BYTES + " byte result limit")
   }
   return {
     ok: true,
     project,
-    single_mode: singleMode,
+    mode,
+    single_mode: mode === "session" ? false : singleMode,
     result_type: runResultType(result),
     result_json: resultJson,
     result_size_bytes: resultSizeBytes,
@@ -2862,6 +2957,7 @@ async function scriptingValidatePayload(args: Record<string, any>): Promise<Reco
     ok: true,
     project,
     valid: errorCount === 0,
+    validation_scope: "structure_only",
     error_count: errorCount,
     warning_count: warningCount,
     file_count: files.length,
@@ -4123,6 +4219,37 @@ async function removeIfExists(path: string): Promise<void> {
   } catch {}
 }
 
+// Keep inspectZipArchive as the admission boundary. The new native extractor
+// independently enforces expansion limits during extraction, before snapshotting.
+function nativeArchiveExtractAvailable(): boolean {
+  try { return typeof Archive !== "undefined" && typeof Archive.extractZip === "function" }
+  catch { return false }
+}
+
+async function extractVerifiedZip(source: string, stage: string): Promise<void> {
+  if (await FileManager.exists(stage)) throw new Error("ZIP staging path already exists")
+  if (nativeArchiveExtractAvailable()) {
+    // Native API requires a non-existent destination. Do not retry with the
+    // legacy extractor if native validation, authorization or I/O fails.
+    await Archive.extractZip({
+      sourcePath: source,
+      destinationPath: stage,
+      overwrite: "error",
+      maxEntries: MAX_ARCHIVE_ENTRIES,
+      maxEntryUncompressedBytes: MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+      maxUncompressedBytes: MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+    })
+  } else {
+    // Only hosts without this API use the existing compatible extraction path.
+    await FileManager.createDirectory(stage, false)
+    await FileManager.unzip(source, stage)
+  }
+  if (!(await FileManager.exists(stage)) || (await FileManager.isLink(stage)) ||
+      !(await FileManager.isDirectory(stage))) {
+    throw new Error("ZIP staging directory is missing or invalid")
+  }
+}
+
 async function scriptingZipPreviewPayload(args: Record<string, any>): Promise<Record<string, any>> {
   const project = typeof args.project === "string" ? args.project : ""
   const relativePath = typeof args.path === "string" ? args.path : ""
@@ -4306,8 +4433,7 @@ async function scriptingCompressedReplacePreviewPayload(args: Record<string, any
   let content = ""
   try {
     await FileManager.writeAsBytes(zipPath, archiveBytes)
-    await FileManager.createDirectory(stage, false)
-    await FileManager.unzip(zipPath, stage)
+    await extractVerifiedZip(zipPath, stage)
     const snapshot = await capturePathSnapshot(stage, "directory")
     if (
       snapshot.entries.length !== 1 ||
@@ -4448,10 +4574,9 @@ async function applyArchivePreview(previewId: string, preview: PendingChangePrev
   const zipSnapshot=temporaryArchivePath("verified_unzip",".zip")
   try {
     if (await FileManager.exists(stage)) throw new Error("unzip staging path collision")
-    await FileManager.createDirectory(stage, false)
     await FileManager.writeAsBytes(zipSnapshot,currentBytes)
     if(!sameBytes(await FileManager.readAsBytes(zipSnapshot),currentBytes))throw new Error("ZIP snapshot verification failed")
-    await FileManager.unzip(zipSnapshot, stage)
+    await extractVerifiedZip(zipSnapshot, stage)
     const staged = await capturePathSnapshot(stage, "directory")
     if (staged.totalBytes !== inspected.totalUncompressedBytes) {
       throw new Error("unzip verification failed: extracted size differs from ZIP metadata")
@@ -4889,9 +5014,7 @@ async function dispatchMcp(
   }
 
   if (method === "tools/list") {
-    // Compatibility surface: keep the published tool inventory aligned with
-    // the existing ChatGPT snapshot. New 1.3.x capabilities stay implemented
-    // internally until the account can safely rescan/update MCP actions.
+    // Preserve the Local 19-tool management inventory and legacy inputs.
     const tools = [
       SCRIPTING_STATUS_TOOL,
       SCRIPTING_PROJECTS_TOOL,
@@ -6283,4 +6406,4 @@ async function main() {
 
 // Local-only entry point. The original Tunnel lifecycle is not invoked.
 import { localMain } from "./local"
-void localMain({ dispatch: dispatchMcp, clear: () => pendingChangePreviews.clear(), preview: (id: string) => pendingChangePreviews.get(id), prune: () => pruneChangePreviews(), inspect: (bytes: Uint8Array) => inspectZipArchive(bytes), hash: (bytes: Uint8Array) => sha256Bytes(bytes) })
+void localMain({ hostCapabilities: hostCapabilityPayload, dispatch: dispatchMcp, clear: () => pendingChangePreviews.clear(), preview: (id: string) => pendingChangePreviews.get(id), prune: () => pruneChangePreviews(), inspect: (bytes: Uint8Array) => inspectZipArchive(bytes), hash: (bytes: Uint8Array) => sha256Bytes(bytes) })

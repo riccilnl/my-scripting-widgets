@@ -1,6 +1,6 @@
 import { Button, Circle, HStack, Image, Navigation, NavigationStack, RoundedRectangle, ScrollView, Spacer, Text, TextField, VStack, useState, useEffect, Script, Device, fetch, AppEvents } from "scripting"
 
-const VERSION = "1.0.7"
+const VERSION = "1.0.8"
 const KEY = "scriptingplus_local_bearer_v1"
 const PORT_KEY = "scriptingplus_local_port_v1"
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]
@@ -8,7 +8,8 @@ const READ = new Set(["scripting_status","scripting_projects","scripting_read","
 const TOOLS = new Set([...READ,"scripting_edit","scripting_run","scripting_project_create_preview","scripting_project_clone_preview","scripting_project_delete_preview","scripting_change_preview","scripting_move_preview","scripting_copy_file_preview","scripting_zip_preview","scripting_unzip_preview","scripting_compressed_replace_preview","scripting_change_apply"])
 const PREVIEW = new Set([...TOOLS].filter(t=>t.endsWith("_preview")||t==="scripting_edit"))
 const MAX_BODY = 5 * 1024 * 1024
-type Core = { dispatch: (msg: any, headers?: any) => Promise<any>; clear: () => void; preview: (id: string) => any; prune: () => void; inspect: (bytes:Uint8Array) => any; hash: (bytes:Uint8Array) => string }
+type HostCapabilities = { host_app_version: string; host_app_build: string; host_system_version: string; session_call_available: boolean; native_archive_extract_available: boolean }
+type Core = { hostCapabilities: () => HostCapabilities; dispatch: (msg: any, headers?: any) => Promise<any>; clear: () => void; preview: (id: string) => any; prune: () => void; inspect: (bytes:Uint8Array) => any; hash: (bytes:Uint8Array) => string }
 type Mode = "read" | "manage"
 const pause = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 const secret = () => Crypto.generateSymmetricKey(256).toHexString()
@@ -72,6 +73,10 @@ function safeArgs(name:string,args:any,core:Core):boolean {
   if (protectedProject(args.project) || protectedProject(args.source_project)) return false
   if (typeof args.project==="string" && args.project.startsWith("@")) {
     if(name!=="scripting_run" || args.project!=="@github") return false
+    // GitHub compatibility calls must use the original string-only route;
+    // do not let a typed/session request bypass local_project protection.
+    if ((args.mode!==undefined && args.mode!=="run") || args.query_parameters_json!==undefined ||
+        args.session_message_json!==undefined || args.session_timeout_ms!==undefined) return false
     const q=args.query_parameters??{}
     if(!isObject(q)) return false
     const action=q.action??"status"
@@ -185,7 +190,7 @@ class LocalService {
       if(this.mode==="read" && !READ.has(name)) return response(200,"OK",err(id,-32602,"Read-only mode"))
       if(name==="scripting_status") {
         if(Object.keys(args).length) return response(200,"OK",err(id,-32602,"No arguments expected"))
-        const result={ok:true,version:VERSION,transport:"streamable-http",mode:this.mode,online:true,background_keep_alive_status:this.backgroundStatus(),control_page:this.uiStatus(),network:{status:this.networkStatus,last_verified_at:this.lastVerifiedAt?new Date(this.lastVerifiedAt).toISOString():null,restarts:Math.max(0,this.listenerStarts-1)}}
+        const result={ok:true,version:VERSION,transport:"streamable-http",mode:this.mode,online:true,...this.core.hostCapabilities(),background_keep_alive_status:this.backgroundStatus(),control_page:this.uiStatus(),network:{status:this.networkStatus,last_verified_at:this.lastVerifiedAt?new Date(this.lastVerifiedAt).toISOString():null,restarts:Math.max(0,this.listenerStarts-1)}}
         return response(200,"OK",rpc(id,{content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result}))
       }
     }
@@ -203,7 +208,7 @@ class LocalService {
       if(msg.method==="tools/list" && Array.isArray(result.result?.tools)) {
         result.result.tools=result.result.tools.filter((t:any)=>TOOLS.has(t.name)&&(this.mode==="manage"||READ.has(t.name))).map((t:any)=>{
           const {outputSchema,...rest}=t
-          return {...rest,...(t.name==="scripting_status"?{description:"Return local MCP service status, background keep-alive and control-page lifecycle status without credentials."}:{}),annotations:{readOnlyHint:READ.has(t.name)||PREVIEW.has(t.name),destructiveHint:t.name==="scripting_change_apply"||t.name==="scripting_run",openWorldHint:t.name==="scripting_run"||t.name==="scripting_change_apply"}}
+          return {...rest,...(t.name==="scripting_status"?{description:"Return local MCP service status, host App/OS versions, native capability availability, background keep-alive and control-page lifecycle status without credentials."}:{}),annotations:{readOnlyHint:READ.has(t.name)||PREVIEW.has(t.name),destructiveHint:t.name==="scripting_change_apply"||t.name==="scripting_run",openWorldHint:t.name==="scripting_run"||t.name==="scripting_change_apply"}}
         })
       }
       if(name==="scripting_projects" && result.result?.structuredContent?.projects) {
@@ -264,13 +269,20 @@ async function selfTest(core:Core) {
     checks.readonlyList=list.json?.result?.tools?.length===7
     stage="call";const st=await call("POST",req(3,"tools/call",{name:"scripting_status",arguments:{}}))
     checks.status=st.json?.result?.structuredContent?.transport==="streamable-http"
+    const host=st.json?.result?.structuredContent
+    checks.hostCapabilities=typeof host?.host_app_version==="string"&&typeof host?.host_app_build==="string"&&typeof host?.host_system_version==="string"&&typeof host?.session_call_available==="boolean"&&typeof host?.native_archive_extract_available==="boolean"
     stage="projects";const projects=await call("POST",req(4,"tools/call",{name:"scripting_projects",arguments:{}}))
     checks.projects=projects.json?.result?.structuredContent?.count>0
     checks.controlHidden=checks.projects&&!projects.json?.result?.structuredContent?.projects?.some((p:any)=>protectedProject(p.name))
     stage="denied";checks.writeDenied=!!(await call("POST",req(5,"tools/call",{name:"scripting_project_create_preview",arguments:{project:"LocalTest"}}))).json?.error
+    checks.sessionReadDenied=!!(await call("POST",req(5,"tools/call",{name:"scripting_run",arguments:{project:"LocalTest",mode:"session",session_message_json:"null"}}))).json?.error
     checks.controlDenied=!!(await call("POST",req(6,"tools/call",{name:"scripting_read",arguments:{project:"ScriptingPlus",path:"index.tsx"}}))).json?.error
     stage="get";checks.get405=(await call("GET")).status===405
     stage="manage";s.mode="manage";const management=await call("POST",req(7,"tools/list"));checks.managementList=management.json?.result?.tools?.length===19
+    const runSchema=management.json?.result?.tools?.find((t:any)=>t.name==="scripting_run")?.inputSchema?.properties
+    checks.runSchemaAligned=runSchema?.query_parameters_json?.type==="string"&&runSchema?.mode?.enum?.includes("session")===true&&runSchema?.session_message_json?.type==="string"
+    checks.sessionControlDenied=!!(await call("POST",req(8,"tools/call",{name:"scripting_run",arguments:{project:"ScriptingPlus Local",mode:"session",session_message_json:"null"}}))).json?.error
+    checks.githubTypedDenied=!!(await call("POST",req(8,"tools/call",{name:"scripting_run",arguments:{project:"@github",query_parameters_json:'{"action":"status"}'}}))).json?.error
     checks.manageControlDenied=!!(await call("POST",req(8,"tools/call",{name:"scripting_project_delete_preview",arguments:{project:"ScriptingPlus",confirm_project:"ScriptingPlus"}}))).json?.error
     checks.cloneControlDenied=!!(await call("POST",req(9,"tools/call",{name:"scripting_project_clone_preview",arguments:{source_project:"ScriptingPlus Local",project:"LocalTest"}}))).json?.error
     checks.wrongToken=(await call("POST",req(10,"ping"),true,{Authorization:"Bearer "+"0".repeat(64)})).status===401
@@ -302,7 +314,8 @@ async function selfTest(core:Core) {
         checks.deployCreate=fixtureOwned
         if(!fixtureOwned)throw new Error("Fixture creation not verified")
         stage="fixture-validate"
-        checks.deployValidate=(await toolsCall("scripting_validate",{project:AUDIT_FIXTURE})).valid===true
+        const validated=await toolsCall("scripting_validate",{project:AUDIT_FIXTURE})
+        checks.deployValidate=validated.valid===true&&validated.validation_scope==="structure_only"
         const tree=await toolsCall("scripting_tree",{project:AUDIT_FIXTURE})
         checks.deployEmptyDirectory=tree.entries.some((e:any)=>e.path==="empty"&&e.type==="directory")
         stage="fixture-no-op"
