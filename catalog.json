@@ -309,6 +309,23 @@
       }
     },
     {
+      "id": "脚本启动台",
+      "file": "脚本启动台.scripting",
+      "sha": "cc92c337ed9cc3c2e024fbfb324d1b0916a06fa8",
+      "size": 32752,
+      "meta": {
+        "name": "脚本启动台",
+        "title": "脚本启动台",
+        "description": "按分组管理常用脚本，通过桌面及锁屏小组件快速启动。",
+        "version": "1.5.1",
+        "icon": "square.2.layers.3d.fill",
+        "changelog": "",
+        "aliases": [
+          "脚本启动台"
+        ]
+      }
+    },
+    {
       "id": "财联社",
       "file": "财联社.scripting",
       "sha": "7eea30692e31456a80f868a246ea21f8a5bef49e",

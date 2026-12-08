@@ -1,0 +1,39 @@
+{
+  "description": "按分组管理常用脚本，通过桌面及锁屏小组件快速启动。",
+  "localizedDescriptions": {
+    "de": "",
+    "ja": "",
+    "en": "",
+    "it": "",
+    "ru": "",
+    "es": "",
+    "zh": "按分组管理常用脚本，通过桌面及锁屏小组件快速启动。",
+    "pt": "",
+    "fr": ""
+  },
+  "icon": "square.2.layers.3d.fill",
+  "intentInputTypes": [],
+  "version": "1.5.1",
+  "localizedNames": {
+    "de": "",
+    "ja": "",
+    "en": "",
+    "it": "",
+    "ru": "",
+    "es": "",
+    "zh": "",
+    "pt": "",
+    "fr": ""
+  },
+  "iconImage": null,
+  "runInApp": false,
+  "author": null,
+  "name": "脚本启动台",
+  "contributors": [],
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/%E8%84%9A%E6%9C%AC%E5%90%AF%E5%8A%A8%E5%8F%B0.scripting",
+    "autoUpdateInterval": 3600
+  },
+  "color": "rgba(243, 159, 68,1)",
+  "entry": "index.tsx"
+}

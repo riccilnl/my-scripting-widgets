@@ -26,6 +26,7 @@
 - [云邮管家](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%BA%91%E9%82%AE%E7%AE%A1%E5%AE%B6.scripting)
 - [快乐谱](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E5%BF%AB%E4%B9%90%E8%B0%B1.scripting)
 - [新浪美股](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E6%96%B0%E6%B5%AA%E7%BE%8E%E8%82%A1.scripting)
+- [脚本启动台](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E8%84%9A%E6%9C%AC%E5%90%AF%E5%8A%A8%E5%8F%B0.scripting)
 - [财联社](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E8%B4%A2%E8%81%94%E7%A4%BE.scripting)
 - [金投行情](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E9%87%91%E6%8A%95%E8%A1%8C%E6%83%85.scripting)
 
