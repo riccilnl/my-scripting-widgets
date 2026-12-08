@@ -1,6 +1,6 @@
 {
   "name": "Home Assistant",
-  "version": "1.6.11",
+  "version": "1.6.12",
   "description": "智能家居控制与设备管理",
   "icon": "house.fill",
   "color": "rgba(23, 107, 104, 1.00)",
@@ -14,5 +14,9 @@
     "zh": "智能家居控制与设备管理",
     "en": "Smart home control and device management"
   },
-  "entry": "index.tsx"
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://github.com/riccilnl/my-scripting-widgets/raw/main/Home%20Assistant.scripting",
+    "autoUpdateInterval": 3600
+  }
 }
