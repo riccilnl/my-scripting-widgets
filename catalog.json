@@ -1,0 +1,330 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "id": "12306余票",
+      "file": "12306余票.scripting",
+      "sha": "fa0e337d0bed58abbcc16d61c8b1d00a0a62d9b1",
+      "size": 9431,
+      "meta": {
+        "name": "12306余票",
+        "title": "12306余票",
+        "description": "12306 直达车次与余票查询",
+        "version": "0.3.2",
+        "icon": "tram.fill",
+        "changelog": "",
+        "aliases": [
+          "12306余票"
+        ]
+      }
+    },
+    {
+      "id": "Arcane",
+      "file": "Arcane.scripting",
+      "sha": "7b593789062eba07a948ba7a942a19a9a183f382",
+      "size": 152046,
+      "meta": {
+        "name": "Arcane",
+        "title": "Arcane",
+        "description": "容器、日志、镜像与 Docker 资源管理",
+        "version": "1.9.4",
+        "icon": "shippingbox.fill",
+        "changelog": "",
+        "aliases": [
+          "Arcane"
+        ]
+      }
+    },
+    {
+      "id": "CASIO WATCHES",
+      "file": "CASIO WATCHES.scripting",
+      "sha": "8bf0ab132d79c54c9b3e20b700fe93be578bd9f9",
+      "size": 422185,
+      "meta": {
+        "name": "CASIO WATCHES",
+        "title": "CASIO WATCHES",
+        "description": "CASIO client with persistent GBD-200 connection and evidence-preserving activity sync.",
+        "version": "0.18.3",
+        "icon": "watch.analog",
+        "changelog": "",
+        "aliases": [
+          "CASIO WATCHES"
+        ]
+      }
+    },
+    {
+      "id": "Home Assistant",
+      "file": "Home Assistant.scripting",
+      "sha": "cf825595b2f4ba58cdfb34945976f311437b57eb",
+      "size": 300752,
+      "meta": {
+        "name": "Home Assistant",
+        "title": "Home Assistant",
+        "description": "智能家居控制与设备管理",
+        "version": "1.6.11",
+        "icon": "house.fill",
+        "changelog": "",
+        "aliases": [
+          "Home Assistant"
+        ]
+      }
+    },
+    {
+      "id": "IP检测",
+      "file": "IP检测.scripting",
+      "sha": "55ac1b8aec42071335b6be61d3d34fa3359ee02d",
+      "size": 7401,
+      "meta": {
+        "name": "IP检测",
+        "title": "IP检测",
+        "description": "智能IP检测小组件，支持VPN/代理状态检测、风险评分、国旗显示",
+        "version": "1.0.0",
+        "icon": "antenna.radiowaves.left.and.right",
+        "changelog": "",
+        "aliases": [
+          "IP",
+          "IP检测"
+        ]
+      }
+    },
+    {
+      "id": "Navidrome播放器",
+      "file": "Navidrome播放器.scripting",
+      "sha": "e4d63efa389d1bbec81899d62c9cca4cf4a85a32",
+      "size": 35965,
+      "meta": {
+        "name": "Navidrome播放器",
+        "title": "Navidrome播放器",
+        "description": "",
+        "version": "1.0.0",
+        "icon": "music.note.list",
+        "changelog": "",
+        "aliases": [
+          "Navidrome播放器"
+        ]
+      }
+    },
+    {
+      "id": "ScriptingPlus Local",
+      "file": "ScriptingPlus Local.scripting",
+      "sha": "2d4ee825e3b3355e40ad427600e85a829ff77b3a",
+      "size": 69765,
+      "meta": {
+        "name": "ScriptingPlus Local",
+        "title": "ScriptingPlus Local",
+        "description": "局域网 Streamable HTTP MCP 服务，独立密钥与权限控制。",
+        "version": "1.0.10",
+        "icon": "network",
+        "changelog": "",
+        "aliases": [
+          "ScriptingPlus Local"
+        ]
+      }
+    },
+    {
+      "id": "ScriptingPlus",
+      "file": "ScriptingPlus.scripting",
+      "sha": "092e081e18051a6024e0dc021cf05782b09cfeaf",
+      "size": 63085,
+      "meta": {
+        "name": "ScriptingPlus",
+        "title": "ScriptingPlus",
+        "description": "通过 OpenAI Secure MCP Tunnel 提供项目级本地部署、GitHub 推送和轻量诊断。开发默认在容器完成，Tunnel 只承担低频项目级操作。",
+        "version": "1.5.9",
+        "icon": "wrench.and.screwdriver",
+        "changelog": "",
+        "aliases": [
+          "ScriptingPlus"
+        ]
+      }
+    },
+    {
+      "id": "Send to BOOX",
+      "file": "Send to BOOX.scripting",
+      "sha": "a6419a7f51c5a6680d6d191b979d13d28ae455cf",
+      "size": 36447,
+      "meta": {
+        "name": "Send to BOOX",
+        "title": "发送到 BOOX",
+        "description": "极简首页发送图书；云盘页管理 BOOX 电子书推送列表，支持搜索、刷新、重新推送和删除；设置页保留登录与云空间信息。",
+        "version": "0.1.23",
+        "icon": "book.closed.fill",
+        "changelog": "",
+        "aliases": [
+          "Send to BOOX"
+        ]
+      }
+    },
+    {
+      "id": "StayOn",
+      "file": "StayOn.scripting",
+      "sha": "933e10063b2640a66bc0e5c9f90dcbff407d50f5",
+      "size": 11975,
+      "meta": {
+        "name": "StayOn",
+        "title": "StayOn",
+        "description": "Independent Wake Lock and user-controlled Picture in Picture",
+        "version": "0.2.4",
+        "icon": "power",
+        "changelog": "",
+        "aliases": [
+          "StayOn"
+        ]
+      }
+    },
+    {
+      "id": "Terminal",
+      "file": "Terminal.scripting",
+      "sha": "523d1dc8c41ba0ce85b85fe32d567a82569f4819",
+      "size": 350225,
+      "meta": {
+        "name": "Terminal",
+        "title": "终端管理器",
+        "description": "SSH 主机、ADB 设备、交互终端与受控远程命令",
+        "version": "0.6.8",
+        "icon": "terminal",
+        "changelog": "",
+        "aliases": [
+          "Terminal"
+        ]
+      }
+    },
+    {
+      "id": "Z-Library",
+      "file": "Z-Library.scripting",
+      "sha": "f7ba70a310b7d22a9522783cc07f7ddd4cbd40f2",
+      "size": 22811,
+      "meta": {
+        "name": "Z-Library",
+        "title": "Z-Library",
+        "description": "图书浏览搜索、账号登录与文件保存",
+        "version": "0.4.0",
+        "icon": "books.vertical",
+        "changelog": "",
+        "aliases": [
+          "Z-Library"
+        ]
+      }
+    },
+    {
+      "id": "rime输入法",
+      "file": "rime输入法.scripting",
+      "sha": "5c4932a384e681b3f8008736466a0b1ddd7bbb4f",
+      "size": 308908,
+      "meta": {
+        "name": "rime输入法",
+        "title": "rime输入法",
+        "description": "全新架构的 Rime 自定义键盘。",
+        "version": "0.3.68",
+        "icon": "keyboard.fill",
+        "changelog": "",
+        "aliases": [
+          "rime输入法"
+        ]
+      }
+    },
+    {
+      "id": "个人脚本商店",
+      "file": "个人脚本商店.scripting",
+      "sha": "bc3efdb2be38e719e46cd0c62c3089007ac9014e",
+      "size": 9701,
+      "meta": {
+        "name": "个人脚本商店",
+        "title": "个人脚本商店",
+        "description": "个人 GitHub 脚本库",
+        "version": "0.2.0",
+        "icon": "shippingbox.fill",
+        "changelog": "",
+        "aliases": [
+          "个人脚本商店"
+        ]
+      }
+    },
+    {
+      "id": "云邮管家",
+      "file": "云邮管家.scripting",
+      "sha": "7a7c19df06f7d82ed5f69cc8575f099a9a7ed714",
+      "size": 125005,
+      "meta": {
+        "name": "云邮管家",
+        "title": "云邮管家",
+        "description": "统一管理 Cloud Mail、Gmail、QQ 和网易邮箱",
+        "version": "2.0.2",
+        "icon": "paperplane.fill",
+        "changelog": "",
+        "aliases": [
+          "云邮管家"
+        ]
+      }
+    },
+    {
+      "id": "快乐谱",
+      "file": "快乐谱.scripting",
+      "sha": "94c1951aa05ae3ead6ce6c2bd52ec3592e26e392",
+      "size": 14892,
+      "meta": {
+        "name": "快乐谱",
+        "title": "快乐谱",
+        "description": "搜索简谱，阅读或保存 SVG，并将官方 DSL 保存到 MySheet",
+        "version": "0.1.6",
+        "icon": "music.note.list",
+        "changelog": "",
+        "aliases": [
+          "快乐谱"
+        ]
+      }
+    },
+    {
+      "id": "新浪美股",
+      "file": "新浪美股.scripting",
+      "sha": "fa11c62d1a1e2b9d917aa52cfa2d72c49bc6b732",
+      "size": 37450,
+      "meta": {
+        "name": "新浪美股",
+        "title": "新浪美股",
+        "description": "",
+        "version": "1.0.0",
+        "icon": "square.2.layers.3d.fill",
+        "changelog": "",
+        "aliases": [
+          "新浪美股"
+        ]
+      }
+    },
+    {
+      "id": "财联社",
+      "file": "财联社.scripting",
+      "sha": "7eea30692e31456a80f868a246ea21f8a5bef49e",
+      "size": 10619,
+      "meta": {
+        "name": "财联社电报",
+        "title": "财联社电报",
+        "description": "财联社实时电报新闻小组件，支持小号/中号/大号尺寸，自动缓存离线查看",
+        "version": "1.0.0",
+        "icon": "newspaper.fill",
+        "changelog": "",
+        "aliases": [
+          "财联社",
+          "财联社电报"
+        ]
+      }
+    },
+    {
+      "id": "金投行情",
+      "file": "金投行情.scripting",
+      "sha": "310768863443ddafdeb5cfa00ce3ce30bc73d755",
+      "size": 19085,
+      "meta": {
+        "name": "金投行情",
+        "title": "金投行情",
+        "description": "金投行情 - 自选品种小组件",
+        "version": "1.0.0",
+        "icon": "yensign.circle.fill",
+        "changelog": "",
+        "aliases": [
+          "金投行情"
+        ]
+      }
+    }
+  ]
+}

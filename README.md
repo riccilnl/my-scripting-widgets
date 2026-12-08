@@ -39,6 +39,12 @@
 
 <!-- INSTALL_LINKS_END -->
 
+## 个人脚本商店
+
+[安装个人脚本商店](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting)。商店读取正式安装包及 [catalog.json](catalog.json)，刷新自动发现新发布的脚本。
+
+开发与发布规则见 [AGENTS.md](AGENTS.md)。发布时执行 `node scripts/update_links.js --project "项目名"`、`python3 scripts/catalog.py` 和 `python3 scripts/catalog.py --check`，源码、安装包和索引一并提交。仅提交源码不等同发布。
+
 ## 远程更新
 
 如果脚本支持远程更新，可在 Scripting 的「远程资源」中检查更新，无需删除后重新安装。

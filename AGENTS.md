@@ -1,6 +1,18 @@
 # Scripting 项目协作规则（所有新对话先读）
 
-## 唯一工作区
+## GitHub-first 开发与商店发布规范（2026-12-08，优先于下方历史流程）
+
+- 唯一正式源码和发布基准：`riccilnl/my-scripting-widgets` 的 GitHub `main`。后续所有 ChatGPT 脚本开发直接读取、修改、测试并提交 GitHub 项目，不直接编辑、覆盖或生成手机端源码；手机只通过 Scripting 原生「远程资源」更新，除非用户明确授权临时实机诊断或本地修复。Fedora/Cora 可作为测试或打包工作区，不是另一个正式源码来源。
+- 每个正式脚本保留一个 `scripts/<固定项目名>/` 源码目录和根目录一个同名 `<固定项目名>.scripting` 安装包；项目名/包名是稳定分发身份，不随显示名称变化。旧的仅安装包项目继续保留，未正式发布的源码项目不得擅自打包发布。
+- 修改正式脚本必须递增 `script.json.version`，保留原有存储身份及稳定的 `remoteResource.url`，默认自动更新间隔 3600 秒；已有兼容 URL 不可直接移除。
+- 每次正式发布先验证源码、生成安装包，再从**实际安装包**生成商店索引：`node scripts/update_links.js --project "<固定项目名>"`，`python3 scripts/catalog.py`，`python3 scripts/catalog.py --check`。索引包含稳定 ID、安装包 Git blob SHA、大小、包内版本和历史名称别名，不读取尚未发布的源码版本。
+- 同一发布提交应包含对应源码、安装包、`catalog.json` 和必要的 README 安装链接；若由现有 GitHub Actions 负责打包，则必须等制品及索引均已落到 main 并核实。禁止只提交源码就声称已发布；禁止顺手重打包无关项目。
+- 发布后重新读取远端提交、校验安装包与源码、索引 SHA 和实际版本。其他聊天可能同时维护项目，提交必须基于最新 main，使用非强制 ref 更新和旧 head 检查，遇到冲突重新核对。
+- 个人脚本商店只展示根目录正式安装包。索引滞后时允许按实际包 SHA 回退读取，不能显示未发布的版本。新增正式安装包后刷新自动发现，无需修改商店源码。
+- 新项目发布前应记录 README/必要使用说明，不将测试、临时备份、凭据、私有配置打入安装包。自动测试通过不等同真机验收。
+
+
+## 历史 Fedora 工作区（可选测试环境）
 - Cora 项目 ID：`scripting`；Fedora 节点：`node_8f19a246f47907a8b4837c1ffc511a7d`。
 - Git 根目录：`/home/ricci/Work/scripting`；Rime 源码：`scripts/rime输入法`。
 - GitHub 远端：`origin = https://github.com/riccilnl/my-scripting-widgets.git`。先运行 `git status -sb` / `git branch -vv`，不要猜测当前分支。
@@ -10,7 +22,7 @@
 - **Git 不是不能用！** Cora 的 `project_native_run` 可以执行本地 Git、提交与读远端。联网 Git 命令必须传 `network_enabled: true`。
 - 实测 `GIT_TERMINAL_PROMPT=0 git ls-remote origin HEAD` 在联网授权下成功。
 - 实测 `GIT_TERMINAL_PROMPT=0 git push --dry-run origin HEAD:refs/heads/perf/rime-startup-trace` 失败：`could not read Username for 'https://github.com'`，原因是本机 HTTPS Git 没有推送凭据，**不是 Cora 或 Git API 不能推送**。本机没有已验证的 GitHub SSH 身份；`use_git_ssh: true` 不是免登录开关。
-- **既有成功推送路线**：Cora 读取源码／测试／本地提交 → 已连接的 GitHub 插件创建远端 tree/commit 并用 `expected_sha` 更新分支 → GitHub Actions 打包 → Cora 联网 fetch 后有条件地对齐本地。
+- **历史备用推送路线**：Cora 读取源码／测试／本地提交 → 已连接的 GitHub 插件创建远端 tree/commit 并用 `expected_sha` 更新分支 → GitHub Actions 打包 → Cora 联网 fetch 后有条件地对齐本地。
 - 操作顺序、实际调用参数、禁忌和失败恢复见 **`scripts/rime输入法/docs/GIT_WORKFLOW.md`**；任何新对话遇到“git 不能用/不能推送”必须先阅读该文件并区分网络、认证与平台执行入口。
 - **禁止**在尚有未推送本地提交或未保存工作区时盲目 `git reset --hard`、`git pull`、`git push --force`；禁止未经审计将预览分支推向 `main`。
 

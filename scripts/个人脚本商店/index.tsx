@@ -45,9 +45,9 @@ function Store(){
  try{
  const granted=await Script.requestAccess(["fileSystem"]).catch(()=>[])
  const allowed=granted.includes("fileSystem")
- setLocals(allowed?scanLocal():{items:[],error:"请从 Scripting 内直接打开商店并允许文件系统权限"})
+ setLocals(allowed?scanLocal():{items:[],error:"未授权本地文件系统，无法识别安装状态"})
  const data=await loadCatalog((n,total)=>setProgress("正在读取安装包 "+n+"/"+total),allowed);setCatalog(data);setStale(false)
- if(!allowed)setError("文件系统权限未授权，暂时只能浏览仓库目录")
+ if(!allowed)setError("文件系统权限未授权，仍可浏览商店并在详情中导入已确认的安装包")
  }
  catch(e){setError(String(e));setStale(true)}
  finally{setBusy(false);setProgress("");lock.current=false}
@@ -117,7 +117,8 @@ async function main(){
  const fsProbe:Record<string,unknown>={granted}
  try{fsProbe.rootCount=(await FileManager.readDirectory(FileManager.scriptsDirectory)).length}catch(e){fsProbe.asyncError=String(e)}
  try{fsProbe.syncCount=FileManager.readDirectorySync(FileManager.scriptsDirectory).length}catch(e){fsProbe.syncError=String(e)}
- Script.exit({fsProbe,checks:tests.map(([actual,expected])=>({actual,expected,pass:actual===expected})),commit:catalog.commit,count:catalog.items.length,metadata:catalog.items.map(x=>({file:x.file,version:x.meta?.version,error:x.error,status:resolve(x,local.items,local.error).status})),localCount:local.items.length,localError:local.error})
+ const aliasTests=[{file:"IP检测.scripting",alias:"IP"},{file:"财联社.scripting",alias:"财联社"}].map(t=>{const item=catalog.items.find(x=>x.file===t.file);return {file:t.file,pass:!!item&&resolve(item,[{folder:t.alias,name:t.alias,version:item.meta?.version||"",url:""}]).status==="open"}})
+ Script.exit({fsProbe,aliasTests,checks:tests.map(([actual,expected])=>({actual,expected,pass:actual===expected})),commit:catalog.commit,count:catalog.items.length,metadata:catalog.items.map(x=>({file:x.file,version:x.meta?.version,error:x.error,status:resolve(x,local.items,local.error).status})),localCount:local.items.length,localError:local.error})
  return
  }
  Script.enableMinimize(false)

@@ -2,10 +2,10 @@ import { fetch } from "scripting"
 export const REPO = "riccilnl/my-scripting-widgets"
 const API = "https://api.github.com/repos/" + REPO
 const RAW = "https://raw.githubusercontent.com/" + REPO + "/"
-const KEY = "personal-store.catalog.v1"
+const KEY = "personal-store.catalog.v2"
 const LIMIT = 24 * 1024 * 1024
-export type Meta = {name:string; title:string; description:string; version:string; icon:string; changelog:string}
-export type Item = {file:string; sha:string; size:number; meta:Meta|null; error?:string}
+export type Meta = {name:string; title:string; description:string; version:string; icon:string; changelog:string; aliases:string[]}
+export type Item = {id:string; file:string; sha:string; size:number; meta:Meta|null; error?:string}
 export type Catalog = {items:Item[]; checkedAt:number; commit:string}
 export type Local = {folder:string; name:string; version:string; url:string}
 export type Status = "install"|"update"|"open"|"newer"|"unknown"|"ambiguous"|"renamed"
@@ -37,9 +37,9 @@ function readManifest(path:string):any{
  if(!FileManager.isFileSync(path)||FileManager.isLinkSync(path)||FileManager.statSync(path).size>65536)throw Error("无效的 script.json")
  return JSON.parse(FileManager.readAsStringSync(path))
 }
-function metadata(m:any,log:string):Meta {
+function metadata(m:any,log:string,aliases:string[]):Meta {
  if(!m||!safeName(str(m.name)))throw Error("安装包缺少有效名称")
- return {name:str(m.name),title:str(m.localizedNames?.zh)||str(m.name),description:str(m.localizedDescriptions?.zh)||str(m.description),version:str(m.version),icon:str(m.icon),changelog:log||str(m.changelog)}
+ return {name:str(m.name),title:str(m.localizedNames?.zh)||str(m.name),description:str(m.localizedDescriptions?.zh)||str(m.description),version:str(m.version),icon:str(m.icon),changelog:log||str(m.changelog),aliases:Array.from(new Set([...aliases,str(m.name)].filter(Boolean)))}
 }
 export function scanLocal():{items:Local[];error:string}{
  const items:Local[]=[]
@@ -68,7 +68,8 @@ function matchesURL(url:string,file:string):boolean{
 }
 export function resolve(item:Item,local:Local[],localError=""):{status:Status;local:Local|null}{
  const name=item.meta?.name||packageName(item.file)
- const matches=local.filter(l=>l.name===name||l.folder===name||matchesURL(l.url,item.file))
+ const aliases=new Set([name,packageName(item.file),...(item.meta?.aliases||[])])
+ const matches=local.filter(l=>aliases.has(l.name)||aliases.has(l.folder)||matchesURL(l.url,item.file))
  if(matches.length>1)return {status:"ambiguous",local:null}
  const l=matches[0]||null
  if(!l)return {status:localError?"unknown":"install",local:null}
@@ -113,7 +114,7 @@ async function readPackage(file:string,size:number,commit:string):Promise<Meta>{
  const path=join(root,f)
  if(FileManager.existsSync(path)&&FileManager.isFileSync(path)&&!FileManager.isLinkSync(path)&&FileManager.statSync(path).size<=65536){log=FileManager.readAsStringSync(path).slice(0,12000);break}
  }
- return metadata(m,log)
+ return metadata(m,log,[packageName(file),root===stage?"":root.slice(stage.length+1)])
  }finally{await clean(zip);await clean(stage)}
 }
 export async function loadCatalog(progress:(done:number,total:number)=>void=()=>{},allowRead=true):Promise<Catalog>{
@@ -123,14 +124,23 @@ export async function loadCatalog(progress:(done:number,total:number)=>void=()=>
  if(!/^[a-f0-9]{40}$/.test(commit))throw Error("无效仓库提交")
  const root=await (await request(API+"/contents?ref="+commit)).json()
  if(!Array.isArray(root))throw Error("无效仓库目录")
- const items:Item[]=root.filter((x:any)=>x?.type==="file"&&typeof x.name==="string"&&safeName(x.name)&&x.name.endsWith(".scripting")&&typeof x.sha==="string"&&Number.isSafeInteger(x.size)).map((x:any)=>({file:x.name,sha:x.sha,size:x.size,meta:null}))
+ const items:Item[]=root.filter((x:any)=>x?.type==="file"&&typeof x.name==="string"&&safeName(x.name)&&x.name.endsWith(".scripting")&&typeof x.sha==="string"&&Number.isSafeInteger(x.size)).map((x:any)=>({id:packageName(x.name),file:x.name,sha:x.sha,size:x.size,meta:null}))
  items.sort((a,b)=>a.file.localeCompare(b.file,"zh-Hans-CN"))
+ // Use the index only when it describes the exact published blob.
+ const indexed=new Map<string,Item>()
+ try{
+ const index=await (await request(rawURL("catalog.json",commit))).json()
+ if(index?.schema===1&&Array.isArray(index.items))for(const x of index.items){
+ if(x&&typeof x.file==="string"&&x.id===packageName(x.file)&&x.meta&&typeof x.meta.name==="string"&&typeof x.meta.title==="string"&&typeof x.meta.description==="string"&&typeof x.meta.version==="string"&&typeof x.meta.icon==="string"&&typeof x.meta.changelog==="string"&&Array.isArray(x.meta.aliases)&&x.meta.aliases.every((v:unknown)=>typeof v==="string"))indexed.set(x.file,x)
+ }
+ }catch{/* Stale/absent index is recoverable using actual packages. */}
  let next=0,done=0;progress(0,items.length)
  async function worker(){
  while(next<items.length){
  const item=items[next++]
  const prior=old?.items.find(x=>x.file===item.file&&x.sha===item.sha&&x.meta)
- try{if(prior?.meta)item.meta=prior.meta;else if(allowRead)item.meta=await readPackage(item.file,item.size,commit);else item.error="尚未授予文件系统权限"}
+ const entry=indexed.get(item.file)
+ try{if(entry?.sha===item.sha&&entry.size===item.size&&entry.meta)item.meta=entry.meta;else if(prior?.meta)item.meta=prior.meta;else if(allowRead)item.meta=await readPackage(item.file,item.size,commit);else item.error="尚未授予文件系统权限"}
  catch(e){item.error=String(e)}
  progress(++done,items.length)
  }
