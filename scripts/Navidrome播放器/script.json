@@ -1,0 +1,18 @@
+{
+  "version": "1.6.1",
+  "runInApp": false,
+  "name": "Navidrome播放器",
+  "icon": "music.note.list",
+  "color": "rgba(45, 158, 216,1)",
+  "description": null,
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/Navidrome%E6%92%AD%E6%94%BE%E5%99%A8.scripting",
+    "autoUpdateInterval": 3600
+  },
+  "localizedNames": {},
+  "intentInputTypes": [],
+  "author": null,
+  "localizedDescriptions": null,
+  "contributors": [],
+  "entry": "index.tsx"
+}
