@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.18.6
+ * CASIO WATCHES for Scripting 0.18.7
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.18.6"
+const APP_VERSION = "0.18.7"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -897,6 +897,7 @@ class WatchSessionController {
   private pendingLaunchTimer: any = null
   private task: Promise<void> | null = null
   private pendingTarget: TargetWatch | null = null
+  private pendingAncsRequest = false
   private discovered = new Map<WatchModule, { peripheral: any; adv: any; at: number }>()
   private peripheral: any = null
   private scanRunning = false
@@ -1071,10 +1072,11 @@ class WatchSessionController {
     }
   }
 
-  connectTarget(target: TargetWatch) {
+  connectTarget(target: TargetWatch, requestAncs = false) {
     if (this.closing) return
     if(target.module==="3506"&&this.currentTarget()?.module==="3506"&&this.task&&this.view.phase!=="FAILED"&&this.view.phase!=="STALE_BINDING")return
     this.pendingTarget = target
+    this.pendingAncsRequest = requestAncs === true
     this.invalidateCurrent(`切换到 ${target.family}`)
     if(target.module==="3506"){
       try{Storage.set("casio.watches.gbdNativeProgress",{phase:"locating",detail:"查询已登记外设",at:Date.now(),generation:0},SHARED_STORAGE)}catch(e){logError("连接诊断",e)}
@@ -1218,7 +1220,9 @@ class WatchSessionController {
     if (this.pendingLaunchTimer != null) { clearTimeout(this.pendingLaunchTimer); this.pendingLaunchTimer = null }
     const target = this.pendingTarget
     if (!target) return
+    const requestAncs = this.pendingAncsRequest
     this.pendingTarget = null
+    this.pendingAncsRequest = false
     const token = ++this.token
     this.publish({
       module: target.module,
@@ -1233,19 +1237,20 @@ class WatchSessionController {
       identity: { watchName: "--", versionHex: "--", moduleHex: "--" },
     })
     let wrapped: Promise<void>
-    wrapped = this.runLoop(token, target).finally(() => {
+    wrapped = this.runLoop(token, target, requestAncs).finally(() => {
       if (this.task === wrapped) this.task = null
       if (!this.closing && this.pendingTarget) this.launchPendingWhenSafe()
     })
     this.task = wrapped
   }
 
-  private async runLoop(token: number, target: TargetWatch) {
+  private async runLoop(token: number, target: TargetWatch, requestAncs = false) {
     let scanOnly = false
     let gattRecoveryAttempts=0
     let previousFailure: string | null = null
     while (this.isCurrent(token)) {
       let direct = false, nativeConnected = false, nativeEndedAfterReady=false, connectionStage = "清理旧会话"
+      let ancsAttempt = false
       const persistent=target.module==="3506"&&registry.getWatch("3506").gbd200Enrolled
       try {
         this.publish({ status: "正在确认旧蓝牙会话已释放…" })
@@ -1267,15 +1272,19 @@ class WatchSessionController {
           await bleDeadline(this.cleanup.recover(), "上次连接取消确认", 6000)
           if (!this.isCurrent(token)) return
         }
+        // The stored preference is not a mandatory connection constraint.
+        // Only a direct user request may try ANCS once; normal recovery never does.
+        ancsAttempt = requestAncs && registry.getWatch(target.module).phoneNotifications
+        requestAncs = false
         if(persistent){
-          await this.runGbdPersistent(token,target,p,located.adv,stage=>{connectionStage=stage},()=>{nativeConnected=true},()=>{nativeEndedAfterReady=true},()=>{gattRecoveryAttempts=0})
+          await this.runGbdPersistent(token,target,p,located.adv,ancsAttempt,stage=>{connectionStage=stage},()=>{nativeConnected=true},()=>{nativeEndedAfterReady=true},()=>{gattRecoveryAttempts=0})
           return
         }
         const epoch = ++this.linkEpoch
         this.linkFailure = null
         const signal = this.makeDisconnectSignal()
         connectionStage = "建立 BLE 连接"
-        await this.connectOnce(token, target, p, located.adv, epoch)
+        await this.connectOnce(token, target, p, located.adv, epoch, ancsAttempt)
         nativeConnected = true
         if (!this.isCurrent(token)) return
         this.assertLink(epoch, p)
@@ -1309,6 +1318,13 @@ class WatchSessionController {
         let cleanupFailure: any = null
         try { await this.resetTransport(e) } catch (cleanupError) { cleanupFailure = cleanupError; logError("连接清理", cleanupError) }
         if (!this.isCurrent(token)) return
+        if(ancsAttempt&&!nativeConnected&&!cleanupFailure){
+          previousFailure = String(e)
+          logLine("ANCS 授权连接未建立；原生请求已释放，恢复普通 BLE 连接")
+          this.publish({phase:"CONNECTING",status:"ANCS 授权连接未建立；恢复普通蓝牙连接…"})
+          scanOnly=false
+          continue
+        }
         const gattDelay=persistent&&!cleanupFailure?gbdGattRecoveryDelay(connectionStage,e,gattRecoveryAttempts):null
         if(gattDelay!==null){
           gattRecoveryAttempts++
@@ -1396,7 +1412,7 @@ class WatchSessionController {
     void this.refreshRssi()
   }
 
-  private async runGbdPersistent(token:number,target:TargetWatch,p:any,adv:any,setStage:(stage:string)=>void,markConnected:()=>void,markNativeEnded:()=>void,markReady:()=>void){
+  private async runGbdPersistent(token:number,target:TargetWatch,p:any,adv:any,requiresANCS:boolean,setStage:(stage:string)=>void,markConnected:()=>void,markNativeEnded:()=>void,markReady:()=>void){
     if(!this.isCurrent(token)||!samePeripheralId(p,registry.getWatch(target.module).peripheralId))throw Error("登记身份已变化")
     const link=new GbdNativeLink()
     this.peripheral=p
@@ -1447,8 +1463,7 @@ class WatchSessionController {
       record(link.snapshot().phase,"onDisconnected; isReconnecting="+String(isReconnecting)+"; "+String(error??""))
       lost(error??Error("BLE disconnected"))
     }
-    const requiresANCS=registry.getWatch(target.module).phoneNotifications
-    this.publish({phase:"CONNECTING",status:"已登记设备；等待 iOS 建立连接（不会因等待超时取消）…",deviceName:advertName(p,adv)||target.family,peripheralId:String(p.id??"")||null,connected:false,transportReady:false,protocolReady:false})
+    this.publish({phase:"CONNECTING",status:requiresANCS?"正在请求 ANCS 授权连接（仅本次，25 秒未连接将恢复普通连接）…":"已登记设备；等待 iOS 建立连接（不会因等待超时取消）…",deviceName:advertName(p,adv)||target.family,peripheralId:String(p.id??"")||null,connected:false,transportReady:false,protocolReady:false})
     setStage("建立原生 BLE 连接")
     pending.completion=Promise.resolve().then(()=>{
       if(!active())throw Error("SESSION_CANCELLED")
@@ -1472,7 +1487,7 @@ class WatchSessionController {
     while(active()){
       setStage(seen?"等待原生自动重连":"等待原生 BLE 连接")
       let generation:number
-      try{generation=await link.waitConnected(seen)}
+      try{generation=requiresANCS&&seen===0 ? await bleDeadline(link.waitConnected(seen),"ANCS 授权连接",25000) : await link.waitConnected(seen)}
       catch(e){
         if(!active())return
         // A terminal disconnect after READY permits a fresh directed request,
@@ -1640,7 +1655,7 @@ class WatchSessionController {
     return { ...(hit as { peripheral: any; adv: any }), direct: false }
   }
 
-  private async connectOnce(token: number, target: TargetWatch, p: any, adv: any, epoch: number) {
+  private async connectOnce(token: number, target: TargetWatch, p: any, adv: any, epoch: number, requireAncs: boolean) {
     if (!this.isCurrent(token)) throw new Error("SESSION_CANCELLED")
     this.peripheral = p
     this.linkAlive = true
@@ -1693,13 +1708,12 @@ class WatchSessionController {
       this.publish({ connected: false, transportReady: false, protocolReady: false, ancsAuthorized: null, status: "BLE 已断开" })
     }
 
-    const requireAncs = registry.getWatch(target.module).phoneNotifications
     const signal = this.disconnectSignal
     const operation = Promise.resolve().then(() => {
       this.assertLink(epoch, p)
       this.currentLinkJournal = beginLinkJournal(p)
       invoked = true
-      note("connect invoked")
+      note("connect invoked; requiresANCS="+String(requireAncs))
       return BluetoothCentralManager.connect(p, {
         requiresANCS: requireAncs,
         enableAutoReconnect: false,
@@ -4846,7 +4860,8 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     try {
       registry.patchWatch(target.module, { phoneNotifications: value })
       setSystemEnabled(value)
-      if (session.currentTarget()?.module === target.module) await reconnectForAncs(target)
+      if (value) await reconnectForAncs(target, true)
+      else if (session.currentTarget()?.module === target.module) await reconnectForAncs(target, false)
     } catch (e) { setError(String(e)) }
     finally { changingRef.current = false; setChanging(false) }
   }
@@ -4855,7 +4870,7 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     if (changingRef.current || busy || !systemEnabled) return
     changingRef.current = true
     setChanging(true); setError(null)
-    try { await reconnectForAncs(target) }
+    try { await reconnectForAncs(target, true) }
     catch (e) { setError(String(e)) }
     finally { changingRef.current = false; setChanging(false) }
   }
@@ -4886,15 +4901,16 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     <Section>
       <VStack alignment="leading" spacing={8}>
         <HStack><Image systemName="bell" foregroundStyle="secondaryLabel" /><Text font="headline">iPhone 通知</Text><Spacer /><ConnectionStatus module={target.module} view={view} /></HStack>
-        <Text font="title2">{!systemEnabled ? "未请求授权" : authorization === true ? "系统已授权" : connected ? "等待系统授权" : "等待连接"}</Text>
+        <Text font="title2">{authorization === true ? "系统已授权" : !systemEnabled ? "未请求授权" : connected ? "系统未确认授权" : "等待连接"}</Text>
         <Text font="caption" foregroundStyle="secondaryLabel">{authorization === true ? "iOS 已授权手表接收 ANCS；实际送达须用系统通知验证。" : authorization === false ? "iOS 尚未授权此手表。" : "尚未取得当前连接的授权状态。"}</Text>
       </VStack>
-      <Toggle title="请求系统通知授权" value={systemEnabled} onChanged={value => { void changeSystemNotifications(value) }} />
+      <Toggle title="申请系统通知授权" value={systemEnabled} onChanged={value => { void changeSystemNotifications(value) }} />
       {changing ? <HStack><ProgressView progressViewStyle="circular" /><Text>正在切换连接配置…</Text></HStack> : null}
       {systemEnabled && authorization !== true ? <Button title="重新连接并申请授权" systemImage="bell.badge" disabled={changing || busy} action={() => { void requestAuthorization() }} /> : null}
       {error ? <Text foregroundStyle="systemRed">{error}</Text> : null}
     </Section>
     <Section header={<Text>系统权限</Text>}>
+      <Text font="caption" foregroundStyle="secondaryLabel">普通连接不会强制 ANCS。授权连接失败后将恢复普通连接；如需重试请点击上方按钮。</Text>
       <Text font="caption" foregroundStyle="secondaryLabel">允许 iOS 的系统通知共享提示，或在设置 → 蓝牙 → 手表详情中开启「共享系统通知」（如该选项可用）。关闭脚本的授权请求不会撤销 iOS 已授予的权限；关闭共享须在系统设置操作。</Text>
       {target.module === "3506" ? <Text font="caption" foregroundStyle="secondaryLabel">后台蓝牙接口未公开 ANCS 授权配置；退出脚本后的通知送达仍需实机验证。</Text> : null}
     </Section>
@@ -5045,7 +5061,7 @@ function WatchDetailView({ module, onRemove, removalError }: { module: WatchModu
       </Section>
       {module==="3506"?<Section header={<Text>查找</Text>}><NavigationLink destination={<PhoneFinderView/>}><FeatureLabel icon="iphone.radiowaves.left.and.right" title="查找手机"/></NavigationLink></Section>:null}
       <Section header={<Text>通知</Text>}>
-        {featureImplemented(target, "systemNotifications") ? <NavigationLink destination={<NotificationsView target={target} />}><FeatureLabel icon="bell" title="通知设置" detail={watch.phoneNotifications ? (connected && view.ancsAuthorized === true ? "系统已授权" : "等待授权确认") : "未请求授权"} /></NavigationLink> : null}
+        {featureImplemented(target, "systemNotifications") ? <NavigationLink destination={<NotificationsView target={target} />}><FeatureLabel icon="bell" title="通知设置" detail={connected && view.ancsAuthorized === true ? "系统已授权" : watch.phoneNotifications ? "等待授权确认" : "未请求授权"} /></NavigationLink> : null}
       </Section>
     </>
     {!protocolUsable && connected && module === "3506" ? <Section><Text foregroundStyle="systemOrange">蓝牙已连接，应用协议尚未就绪。</Text></Section> : null}
@@ -5305,7 +5321,7 @@ async function prepareGbdBackgroundOnReady(target:TargetWatch){
 // ANCS connection options are fixed when the native request is submitted.
 // Ordinary connectTarget deliberately ignores duplicate GBD requests. An
 // explicit change must retire the old owner before submitting a fresh request.
-function reconnectForAncs(target: TargetWatch) {
+function reconnectForAncs(target: TargetWatch, requestAncs: boolean) {
   return serializeNativeTask(async () => {
     if (clientClosing) throw Error("脚本正在退出")
     const watch = registry.getWatch(target.module)
@@ -5316,7 +5332,7 @@ function reconnectForAncs(target: TargetWatch) {
       throw Error("登记或脚本状态已变化")
     if (target.module === "3506") nativePrepareAttempted.delete(watch.peripheralId)
     recordNativeHandoff("foreground", "系统通知配置变化；重新提交前台 BLE 请求")
-    session.connectTarget(target)
+    session.connectTarget(target, requestAncs)
   })
 }
 function connectForeground(target:TargetWatch,valid:()=>boolean=()=>true){

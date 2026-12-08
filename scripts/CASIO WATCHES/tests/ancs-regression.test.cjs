@@ -45,24 +45,24 @@ function harness({failPause = false, failRelease = false, changed = false, closi
     sameRegisteredId: (a,b) => a === b,
     nativePrepareAttempted: {delete: id => trace.push('rearm:' + id)},
     recordNativeHandoff: () => trace.push('handoff'),
-    session: {connectTarget: t => {assert.equal(active, false); trace.push('connect:' + t.module + ':' + watch.phoneNotifications)}}
+    session: {connectTarget: (t, requestAncs) => {assert.equal(active, false); trace.push('connect:' + t.module + ':' + requestAncs)}}
   }
   return {run: compile(reconnect + '\nreconnectForAncs', context), trace, watch}
 }
 test('ANCS explicit reconnect retires the native owner before submitting new GBD request', async () => {
   const h = harness()
-  await h.run({module:'3506'})
+  await h.run({module:'3506'},true)
   assert.deepEqual(h.trace, ['serialized','pause','release','rearm:registered','handoff','connect:3506:true'])
 })
 test('disabling request also submits a fresh connection, does not claim revocation', async () => {
   const h = harness(); h.watch.phoneNotifications = false
-  await h.run({module:'3516'})
+  await h.run({module:'3516'},false)
   assert.deepEqual(h.trace, ['serialized','pause','release','handoff','connect:3516:false'])
 })
 for (const [label, opts] of [['pause failure',{failPause:true}],['release failure',{failRelease:true}],['changed identity',{changed:true}],['closing',{closing:true}]]) {
   test(label + ' cannot submit a second BLE owner', async () => {
     const h = harness(opts)
-    await assert.rejects(h.run({module:'3506'}))
+    await assert.rejects(h.run({module:'3506'},true))
     assert.ok(!h.trace.some(x=>x.startsWith('connect:')))
   })
 }
@@ -83,12 +83,65 @@ test('authorization reads native boolean independently of RSSI, preserves unknow
   assert.equal(read.call(s,'3506'),null)
   assert.deepEqual(published,[false,true,null])
 })
-test('both native connection paths submit stored ANCS request; UI uses explicit reconnect', () => {
-  assert.match(source,/const requiresANCS=registry\.getWatch\(target\.module\)\.phoneNotifications/)
+test('both native connection paths use explicit attempt rather than the stored preference', () => {
+  assert.match(extract('connectTarget',ts.SyntaxKind.MethodDeclaration),/requestAncs = false/)
+  assert.match(extract('launchPendingWhenSafe',ts.SyntaxKind.MethodDeclaration),/runLoop\(token, target, requestAncs\)/)
+  assert.match(extract('runLoop',ts.SyntaxKind.MethodDeclaration),/ancsAttempt = requestAncs && registry\.getWatch\(target\.module\)\.phoneNotifications/)
   assert.match(source,/BluetoothCentralManager\.connect\(p,\{requiresANCS,enableAutoReconnect:true/)
-  assert.match(source,/const requireAncs = registry\.getWatch\(target\.module\)\.phoneNotifications/)
   assert.match(source,/requiresANCS: requireAncs,/)
-  assert.match(extract('NotificationsView',ts.SyntaxKind.FunctionDeclaration),/await reconnectForAncs\(target\)/)
+  assert.match(extract('runGbdPersistent',ts.SyntaxKind.MethodDeclaration),/requiresANCS&&seen===0 \? await bleDeadline\(link\.waitConnected\(seen\),"ANCS 授权连接",25000\)/)
+  assert.match(extract('NotificationsView',ts.SyntaxKind.FunctionDeclaration),/await reconnectForAncs\(target, true\)/)
+})
+function loopHarness({failed = false, cleanupFailed = false, cancelled = false, alreadyConnected = false, preference = true} = {}) {
+  const calls = []
+  let current = true
+  const loop = extract('runLoop',ts.SyntaxKind.MethodDeclaration)
+  const context = {
+    registry:{getWatch:()=>({phoneNotifications:preference,gbd200Enrolled:true})},
+    findLinkJournal:()=>null,
+    logLine:()=>{},logError:()=>{},
+    GbdPeripheralNotFound:class extends Error{},
+    gbdGattRecoveryDelay:()=>null
+  }
+  const run = compile('class Session {'+loop+'}\nSession.prototype.runLoop',context)
+  const session = {
+    isCurrent:()=>current,
+    recoverResources:async()=>{},
+    locatePeripheral:async()=>({direct:false,peripheral:{},adv:{}}),
+    publish:()=>{},
+    runGbdPersistent:async(_token,_target,_p,_adv,ancs,stage,markConnected)=>{
+      calls.push(ancs)
+      stage("等待原生 BLE 连接")
+      if(failed && calls.length===1) {
+        if(alreadyConnected)markConnected()
+        if(cancelled)current=false
+        throw Error('connection failed')
+      }
+    },
+    resetTransport:async()=>{calls.push('released');if(cleanupFailed)throw Error('cleanup unconfirmed')}
+  }
+  return {calls,run:request=>run.call(session,1,{module:'3506'},request)}
+}
+test('saved true preference cannot force ANCS on automatic startup',async()=>{
+  const h=loopHarness();await h.run(undefined);assert.deepEqual(h.calls,[false])
+})
+test('explicit ANCS attempt may connect; no redundant fallback on success',async()=>{
+  const h=loopHarness();await h.run(true);assert.deepEqual(h.calls,[true])
+})
+test('explicit failed ANCS attempt falls back once after verified release',async()=>{
+  const h=loopHarness({failed:true});await h.run(true);assert.deepEqual(h.calls,[true,'released',false])
+})
+test('no fallback if release fails, user cancels or link already connected',async()=>{
+  for(const [opts,trace] of [
+    [{failed:true,cleanupFailed:true},[true,'released']],
+    [{failed:true,cancelled:true},[true]],
+    [{failed:true,alreadyConnected:true},[true,'released']]
+  ]) {
+    const h=loopHarness(opts);await h.run(true);assert.deepEqual(h.calls,trace)
+  }
+})
+test('explicit request with preference disabled does not force ANCS',async()=>{
+  const h=loopHarness({preference:false});await h.run(true);assert.deepEqual(h.calls,[false])
 })
 test('all script TS and TSX files transpile without syntax diagnostics', () => {
   for (const name of fs.readdirSync(root).filter(n=>/\.tsx?$/.test(n))) {
