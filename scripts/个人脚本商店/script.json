@@ -1,0 +1,26 @@
+{
+  "name": "个人脚本商店",
+  "version": "0.1.0",
+  "description": "从个人 GitHub 仓库浏览、安装和更新 Scripting 脚本。",
+  "icon": "shippingbox.fill",
+  "color": "rgba(0,122,255,1)",
+  "runInApp": true,
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "个人脚本商店",
+    "en": "My Scripts"
+  },
+  "localizedDescriptions": {
+    "zh": "个人 GitHub 脚本库",
+    "en": "Personal GitHub script catalog"
+  },
+  "entry": "index.tsx",
+  "author": {
+    "name": "Ricci",
+    "homepage": "https://github.com/riccilnl"
+  },
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting",
+    "autoUpdateInterval": 3600
+  }
+}

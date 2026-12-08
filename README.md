@@ -27,6 +27,8 @@
 - [财联社](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E8%B4%A2%E8%81%94%E7%A4%BE.scripting)
 - [金投行情](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E9%87%91%E6%8A%95%E8%A1%8C%E6%83%85.scripting)
 
+- [个人脚本商店](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting)
+
 **安装步骤：**
 1. 点击上方链接
 2. 在 Safari 中打开链接
