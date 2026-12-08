@@ -21,7 +21,7 @@ import {
   fetch,
 } from "scripting"
 
-const VERSION = "1.5.8"
+const VERSION = "1.5.9"
 const TUNNEL_WIRE_VERSION = "2026-08-25"
 const API_BASE = "https://api.openai.com"
 const STORAGE_TUNNEL_ID = "openai_tunnel_id"
@@ -100,7 +100,7 @@ const SCRIPTING_STATUS_TOOL = {
       host_system_version: { type: "string" },
       session_call_available: { type: "boolean" },
       native_archive_extract_available: { type: "boolean" },
-      background_keep_alive: { type: "boolean" },
+      background_keep_alive: { type: "boolean", description: "Last granted background keep-alive request for this script; not proof of current audio, scheduler or network activity." },
       connection_events: {type:"array",items:{type:"object",properties:{at:{type:"string"},event:{type:"string"},http_status:{type:"integer"},gap_ms:{type:"integer"},keeper_status:{type:"string"},keeper_requested:{type:"boolean"},keeper_active:{type:"boolean"},keeper_failure:{type:"string"},keeper_sample_age_ms:{type:"integer"},scene:{type:"string"}},required:["at","event"],additionalProperties:false}},
     },
     required: [
@@ -901,22 +901,9 @@ const commandQueue: Array<{
 let activeControlRequestController: AbortController | null = null
 let activeControlStartedAt=0
 let activeControlTimeoutMs=0
-let networkEpoch=0
+let controlEpoch=0
 let lastHealthyPoll=0
-let networkFingerprint=""
-let networkPathStatus=""
-let networkObservedAt=0
-let networkListenerInstalled=false
-let networkObserverGeneration=0
-let networkEventRevision=0
-let networkQueryPending=0
-let networkQuerySequence=0
-let lastNetworkQuery=0
 let lastHeartbeatAt=0
-let lastKeeperRetry=0
-const KEEPER_CHECK_MS=5000
-const KEEPER_RETRY_MS=15000
-const KEEPER_FRESH_MS=15000
 let lastScenePhase:ScenePhase="active"
 const MAX_LOG_LINES = 300
 const DISPLAY_LOG_LINES = 60
@@ -964,141 +951,65 @@ let backgroundKeepAliveRequested = false
 let backgroundKeepAliveDesired = false
 let backgroundTransition: Promise<void> | null = null
 let backgroundState = "未申请"
-let keeperSnapshot:{status:string;requested:boolean;active:boolean;failure:string|null;at:number}|null=null
-let keeperOperationAt=0
-let keeperStallReported=false
-let keeperResumeSamplePending=false
-let lastBackgroundCheck = 0
 let scenePhaseListenerInstalled = false
 const pendingChangePreviews = new Map<string, PendingChangePreview>()
 
 type ScenePhase = "active" | "inactive" | "background"
 
-let backgroundGeneration = 0
-function keeperDetails(now=Date.now()):ConnectionDetails{
-  const k=keeperSnapshot
-  return k?{keeper_status:k.status,keeper_requested:k.requested,keeper_active:k.active,...(k.failure?{keeper_failure:k.failure}:{}),keeper_sample_age_ms:Math.max(0,now-k.at),scene:lastScenePhase}:{keeper_status:"unknown",scene:lastScenePhase}
+// Match the pre-network-observer v1.4.6 / rescue bridge lifecycle:
+ // acquire once on entering background; release on active or stop.
+ // Serialize only native acquire/release to cover rapid scene/stop races.
+function keeperDetails():ConnectionDetails{
+  return {keeper_status:backgroundKeepAliveRequested?"unknown":"idle",keeper_requested:backgroundKeepAliveRequested,scene:lastScenePhase}
 }
-function keeperFresh(now=Date.now()):boolean{
-  return !!keeperSnapshot&&now>=keeperSnapshot.at&&now-keeperSnapshot.at<=KEEPER_FRESH_MS
+function keeperHealthy():boolean{
+  return backgroundKeepAliveDesired&&backgroundKeepAliveRequested
 }
-function keeperHealthy(now=Date.now()):boolean{
-  return backgroundKeepAliveDesired&&keeperFresh(now)&&keeperSnapshot?.requested===true&&keeperSnapshot?.active===true&&backgroundState==="已激活"
-}
-function keeperDisplay():string{
-  return backgroundState==="已激活"&&!keeperHealthy()?"状态待确认":backgroundState
-}
-async function refreshBackgroundState():Promise<boolean>{
-  if(!backgroundKeepAliveDesired)return false
-  const generation=backgroundGeneration,began=Date.now()
-  try{
-    const state=await BackgroundKeeper.getState()
-    if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return false
-    // A snapshot whose native query spans a long scheduler gap may be old.
-    if(Date.now()-began>KEEPER_FRESH_MS){backgroundState="状态未知";connectionEvent("keeper_query_failed",undefined,keeperDetails());return false}
-    const status=KEEPER_STATUSES.has(state.status)?state.status:"unknown"
-    const failure=state.lastFailure==null?null:KEEPER_FAILURES.has(state.lastFailure)?state.lastFailure:"unknown"
-    const prev=keeperSnapshot
-    keeperSnapshot={status,requested:state.requested===true,active:state.isActive===true,failure,at:Date.now()}
-    backgroundKeepAliveRequested=keeperSnapshot.requested
-    backgroundState=keeperSnapshot.requested&&keeperSnapshot.active?"已激活":status==="interrupted"?"已中断":keeperSnapshot.requested?"已申请 · 未激活":"未获保活"
-    if(!prev||prev.status!==status||prev.requested!==keeperSnapshot.requested||prev.active!==keeperSnapshot.active||prev.failure!==failure)connectionEvent("keeper_state",undefined,keeperDetails())
-    if(keeperResumeSamplePending){keeperResumeSamplePending=false;connectionEvent("keeper_resume_sample",undefined,keeperDetails())}
-    return true
-  }catch{
-    if(backgroundKeepAliveDesired&&generation===backgroundGeneration){
-      backgroundState="状态未知"
-      connectionEvent("keeper_query_failed")
-    }
-    return false
-  }
-}
-function queueBackground(work:()=>Promise<void>):Promise<void>{
-  const next=(backgroundTransition??Promise.resolve()).then(async()=>{
-    keeperOperationAt=Date.now();keeperStallReported=false
-    try{await work()}finally{keeperOperationAt=0}
-  },async()=>{
-    keeperOperationAt=Date.now();keeperStallReported=false
-    try{await work()}finally{keeperOperationAt=0}
-  })
-  backgroundTransition=next
-  void next.finally(()=>{if(backgroundTransition===next)backgroundTransition=null}).catch(()=>{})
-  return next
-}
-async function requestBackgroundKeepAlive(initial=false):Promise<void>{
-  if(!tunnelWanted())return
-  if(!backgroundKeepAliveDesired){backgroundGeneration++;backgroundKeepAliveDesired=true;initial=true}
-  if(backgroundTransition)return
-  const generation=backgroundGeneration
-  lastBackgroundCheck=Date.now()
-  await queueBackground(async()=>{
-    if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return
+function keeperDisplay():string{return backgroundState}
+async function setBackgroundDesired(desired:boolean):Promise<void>{
+  backgroundKeepAliveDesired=desired
+  if(!desired&&!backgroundKeepAliveRequested&&!backgroundTransition)backgroundState="未申请"
+  if(backgroundTransition)return backgroundTransition
+  if(backgroundKeepAliveDesired===backgroundKeepAliveRequested)return
+  const work=Promise.resolve().then(async()=>{
     try{
-      if(Script.env!=="index"){backgroundState="当前环境不支持";return}
-      const sampled=await refreshBackgroundState()
-      if(!backgroundKeepAliveDesired||generation!==backgroundGeneration||!tunnelWanted()||keeperHealthy())return
-      const k=sampled?keeperSnapshot:null
-      // Do not interrupt another audio session or retry contrary to the
-      // system's resume policy while the script is in the background.
-      if(k?.status==="interrupted"||(k?.failure==="resume-not-permitted"&&lastScenePhase!=="active"))return
-      if(!initial&&Date.now()-lastKeeperRetry<KEEPER_RETRY_MS)return
-      // A failed observation is not proof of a missing request. Only
-      // initial acquisition or a fresh inactive snapshot admits a retry.
-      if(!initial&&!sampled)return
-      lastKeeperRetry=Date.now()
-      backgroundState="申请中"
-      const granted=await BackgroundKeeper.keepAlive()
-      // Record successful ownership even if Stop arrived during acquisition.
-      if(granted===true)backgroundKeepAliveRequested=true
-      if(!backgroundKeepAliveDesired||generation!==backgroundGeneration)return
-      backgroundState=granted?"已申请":"系统拒绝"
-      await refreshBackgroundState()
-      if(!granted)connectionEvent("keeper_request_failed",undefined,keeperDetails())
-    }catch{
-      if(backgroundKeepAliveDesired&&generation===backgroundGeneration){
-        backgroundState="申请失败"
-        connectionEvent("keeper_request_failed",undefined,keeperDetails())
+      while(backgroundKeepAliveDesired!==backgroundKeepAliveRequested){
+        const want=backgroundKeepAliveDesired
+        try{
+          if(want){
+            if(Script.env!=="index"){backgroundState="当前环境不支持";return}
+            backgroundState="申请中"
+            const granted=await BackgroundKeeper.keepAlive()
+            if(granted!==true){backgroundState="系统拒绝";connectionEvent("keeper_request_failed",undefined,keeperDetails());return}
+            backgroundKeepAliveRequested=true
+            backgroundState="已申请"
+          }else{
+            await BackgroundKeeper.stopKeepAlive()
+            backgroundKeepAliveRequested=false
+            backgroundState="未申请"
+          }
+          connectionEvent("keeper_state",undefined,keeperDetails())
+        }catch{
+          backgroundState=want?"申请失败":"释放失败"
+          connectionEvent(want?"keeper_request_failed":"keeper_release_failed",undefined,keeperDetails())
+          return
+        }
       }
-    }
+    }finally{backgroundTransition=null}
   })
+  backgroundTransition=work
+  await work
 }
-async function releaseBackgroundKeepAlive():Promise<void>{
-  backgroundKeepAliveDesired=false
-  backgroundGeneration++
-  await queueBackground(async()=>{
-    if(backgroundKeepAliveDesired)return
-    try{
-      if(backgroundKeepAliveRequested)await BackgroundKeeper.stopKeepAlive()
-      backgroundKeepAliveRequested=false
-      keeperSnapshot=null
-      keeperResumeSamplePending=false
-      backgroundState="未申请"
-    }catch{
-      backgroundState="释放失败"
-      connectionEvent("keeper_release_failed",undefined,keeperDetails())
-    }
-  })
-}
-function checkBackgroundKeeper(now=Date.now(),force=false):void{
-  if(!tunnelWanted()||!backgroundKeepAliveDesired)return
-  if(backgroundTransition){
-    if(keeperOperationAt>0&&now-keeperOperationAt>KEEPER_FRESH_MS&&!keeperStallReported){
-      keeperStallReported=true
-      backgroundState="状态未知"
-      connectionEvent("keeper_operation_stalled",undefined,keeperDetails(now))
-    }
-    return
-  }
-  if(force||now-lastBackgroundCheck>=KEEPER_CHECK_MS)void requestBackgroundKeepAlive()
-}
+async function releaseBackgroundKeepAlive():Promise<void>{await setBackgroundDesired(false)}
 function handleScenePhase(phase:ScenePhase):void{
   const previous=lastScenePhase
   lastScenePhase=phase
-  if(phase==="active"&&previous!=="active"&&tunnelWanted()){
+  if(previous===phase||!tunnelWanted())return
+  if(phase==="background")void setBackgroundDesired(true)
+  else if(phase==="active"){
+    void releaseBackgroundKeepAlive()
     observeResume("foreground_resume")
-    queryNetworkPath()
   }
-  if((phase==="active"||phase==="background")&&previous!==phase)checkBackgroundKeeper(Date.now(),true)
 }
 
 function installScenePhaseListener(): void {
@@ -1132,118 +1043,36 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-// A path change invalidates control-channel health, not the logical Tunnel.
-// There is only one sequential poll owner. Never start a competing poll or
-// cancel an in-flight tool/response POST to force reconnection.
-function networkPathFingerprint(state:any):string{
-  // Interface/address churn is advisory for an outbound HTTP connection.
-  // Do not treat temporary IPv6 addresses or unused interfaces as proof of loss.
-  const types=Array.isArray(state?.interfaces)?[...new Set<string>(state.interfaces.map(String))].sort():[]
-  return String(state?.status??"unknown")+"|"+types.join(",")
-}
-function pathUnavailable(now=Date.now()):boolean{
-  // A failed observer is not a permanent offline gate. Try normal HTTP again
-  // when the last explicit unsatisfied observation is no longer fresh.
-  return networkPathStatus==="unsatisfied"&&now-networkObservedAt<30000
-}
 function tunnelWanted():boolean{return (running||starting)&&!stopRequested}
 function invalidateControlHealth(reason:string):void{
   if(!tunnelWanted())return
-  networkEpoch++
+  controlEpoch++
   lastHealthyPoll=0
-  setRuntimeStatus(pathUnavailable()?"waiting_network":"reconnecting")
+  setRuntimeStatus("reconnecting")
   abortControlRequest(reason)
   if(reason==="控制请求超时")connectionEvent("control_timeout")
-  else if(reason==="网络路径变化")connectionEvent("network_change")
   log("控制连接重新验证："+reason)
 }
-function recordNetworkPath(state:any):void{
-  if(!state||typeof state.status!=="string")return
-  const priorStatus=networkPathStatus
-  const next=networkPathFingerprint(state),changed=networkFingerprint!==""&&next!==networkFingerprint
-  networkFingerprint=next
-  networkPathStatus=state.status
-  networkObservedAt=Date.now()
-  if(!tunnelWanted())return
-  if(state.status==="unsatisfied"&&priorStatus!=="unsatisfied"){
-    // A fresh explicit path loss warrants one cancellation. Repeated
-    // observations of the same outage must not repeatedly reset the epoch.
-    invalidateControlHealth("网络路径变化")
-  }else if(priorStatus==="unsatisfied"&&state.status==="satisfied"){
-    connectionEvent("network_restored")
-    // Wake local retry backoff, but never invalidate a request already in flight.
-    if(!activeControlRequestController){
-      networkEpoch++
-      setRuntimeStatus("reconnecting")
-    }
-  }else if(changed&&state.status!=="unsatisfied"){
-    connectionEvent("network_hint")
-    checkControlWatchdog()
-  }
-}
-function onNetworkChange(state:any):void{
-  if(!networkListenerInstalled)return
-  networkEventRevision++
-  recordNetworkPath(state)
-}
-function queryNetworkPath():void{
-  if(networkQueryPending>=2||networkQueryPending>0&&Date.now()-lastNetworkQuery<10000||typeof Device.getNetworkState!=="function")return
-  const generation=networkObserverGeneration,revision=networkEventRevision,sequence=++networkQuerySequence
-  networkQueryPending++;lastNetworkQuery=Date.now()
-  void (async()=>{
-    try{
-      const state=await Device.getNetworkState()
-      if(generation===networkObserverGeneration&&revision===networkEventRevision&&sequence===networkQuerySequence)recordNetworkPath(state)
-    }catch{}
-    finally{if(generation===networkObserverGeneration)networkQueryPending=Math.max(0,networkQueryPending-1)}
-  })()
-}
-function installNetworkObserver():void{
-  networkObserverGeneration++
-  try{if(typeof Device.addNetworkChangeListener==="function"){
-    networkListenerInstalled=true
-    Device.addNetworkChangeListener(onNetworkChange)
-  }}catch{networkListenerInstalled=false}
-  queryNetworkPath()
-}
-function removeNetworkObserver():void{
-  networkObserverGeneration++
-  networkQueryPending=0
-  const installed=networkListenerInstalled
-  networkListenerInstalled=false
-  if(installed)try{Device.removeNetworkChangeListener(onNetworkChange)}catch{}
-}
 function noteHealthyPoll(epoch:number):boolean{
-  if(!tunnelWanted()||epoch!==networkEpoch)return false
-  if(pathUnavailable()){networkPathStatus="";networkObservedAt=0;lastNetworkQuery=0}
+  if(!tunnelWanted()||epoch!==controlEpoch)return false
   lastHealthyPoll=Date.now()
   recordPollAvailable()
   setRuntimeStatus("polling")
   return true
 }
 function controlConnectionHealthy(now=Date.now()):boolean{
-  return running&&!stopRequested&&runtimeStatus==="polling"&&!pathUnavailable(now)&&lastHealthyPoll>0&&now-lastHealthyPoll<=45000
+  return running&&!stopRequested&&runtimeStatus==="polling"&&lastHealthyPoll>0&&now-lastHealthyPoll<=45000
 }
 function connectionStatus():string{
   if(stopRequested)return "stopping"
-  if(tunnelWanted()&&pathUnavailable())return "waiting_network"
   if(running&&runtimeStatus==="polling"&&!controlConnectionHealthy())return "reconnecting"
   return runtimeStatus
 }
-async function waitForNetwork():Promise<boolean>{
-  while(tunnelWanted()&&pathUnavailable()){
-    setRuntimeStatus("waiting_network")
-    if(Date.now()-lastNetworkQuery>=5000)queryNetworkPath()
-    await sleep(500)
-  }
-  return tunnelWanted()
-}
-// A network event interrupts local backoff; server Retry-After still applies.
-// Short slices also make Stop responsive during long server delays.
+// Stop remains responsive during server Retry-After and bounded retry delays.
 async function waitControlRetry(ms:number,epoch:number,serverMs=0):Promise<void>{
   const start=Date.now(),localUntil=start+Math.max(0,ms),serverUntil=start+Math.max(0,serverMs)
   while(tunnelWanted()){
-    const now=Date.now(),until=epoch===networkEpoch?Math.max(localUntil,serverUntil):serverUntil
+    const now=Date.now(),until=epoch===controlEpoch?Math.max(localUntil,serverUntil):serverUntil
     if(now>=until)return
     await sleep(Math.min(250,until-now))
   }
@@ -1260,7 +1089,7 @@ function checkControlWatchdog(now=Date.now()):void{
   if(activeControlRequestController&&activeControlStartedAt>0&&now-activeControlStartedAt>activeControlTimeoutMs+5000){
     invalidateControlHealth("控制请求超时")
   }else if(running&&runtimeStatus==="polling"&&!controlConnectionHealthy(now)){
-    setRuntimeStatus(pathUnavailable(now)?"waiting_network":"reconnecting")
+    setRuntimeStatus("reconnecting")
   }
 }
 
@@ -1391,17 +1220,14 @@ function startRuntimeHeartbeat(): void {
         const now=Date.now()
         if(tunnelWanted()){
           if(now-lastHeartbeatAt>8000){
-            connectionEvent("heartbeat_gap",undefined,{gap_ms:now-lastHeartbeatAt,...keeperDetails(now)})
-            keeperResumeSamplePending=true
-            observeResume("background_resume");queryNetworkPath();checkBackgroundKeeper(now,true)
+            connectionEvent("heartbeat_gap",undefined,{gap_ms:now-lastHeartbeatAt,...keeperDetails()})
+            observeResume("background_resume")
           }
-          if(now-lastNetworkQuery>=5000)queryNetworkPath()
           checkControlWatchdog(now)
         }
         lastHeartbeatAt=now
         pruneChangePreviews()
         pruneSeenCommands()
-        checkBackgroundKeeper(now)
         if (!lease.desired || stopRequested) {
           stopTunnel()
           if (stopRequested) { writeOwnedRuntimeLease("stopping", false); continue }
@@ -1533,8 +1359,7 @@ async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
   if(!config){setStatus("missing_config");return false}
   let backoffMs=1000,authFailures=0
   while(tunnelWanted()){
-    if(!await waitForNetwork())return false
-    const epoch=networkEpoch
+    const epoch=controlEpoch
     setStatus("connecting")
     const controller=beginControlRequest(15000)
     let serverMs=0
@@ -1543,13 +1368,13 @@ async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
         method:"GET",headers:commonHeaders(config.apiKey),timeout:15,signal:controller.signal as any,debugLabel:"Tunnel metadata"
       })
       if(!tunnelWanted())return false
-      if(epoch!==networkEpoch||controller.signal.aborted)continue
+      if(epoch!==controlEpoch||controller.signal.aborted)continue
       if(response.status===200){
         let metadata:any=null
         try{metadata=await response.json()}catch{}
         if(!tunnelWanted())return false
-        if(epoch!==networkEpoch||controller.signal.aborted)continue
-        if(isPlainObject(metadata)&&metadata.id===config.tunnelId&&!pathUnavailable()){
+        if(epoch!==controlEpoch||controller.signal.aborted)continue
+        if(isPlainObject(metadata)&&metadata.id===config.tunnelId){
           setStatus("authenticated");log("Tunnel 认证成功")
           if(!hasMonotonicClock())log("警告：performance.now() 不可用，未声明当前 Tunnel wire version")
           return true
@@ -1558,7 +1383,7 @@ async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
       }else if(response.status===401||response.status===403){
         const structured=await structuredAuthError(response)
         if(!tunnelWanted())return false
-        if(epoch!==networkEpoch||controller.signal.aborted)continue
+        if(epoch!==controlEpoch||controller.signal.aborted)continue
         authFailures++
         if(structured||authFailures>=MAX_AUTH_RECHECKS){
           connectionEvent(structured?"metadata_auth_confirmed":"auth_retry_limit",response.status);setStatus("auth_failed");log("Tunnel metadata 鉴权失败，需检查密钥及代理");return false
@@ -1578,9 +1403,9 @@ async function verifyTunnelAccess(setStatus: StatusSetter): Promise<boolean> {
       if(!controller.signal.aborted){connectionEvent("metadata_transport_error");log(`Tunnel metadata 网络错误：${safeError(error)}`)}
     }finally{finishControlRequest(controller)}
     if(!tunnelWanted())return false
-    setStatus(pathUnavailable()?"waiting_network":"reconnecting")
+    setStatus("reconnecting")
     await waitControlRetry(backoffMs,epoch,serverMs)
-    backoffMs=epoch===networkEpoch?Math.min(backoffMs*2,15000):1000
+    backoffMs=epoch===controlEpoch?Math.min(backoffMs*2,15000):1000
   }
   return false
 }
@@ -6277,7 +6102,6 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
   let backoffMs=1000
   let ready=false
   while(tunnelWanted()){
-    if(!await waitForNetwork())break
     if(controlRecheckRequested){
       controlRecheckRequested=false
       if(++consecutiveAuthRechecks>=MAX_AUTH_RECHECKS){connectionEvent("auth_retry_limit");setStatus("auth_failed");break}
@@ -6288,7 +6112,7 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
     pruneSeenCommands()
     if(seenCommands.size>MAX_SEEN_COMMANDS-POLL_LIMIT){setStatus("registry_saturated");await sleep(1000);continue}
     if(commandQueue.length>MAX_QUEUED_COMMANDS-POLL_LIMIT){await sleep(100);continue}
-    const epoch=networkEpoch,attemptToken=routingState.token
+    const epoch=controlEpoch,attemptToken=routingState.token
     const shortPoll=!controlConnectionHealthy()
     const pollWait=shortPoll?RECOVERY_POLL_WAIT_MS:NORMAL_POLL_WAIT_MS
     // The service may clamp/ignore timeout_ms. Keep the normal HTTP deadline.
@@ -6352,7 +6176,7 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
       }
     }catch(error){
       if(!tunnelWanted())break
-      // Network/watchdog cancellation is intentionally nonterminal. Only a
+      // Deadline/authentication cancellation is intentionally nonterminal. Only a
       // user stop, ownership loss, or terminal protocol response ends the loop.
       if(!controller.signal.aborted){
         recordPollDestinationFailure(attemptToken)
@@ -6362,9 +6186,9 @@ async function pollControlPlane(config:{tunnelId:string;apiKey:string},setStatus
     }finally{finishControlRequest(controller)}
     if(!tunnelWanted())break
     lastHealthyPoll=0
-    setStatus(pathUnavailable()?"waiting_network":"reconnecting")
+    setStatus("reconnecting")
     await waitControlRetry(backoffMs+Math.floor(Math.random()*300),epoch,serverMs)
-    backoffMs=epoch===networkEpoch?Math.min(backoffMs*2,15000):1000
+    backoffMs=epoch===controlEpoch?Math.min(backoffMs*2,15000):1000
   }
 }
 
@@ -6382,7 +6206,6 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
   controlRecheckRequested=false
   consecutiveAuthRechecks=0
   connectionEvent("started")
-  lastKeeperRetry=Date.now()
   writeOwnedRuntimeLease("starting", true)
   startRuntimeHeartbeat()
   starting = true
@@ -6394,7 +6217,7 @@ async function runTunnel(setStatus: StatusSetter): Promise<void> {
       log("缺少 Tunnel ID 或 Runtime API Key")
       return
     }
-    void requestBackgroundKeepAlive()
+    if(lastScenePhase==="background")void setBackgroundDesired(true)
     if (stopRequested || !await verifyTunnelAccess(setStatus) || stopRequested) return
     running = true
     starting = false
@@ -6784,7 +6607,6 @@ async function runControlPageLoop({present,active,wait,register,detach,onError}:
 
 async function main() {
   installScenePhaseListener()
-  installNetworkObserver()
   try {
     // Avoid the native minimized-page path: the page must actually dismiss.
     try { if (typeof Script.enableMinimize === "function") Script.enableMinimize(false) } catch {}
@@ -6797,7 +6619,6 @@ async function main() {
       onError: error => log(`控制页呈现失败：${safeError(error)}`),
     })
   } finally {
-    removeNetworkObserver()
     await releaseRuntimeOwnership()
     removeScenePhaseListener()
     Script.exit()

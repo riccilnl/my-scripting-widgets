@@ -1,4 +1,4 @@
-# ScriptingPlus 1.5.8
+# ScriptingPlus 1.5.9
 
 ScriptingPlus is a low-frequency project control plane for Scripting on iPhone. It is not a remote IDE.
 
@@ -107,3 +107,7 @@ The existing ZIP header checks, extracted snapshot checks and transaction/rollba
 Project creation now returns created=true and directory_created=true after successful verification. The legacy copied=true for ZIP creation and target_exists/target_kind for the source path are unchanged; tool descriptions and schemas explain how to interpret these flags. No transport, permission, keeper, protocol-version, tool count or archive transaction changes.
 
 Session timeout remains 100–30000 ms (default 30000), including compile/startup, registration, queueing and reply. Native call failures report an allowlisted documented error.code, or SCRIPTINGPLUS_SESSION_UNKNOWN if absent or unrecognized, plus elapsed_ms and budget_ms in the existing MCP error text. Arbitrary native/handler messages are not echoed. Timing cannot identify the phase at which a timeout occurred; accepted work may still be running. No automatic retry or fallback, and no claim that intermittent cold-start timeouts are fixed. Actual native error-code delivery and device regression remain pending.
+
+## 1.5.9 lifecycle simplification
+
+Restore the pre-network-observer v1.4.6 / rescue bridge background lifecycle: request once on entering background, release on foreground or stop, serialize only native acquire/release. The keep-alive indicator describes the last granted request, not proof of current audio or scheduler health. No periodic native keeper queries/retries or network-path observers in the active transport. Tunnel retries actual transport errors and retains deadline, auth, routing, ownership and transaction safeguards. Local retains private en0/Host/Origin/bearer checks, drains on actual private IPv4 loss or failed native listener, and requires two failed idle HTTP probes before rebuilding a running listener; network-interface changes alone do not rebuild it. No automatic session retry. Real lock-screen and network-switch acceptance pending.

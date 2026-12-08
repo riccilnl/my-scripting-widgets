@@ -220,3 +220,67 @@ test("create_project success flags verified in actual branch; legacy ZIP flags a
   assert.match(source,/copied: true, destination_path: preview.destinationPath/);
   assert.match(source,/zip retains legacy copied=true/);
 });
+
+
+function nodeText(sourceFile,name){
+  let found;
+  function visit(n){
+    if(found)return;
+    if((ts.isFunctionDeclaration(n)||ts.isVariableDeclaration(n))&&n.name?.getText(sourceFile)===name){found=n;return}
+    ts.forEachChild(n,visit)
+  }
+  visit(sourceFile);
+  assert.ok(found,"missing "+name);
+  return ts.isVariableDeclaration(found)?"const "+found.getText(sourceFile):found.getText(sourceFile);
+}
+function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+
+function keeperHarness(native={}){
+  const calls=[],events=[],module={exports:{}};
+  const selected=["keeperDetails","keeperHealthy","setBackgroundDesired","releaseBackgroundKeepAlive","handleScenePhase"].map(n=>nodeText(parsed,n)).join("\n");
+  const code=ts.transpileModule('let backgroundKeepAliveDesired=false,backgroundKeepAliveRequested=false,backgroundTransition=null,backgroundState="未申请",lastScenePhase="active";\nlet wanted=true;\nfunction tunnelWanted(){return wanted}\nfunction connectionEvent(...args){events.push(args)}\nfunction observeResume(...args){events.push(args)}\n'+selected+'\nmodule.exports={setBackgroundDesired,releaseBackgroundKeepAlive,handleScenePhase,keeperHealthy,state:()=>({desired:backgroundKeepAliveDesired,requested:backgroundKeepAliveRequested,scene:lastScenePhase,status:backgroundState}),settle:()=>backgroundTransition??Promise.resolve(),stop:()=>{wanted=false;return releaseBackgroundKeepAlive()}};',{compilerOptions:options}).outputText;
+  vm.runInNewContext(code,{module,events,Script:{env:"index"},BackgroundKeeper:{keepAlive:async()=>{calls.push("acquire");return native.acquire?native.acquire():true},stopKeepAlive:async()=>{calls.push("release");if(native.release)await native.release()}}});
+  return {...module.exports,calls,events};
+}
+test("rescue-style lifecycle: background-only ownership, repeated scene events are harmless",async()=>{
+  const h=keeperHarness();
+  h.handleScenePhase("inactive");await h.settle();assert.deepEqual(h.calls,[]);
+  h.handleScenePhase("background");await h.settle();assert.deepEqual(h.calls,["acquire"]);assert.equal(h.keeperHealthy(),true);
+  h.handleScenePhase("background");await h.settle();assert.deepEqual(h.calls,["acquire"]);
+  h.handleScenePhase("inactive");await h.settle();assert.deepEqual(h.calls,["acquire"]);
+  h.handleScenePhase("active");await h.settle();assert.deepEqual(h.calls,["acquire","release"]);assert.equal(h.keeperHealthy(),false);
+  await h.stop();assert.deepEqual(h.calls,["acquire","release"]);
+});
+test("late keeper acquisition after foreground/stop is released exactly once",async()=>{
+  for(const stop of [false,true]){
+    const d=deferred(),h=keeperHarness({acquire:()=>d.promise});
+    h.handleScenePhase("background");await Promise.resolve();
+    const done=stop?h.stop():(h.handleScenePhase("active"),h.settle());
+    d.resolve(true);await done;
+    assert.deepEqual(h.calls,["acquire","release"]);assert.equal(h.state().requested,false);
+  }
+});
+test("rapid return to background while releasing reacquires; denial does not spin",async()=>{
+  const d=deferred(),h=keeperHarness({release:()=>d.promise});
+  h.handleScenePhase("background");await h.settle();
+  h.handleScenePhase("active");await Promise.resolve();h.handleScenePhase("background");d.resolve();await h.settle();
+  assert.deepEqual(h.calls,["acquire","release","acquire"]);
+  const denied=keeperHarness({acquire:()=>false});denied.handleScenePhase("background");await denied.settle();
+  denied.handleScenePhase("background");await denied.settle();assert.deepEqual(denied.calls,["acquire"]);assert.equal(denied.keeperHealthy(),false);
+});
+test("no proactive network observer or keeper sampler in Tunnel",()=>{
+  assert.doesNotMatch(source,/Device\.(?:addNetworkChangeListener|getNetworkState|removeNetworkChangeListener)|BackgroundKeeper\.getState\(/);
+  assert.match(source,/const TUNNEL_RUNTIME_HEARTBEAT_MS = 2000/);
+  assert.match(source,/function checkControlWatchdog\(/);
+  assert.match(source,/invalidateControlHealth\("响应通道鉴权待确认"\)/);
+  const run=nodeText(parsed,"runTunnel");
+  assert.match(run,/if\(lastScenePhase==="background"\)void setBackgroundDesired\(true\)/);
+  const scene=nodeText(parsed,"handleScenePhase");
+  assert.doesNotMatch(scene,/abortControlRequest|queryNetworkPath/);
+});
+
+test("rapid no-op foreground to background does not lose the next keeper acquisition",async()=>{
+  const h=keeperHarness();
+  h.handleScenePhase("inactive");h.handleScenePhase("active");h.handleScenePhase("background");await h.settle();
+  assert.deepEqual(h.calls,["acquire"]);assert.equal(h.state().requested,true);
+});

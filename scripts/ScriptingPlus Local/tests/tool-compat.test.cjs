@@ -221,7 +221,7 @@ test("actual Local HTTP handler preserves authentication and 7/19 permission inv
 });
 test("actual Local status includes old Local fields and new host capabilities",async()=>{
   const h=httpHarness(),r=(await h.tool("scripting_status")).json.result.structuredContent;
-  assert.equal(r.version,"1.0.9");assert.equal(r.transport,"streamable-http");assert.equal(r.mode,"read");assert.equal(r.online,true);
+  assert.equal(r.version,"1.0.10");assert.equal(r.transport,"streamable-http");assert.equal(r.mode,"read");assert.equal(r.online,true);
   for(const [k,v] of Object.entries(h.hostFields))assert.equal(r[k],v);
   assert.ok("background_keep_alive_status" in r&&"control_page" in r&&"network" in r);
   assert.equal(h.calls.length,0);
@@ -306,4 +306,67 @@ test("create_project success flags verified in actual branch; legacy ZIP flags a
   assert.match(schemaText,/Existence of path before apply/);
   assert.match(source,/copied: true, destination_path: preview.destinationPath/);
   assert.match(source,/zip retains legacy copied=true/);
+});
+
+
+function nodeText(sourceFile,name){
+  let found;
+  function visit(n){
+    if(found)return;
+    if((ts.isFunctionDeclaration(n)||ts.isVariableDeclaration(n))&&n.name?.getText(sourceFile)===name){found=n;return}
+    ts.forEachChild(n,visit)
+  }
+  visit(sourceFile);
+  assert.ok(found,"missing "+name);
+  return ts.isVariableDeclaration(found)?"const "+found.getText(sourceFile):found.getText(sourceFile);
+}
+function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+
+const lifeSource=fs.readFileSync(path.join(__dirname,"../local.tsx"),"utf8");
+const lifeParsed=ts.createSourceFile("local.tsx",lifeSource,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+function localLifeHarness(native={},probeResults=[]){
+  let now=100000;
+  const calls=[],module={exports:{}};
+  const chosen=["setKeepDesired","release","scene","currentNetwork","recover","networkPlan"].map(n=>nodeText(lifeParsed,n)).join("\n");
+  const current={accepting:true,server:{state:"running"},stopped:false,busy:false,lastVerifiedAt:1,retryAt:0,failures:0,listenerStarts:1,
+    drain(){calls.push("drain");this.accepting=false},
+    closeListener(){calls.push("close");this.drain();this.server=null;this.lastVerifiedAt=0},
+    start(){calls.push("start");this.server={state:"running"};this.accepting=true},
+    async probe(ip){calls.push("probe:"+ip);const value=probeResults.shift();return typeof value==="function"?value():value??true}
+  };
+  const code=ts.transpileModule('let keep=false,keepDesired=false,keepTransition=null,keepStatus="未申请",keepFailure="",closing=false,stopIntent=false,transition=false,lastScenePhase="active",service=current;\nlet ips=["192.168.1.10"];\nconst addresses=()=>ips.slice();\n'+chosen+'\nmodule.exports={scene,release,settle:()=>keepTransition??Promise.resolve(),state:()=>({keep,keepDesired,keepStatus}),recover:()=>recover(current),setIPs:x=>{ips=x}};',{compilerOptions:options}).outputText;
+  vm.runInNewContext(code,{module,current,Date:{now:()=>now},Script:{env:"index"},BackgroundKeeper:{keepAlive:async()=>{calls.push("acquire");return native.acquire?native.acquire():true},stopKeepAlive:async()=>{calls.push("release");if(native.release)await native.release()}}});
+  return {...module.exports,current,calls,advance:ms=>{now+=ms}};
+}
+test("Local uses background-only keeper lifecycle and handles late native acquisition",async()=>{
+  const d=deferred(),h=localLifeHarness({acquire:()=>d.promise});
+  h.scene("inactive");assert.deepEqual(h.calls,[]);
+  h.scene("background");await Promise.resolve();h.scene("background");h.scene("active");d.resolve(true);await h.settle();
+  assert.deepEqual(h.calls,["acquire","release"]);assert.equal(h.state().keep,false);
+  const h2=localLifeHarness();h2.scene("background");await h2.settle();await h2.release();assert.deepEqual(h2.calls,["acquire","release"]);
+});
+test("Local does not rebuild a healthy listener on private address change",async()=>{
+  const h=localLifeHarness();h.current.lastVerifiedAt=100000;
+  h.setIPs(["192.168.1.11"]);await h.recover();assert.deepEqual(h.calls,[]);assert.equal(h.current.accepting,true);
+});
+test("Local requires two failed idle HTTP probes, preserves busy listener and rebuilds on actual failure",async()=>{
+  const h=localLifeHarness({},[false,false]);await h.recover();
+  assert.deepEqual(h.calls,["probe:192.168.1.10"]);assert.equal(h.current.accepting,true);
+  h.current.busy=true;h.advance(6000);await h.recover();assert.equal(h.calls.length,1);
+  h.current.busy=false;await h.recover();assert.deepEqual(h.calls,["probe:192.168.1.10","probe:192.168.1.10","close","drain"]);
+  h.advance(15000);await h.recover();assert.equal(h.current.listenerStarts,2);assert.equal(h.current.accepting,true);
+});
+test("Local discards stale self-probe when IP changes and preserves private address guard",async()=>{
+  const d=deferred(),h=localLifeHarness({},[()=>d.promise]);
+  const probing=h.recover();h.setIPs(["192.168.1.12"]);d.resolve(false);await probing;
+  assert.deepEqual(h.calls,["probe:192.168.1.10"]);assert.equal(h.current.accepting,true);
+  h.setIPs([]);await h.recover();assert.equal(h.current.accepting,false);assert.equal(h.current.server,null);
+  assert.doesNotMatch(lifeSource,/Device\.(?:addNetworkChangeListener|getNetworkState|removeNetworkChangeListener)|BackgroundKeeper\.getState\(/);
+  assert.match(lifeSource,/if\(!local\.some\(ip=>host===ip\+":"\+port\)\) return false/);
+});
+
+test("Local foreground no-op does not swallow a subsequent background event",async()=>{
+  const h=localLifeHarness();
+  h.scene("inactive");h.scene("active");h.scene("background");await h.settle();
+  assert.deepEqual(h.calls,["acquire"]);assert.equal(h.state().keep,true);
 });
