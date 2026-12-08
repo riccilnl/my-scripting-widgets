@@ -1,7 +1,7 @@
 {
   "name": "StayOn",
-  "version": "0.2.1",
-  "description": "Automatic Wake Lock and Picture in Picture",
+  "version": "0.2.2",
+  "description": "Independent Wake Lock and user-controlled Picture in Picture",
   "icon": "power",
   "color": "rgba(52, 199, 89, 1.00)",
   "runInApp": true,
