@@ -1,10 +1,10 @@
 import {
-  AppEvents, Button, Device, Divider, HStack, Image, Navigation,
+  AppEvents, Button, Device, Divider, GeometryReader, HStack, Image, Navigation, Rectangle, ZStack,
   NavigationStack, Script, Spacer, Text, Toggle, VStack,
   useEffect, useObservable, useRef, useState,
 } from "scripting"
 
-const VERSION = "0.2.3"
+const VERSION = "0.2.4"
 let wakeWanted = true
 const diagnosticPath = Script.directory + "/stayon-diagnostics.log"
 const events: string[] = []
@@ -127,55 +127,66 @@ function Page() {
   }
 
   return <NavigationStack>
-    <VStack spacing={20} padding={24} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-      background="black"
-      environments={{ colorScheme: "dark" }}
-      toolbarColorScheme="dark"
-      toolbarBackground="black"
-      navigationTitle="StayOn"
-      navigationBarTitleDisplayMode="inline"
+    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      preferredColorScheme="dark"
+      toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}
       pip={{
         isPresented: pipPresented,
         maximumUpdatesPerSecond: 1,
         content: <PiPContent onStart={onPipStart} onStop={onPipStop} />
       }}
     >
-      <Spacer />
-      <Image systemName="power.circle.fill" font={88}
-        foregroundStyle={wakeEnabled || pipActive ? "#34C759" : "#636366"} />
-      <Text font="title2" fontWeight="semibold" foregroundStyle="white">屏幕常亮</Text>
-      <VStack spacing={0} padding={18} frame={{ maxWidth: "infinity" }}
-        background="#1C1C1E" clipShape={{ type: "rect", cornerRadius: 20 }}>
-        <Toggle title="应用内常亮" systemImage="iphone"
-          value={wakeEnabled} onChanged={changeWake} toggleStyle="switch"
-          frame={{ minHeight: 48 }} />
-        <Divider />
-        <Toggle title="跨 App 常亮" systemImage="pip"
-          value={crossEnabled} onChanged={changeCross} toggleStyle="switch"
-          frame={{ minHeight: 48 }} />
-        {crossEnabled && !pipActive
-          ? <Text font="caption" foregroundStyle="#AEAEB2">正在启动画中画…</Text>
-          : null}
-      </VStack>
-      {message ? <Text font="footnote" foregroundStyle="#FF9F0A">{message}</Text> : null}
-      <Spacer />
-      <HStack spacing={12}>
-        {canMinimize ? <Button action={() => { void minimize() }} buttonStyle="plain"
-          frame={{ maxWidth: "infinity" }}>
-          <HStack spacing={8} frame={{ maxWidth: "infinity", height: 54 }}
-            background="#242426" clipShape={{ type: "rect", cornerRadius: 16 }}>
-            <Image systemName="arrow.down.right.and.arrow.up.left" font="body" foregroundStyle="white" />
-            <Text font="body" fontWeight="semibold" foregroundStyle="white">最小化</Text>
-          </HStack>
-        </Button> : null}
-        <Button action={stop} buttonStyle="plain" frame={{ maxWidth: "infinity" }}>
-          <HStack spacing={8} frame={{ maxWidth: "infinity", height: 54 }}
-            background="#361C20" clipShape={{ type: "rect", cornerRadius: 16 }}>
-            <Image systemName="power" font="body" foregroundStyle="#FF6961" />
-            <Text font="body" fontWeight="semibold" foregroundStyle="#FF6961">停止常亮</Text>
-          </HStack>
-        </Button>
-      </HStack>
+      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+        <Rectangle fill="black" ignoresSafeArea={true} />
+        <VStack spacing={24} padding={{ leading: 24, trailing: 24, top: 20, bottom: 20 }}
+          frame={{ maxWidth: 460, maxHeight: "infinity" }}>
+          <Spacer />
+          <VStack spacing={12}>
+            <Image systemName="power.circle.fill" font={60}
+              foregroundStyle={wakeEnabled || pipActive ? "#34C759" : "#636366"} />
+            <Text font="title" fontWeight="semibold" foregroundStyle="white">屏幕常亮</Text>
+          </VStack>
+          <VStack spacing={0} padding={{ leading: 18, trailing: 18, top: 6, bottom: 6 }}
+            frame={{ maxWidth: "infinity" }}
+            background="#1C1C1E" clipShape={{ type: "rect", cornerRadius: 20 }}>
+            <Toggle title="应用内常亮" systemImage="iphone"
+              value={wakeEnabled} onChanged={changeWake} toggleStyle="switch"
+              frame={{ minHeight: 58 }} />
+            <Divider />
+            <Toggle title="跨 App 常亮" systemImage="pip"
+              value={crossEnabled} onChanged={changeCross} toggleStyle="switch"
+              frame={{ minHeight: 58 }} />
+            {crossEnabled && !pipActive
+              ? <Text font="caption" foregroundStyle="#AEAEB2">正在启动画中画…</Text>
+              : null}
+          </VStack>
+          <GeometryReader frame={{ height: 54 }}>
+            {proxy => {
+              const gap = 12
+              const width = Math.max(0, proxy.size.width)
+              const buttonWidth = canMinimize ? Math.max(0, (width - gap) / 2) : width
+              return <HStack spacing={gap}>
+                {canMinimize ? <Button action={() => { void minimize() }} buttonStyle="plain">
+                  <HStack spacing={7} frame={{ width: buttonWidth, height: 54 }}
+                    background="#2C2C2E" clipShape={{ type: "rect", cornerRadius: 16 }}>
+                    <Image systemName="arrow.down.right.and.arrow.up.left" font="subheadline" foregroundStyle="white" />
+                    <Text font="subheadline" fontWeight="semibold" foregroundStyle="white">最小化</Text>
+                  </HStack>
+                </Button> : null}
+                <Button action={stop} buttonStyle="plain">
+                  <HStack spacing={7} frame={{ width: buttonWidth, height: 54 }}
+                    background="#351C20" clipShape={{ type: "rect", cornerRadius: 16 }}>
+                    <Image systemName="power" font="subheadline" foregroundStyle="#FF6961" />
+                    <Text font="subheadline" fontWeight="semibold" foregroundStyle="#FF6961">停止常亮</Text>
+                  </HStack>
+                </Button>
+              </HStack>
+            }}
+          </GeometryReader>
+          {message ? <Text font="footnote" foregroundStyle="#FF9F0A">{message}</Text> : null}
+          <Spacer />
+        </VStack>
+      </ZStack>
     </VStack>
   </NavigationStack>
 }
