@@ -246,8 +246,16 @@ export async function runGbdBackgroundTests(){
   })
   await test("initial Promise requires compatible native state",async()=>{
     const link=new GbdNativeLink();assert(!link.initialPromiseResolved(false),"explicit false cannot be connected")
-    assert(link.initialPromiseResolved(undefined),"successful native Promise with unavailable property");equal(await link.waitConnected(),1,"confirmed")
-    const stale=new GbdNativeLink();assert(stale.initialPromiseResolved(false,true),"explicit opt-in permits read-only verification after resolved native connect");equal(await stale.waitConnected(),1,"native acceptance; caller verifies GATT")
+    assert(!link.initialPromiseResolved(undefined),"missing SDK state is not confirmation")
+    assert(link.initialPromiseResolved(true),"successful native Promise with connected state");equal(await link.waitConnected(),1,"confirmed")
+    const stale=new GbdNativeLink()
+    assert(stale.initialPromiseResolved(false,true),"explicit opt-in permits read-only verification after resolved native connect")
+    equal(stale.snapshot().phase,"verifying","candidate not connected");equal(await stale.waitCandidate(),1,"candidate epoch")
+    assert(!stale.isConnectedGeneration(1),"must not mark candidate connected")
+    assert(stale.confirmGatt(1),"fresh GATT proves same epoch");equal(await stale.waitConnected(),1,"GATT confirmed")
+    const unknown=new GbdNativeLink();assert(unknown.initialPromiseResolved(undefined,true),"missing SDK state can be verified")
+    unknown.disconnected(true,null);assert(!unknown.confirmGatt(1),"late GATT proof cannot resurrect lost link")
+    unknown.connected();equal(await unknown.waitConnected(1),2,"new native callback proves new epoch")
   })
   await test("cancellation wakes initial waiter and rejects late events",async()=>{
     const link=new GbdNativeLink(),pending=link.waitConnected().then(()=>false,()=>true)

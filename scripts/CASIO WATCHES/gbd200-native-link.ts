@@ -1,6 +1,6 @@
 // Native connection ownership is independent of any one GATT/application epoch.
 // No timers, BLE access or protocol work in this state machine.
-export type LinkState={phase:"waiting"|"connected"|"reconnecting"|"failed"|"cancelled";generation:number;error?:unknown}
+export type LinkState={phase:"waiting"|"verifying"|"connected"|"reconnecting"|"failed"|"cancelled";generation:number;error?:unknown}
 export class GbdNativeLink {
   private current:LinkState={phase:"waiting",generation:0}
   private listeners=new Set<()=>void>()
@@ -12,15 +12,24 @@ export class GbdNativeLink {
   private terminal(){return this.current.phase==="cancelled"||this.current.phase==="failed"}
   connected(){
     if(this.terminal()||this.current.phase==="connected")return false
-    this.update({phase:"connected",generation:this.current.generation+1});return true
+    this.update({phase:"connected",generation:this.current.phase==="verifying"?this.current.generation:this.current.generation+1});return true
   }
   initialPromiseResolved(connectedProperty:unknown,verifyGatt=false){
-    // Only initial completion can confirm an initial connection. A late Promise
-    // must never resurrect a disconnected or cancelled session.
-    // A resolved native connect can start read-only GATT verification despite a stale SDK flag.
-    // The caller must not publish transport READY until that verification succeeds.
-    if(this.current.phase!=="waiting"||(connectedProperty===false&&!verifyGatt))return false
-    return this.connected()
+    // Accepted command is not independent proof of a physical connection.
+    // Never resurrect a reconnecting/failed/cancelled generation.
+    if(this.current.phase!=="waiting")return false
+    if(connectedProperty===true)return this.connected()
+    if(!verifyGatt)return false
+    this.update({phase:"verifying",generation:this.current.generation+1})
+    return true
+  }
+  isActiveGeneration(generation:number){
+    return (this.current.phase==="connected"||this.current.phase==="verifying")&&this.current.generation===generation
+  }
+  confirmGatt(generation:number){
+    if(!this.isActiveGeneration(generation))return false
+    if(this.current.phase==="verifying")this.connected()
+    return true
   }
   disconnected(isReconnecting:boolean,error:unknown){
     if(this.terminal())return false
@@ -39,11 +48,13 @@ export class GbdNativeLink {
   isConnectedGeneration(generation:number){
     return this.current.phase==="connected"&&this.current.generation===generation
   }
-  async waitConnected(after=0):Promise<number>{
+  waitConnected(after=0):Promise<number>{return this.waitGeneration(after,false)}
+  waitCandidate(after=0):Promise<number>{return this.waitGeneration(after,true)}
+  private async waitGeneration(after:number,includeVerifying:boolean):Promise<number>{
     for(;;){
       const s=this.current
       if(s.phase==="failed"||s.phase==="cancelled")throw s.error??Error(s.phase)
-      if(s.phase==="connected"&&s.generation>after)return s.generation
+      if((s.phase==="connected"||(includeVerifying&&s.phase==="verifying"))&&s.generation>after)return s.generation
       await new Promise<void>(resolve=>{
         const wake=()=>{this.listeners.delete(wake);resolve()}
         this.listeners.add(wake)
