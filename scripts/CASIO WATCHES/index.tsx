@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.18.4
+ * CASIO WATCHES for Scripting 0.18.5
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.18.4"
+const APP_VERSION = "0.18.5"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -1403,14 +1403,10 @@ class WatchSessionController {
     this.linkAlive=false
     let invoked=false,hadReady=false
     const active=()=>this.isCurrent(token,p)&&this.persistentGbd?.link===link
-    const trace:{phase:string;detail:string;at:number;generation:number;ancsAuthorized:boolean|null}[]=[]
     const record=(phase:string,detail:string)=>{
       if(!active())return
-      const authorization=typeof p.ancsAuthorized==="boolean"?p.ancsAuthorized:null
-      const event={phase,detail:detail.slice(0,300),at:Date.now(),generation:link.snapshot().generation,ancsAuthorized:authorization}
-      trace.push(event);if(trace.length>24)trace.shift()
-      logLine("GBD native · "+phase+" · "+detail+" · ANCS="+String(authorization))
-      try{Storage.set("casio.watches.gbdNativeProgress",{...event,trace:[...trace]},SHARED_STORAGE)}catch(e){logError("连接诊断",e)}
+      logLine("GBD native · "+phase+" · "+detail)
+      try{Storage.set("casio.watches.gbdNativeProgress",{phase,detail:detail.slice(0,300),at:Date.now(),generation:link.snapshot().generation},SHARED_STORAGE)}catch(e){logError("连接诊断",e)}
     }
     const pending:NativeConnectAttempt={peripheral:p,settled:false,completion:Promise.resolve()}
     this.nativeConnect=pending
@@ -1461,10 +1457,8 @@ class WatchSessionController {
       return BluetoothCentralManager.connect(p,{requiresANCS,enableAutoReconnect:true,notifyOnConnection:false,notifyOnDisconnection:false})
     }).then(()=>{
       if(!active())return
-      if(link.snapshot().phase==="waiting"){
-        record("promiseResolved","初次 connect Promise 已返回；isConnected="+String(p.isConnected))
-        if(link.initialPromiseResolved(p.isConnected))pending.settled=true
-      }else logLine("GBD native · connect Promise 已返回；当前阶段 "+link.snapshot().phase)
+      record("promiseResolved","初次 connect Promise 已返回；isConnected="+String(p.isConnected))
+      if(link.initialPromiseResolved(p.isConnected))pending.settled=true
     },error=>{
       pending.settled=true
       if(!active())return
@@ -1514,10 +1508,10 @@ class WatchSessionController {
           while(active()&&link.isConnectedGeneration(generation)&&Date.now()<until)await wait(100)
         }
         if(!active())return
-        if(link.isConnectedGeneration(generation)){record("initializationFailed",String(e));throw e}
+        if(link.isConnectedGeneration(generation))throw e
       }
       if(!active())return
-      if(link.isConnectedGeneration(generation)){const e=Error(this.linkFailure??"应用协议传输异常");record("transportFailed",String(e));throw e}
+      if(link.isConnectedGeneration(generation))throw Error(this.linkFailure??"应用协议传输异常")
       // Actual native loss: re-enter waitConnected without a second connect().
     }
   }
@@ -5230,8 +5224,7 @@ async function armGbdNativeLocked(config:NativeVerifiedConfig){
     await pauseNativeLocked()
     tasks=await listGbdNativeTasks()
   }
-  const existing=tasks.find(t=>t.id===config.id)
-  if(marker?.id!==config.id||marker.version!==APP_VERSION||!existing||existing.peripheralId!=null&&!sameRegisteredId(existing.peripheralId,watch.peripheralId)){
+  if(marker?.id!==config.id||marker.version!==APP_VERSION||!canKeepNativeTask(tasks,config.id,watch.peripheralId)){
     await api.register({id:config.id,target:{serviceUUIDs:[GBD_SERVICE],localName:config.name},subscriptions:[GBD_RX]})
   }
   const registered=(await listGbdNativeTasks()).find(t=>t.id===config.id)
@@ -5266,18 +5259,25 @@ function connectForeground(target:TargetWatch,valid:()=>boolean=()=>true){
     if(clientClosing||!valid())return
     const w=registry.getWatch(target.module)
     if(!w.peripheralId)throw Error("登记设备已移除")
-    const stillValid=()=>!clientClosing&&valid()&&sameRegisteredId(registry.getWatch(target.module).peripheralId,w.peripheralId)
-    await acquireForegroundAfterPause(async()=>{
-      recordNativeHandoff("foregroundPreparing","先确认原生后台任务已停用，再建立前台连接")
-      try{
-        if(parseProbeTaskId(nativeIntent()))await disableNativeLocked(false)
-        else await pauseNativeLocked()
-      }catch(e){recordNativeHandoff("foregroundBlocked",String(e));throw e}
-    },stillValid,()=>{
-      if(target.module==="3506"&&w.peripheralId)nativePrepareAttempted.delete(w.peripheralId)
-      recordNativeHandoff("foreground","后台任务停用已回读；建立前台连接，READY 后恢复后台登记")
-      session.connectTarget(target)
-    })
+    let kept=false
+    if(target.module==="3506"&&nativeAutoAllowed()){
+      const saved=readVerifiedNativeConfig()
+      if(saved){
+        try{
+          await armGbdNativeLocked(saved)
+          kept=true
+        }catch(e){recordNativeHandoff("restoreFailed",String(e));logError("恢复后台登记",e)}
+      }
+    }
+    // The platform documents yielding for the same device, not for another
+    // model or unverified task. Preserve only a positively read-back task.
+    if(!kept){
+      if(parseProbeTaskId(nativeIntent()))await disableNativeLocked(false)
+      else await pauseNativeLocked()
+    }
+    if(clientClosing||!valid()||!sameRegisteredId(registry.getWatch(target.module).peripheralId,w.peripheralId))return
+    recordNativeHandoff(kept?"foregroundWithNative":"foreground",kept?"保留原生后台任务；前台仅使用登记设备，依赖系统让出":"未保留后台任务；正常前台连接")
+    session.connectTarget(target)
   })
 }
 function registerGbdProbe(){
@@ -5382,7 +5382,7 @@ function ConnectionCapabilityView(){
       <Button title="刷新状态" buttonStyle="bordered" disabled={busy} action={()=>{void perform()}}/>
     </Section>
     <Section header={<Text>GBD-200 原生后台恢复</Text>}>
-      <Text font="caption" foregroundStyle="secondaryLabel">前台连接前停用后台任务，连接就绪后自动恢复后台登记。只读诊断用于单独排查。</Text>
+      <Text font="caption" foregroundStyle="secondaryLabel">正常连接就绪后自动准备原生后台恢复，不再主动断开当前连接。只读诊断用于单独排查。</Text>
       {tasks.length===0?<Text foregroundStyle="secondaryLabel">未注册</Text>:tasks.map(t=><VStack key={String(t.id)} alignment="leading" spacing={4}>
         <Text>{parseProbeTaskId(t.id)?"连接诊断 · ":"完整协议 · "}{t.enabled===true?"已启用":t.enabled===false?"已停用":"启用状态未知"}</Text>
         <Text font="caption" foregroundStyle="secondaryLabel">{t.state==="waiting"?"等待设备":t.state==="connected"?"链路已连接":t.state==="ready"?"订阅就绪":t.state==="disabled"?"已停用":typeof t.state==="string"?t.state:"状态未确认"} · 原生订阅 {t.ready===true?"就绪":"未就绪"}</Text>
