@@ -30,7 +30,7 @@ import {inferGbdClock,validWireHours,validClockEvidence,shouldAutoReadActivity,f
 import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,acquireNativeAfterRelease,canKeepNativeTask} from "./gbd200-ownership"
 
 /**
- * CASIO WATCHES for Scripting 0.18.5
+ * CASIO WATCHES for Scripting 0.18.6
  *
  * Clean-session rebuild. v0.9.x is used only as a protocol reference; its connection loop,
  * global busy lock, duplicated session facts and re-entrant protocol queue are not inherited.
@@ -41,7 +41,7 @@ import {stopNativeAndVerify,enableNativeAndVerify,acquireForegroundAfterPause,ac
  */
 
 const APP_NAME = "CASIO WATCHES"
-const APP_VERSION = "0.18.5"
+const APP_VERSION = "0.18.6"
 const SHARED_STORAGE = { shared: true } as const
 const REGISTRY_KEY = "casio.watches.registryV4"
 const REGISTRY_V3_KEY = "casio.watches.registryV3"
@@ -1022,7 +1022,7 @@ class WatchSessionController {
     this.linkEpoch += 1
     this.rejectPending(error)
     this.executor.reset(error)
-    this.publish({ connected: false, transportReady: false, protocolReady: false, status: String(error) })
+    this.publish({ connected: false, transportReady: false, protocolReady: false, ancsAuthorized: null, status: String(error) })
     this.disconnectSignal?.resolve()
   }
 
@@ -1388,9 +1388,10 @@ class WatchSessionController {
       protocolReady: init.protocolReady,
       peripheralId: String(this.peripheral?.id ?? "") || null,
       rssi,
-      ancsAuthorized: this.peripheral?.ancsAuthorized == null ? null : Boolean(this.peripheral.ancsAuthorized),
+      ancsAuthorized: null,
       stalePeripheralId: null,
     })
+    this.refreshAncsAuthorization(target.module)
     try { this.readyHandler?.(target) } catch (_) {}
     void this.refreshRssi()
   }
@@ -1689,7 +1690,7 @@ class WatchSessionController {
       this.rejectPending(disconnectError)
       this.executor.reset(disconnectError)
       this.disconnectSignal?.resolve()
-      this.publish({ connected: false, transportReady: false, protocolReady: false, status: "BLE 已断开" })
+      this.publish({ connected: false, transportReady: false, protocolReady: false, ancsAuthorized: null, status: "BLE 已断开" })
     }
 
     const requireAncs = registry.getWatch(target.module).phoneNotifications
@@ -2141,9 +2142,22 @@ class WatchSessionController {
       const p = this.peripheral, epoch = this.linkEpoch
       const rssi: number = await bleDeadline(Promise.resolve(p.readRSSI()) as Promise<number>, "RSSI 读取", 2500)
       this.assertLink(epoch, p)
-      this.publish({ rssi, ancsAuthorized: this.peripheral?.ancsAuthorized == null ? null : Boolean(this.peripheral.ancsAuthorized) })
+      this.publish({ rssi })
       return rssi
     } catch (_) { return null }
+  }
+
+  // ANCS is a native authorization property, not a GATT/RSSI request.
+  refreshAncsAuthorization(module?: WatchModule): boolean | null {
+    if (module != null && this.view.module !== module) return null
+    if (!this.peripheral || !this.linkAlive || !this.view.connected) return null
+    let authorized: boolean | null = null
+    try {
+      const value = this.peripheral.ancsAuthorized
+      if (typeof value === "boolean") authorized = value
+    } catch (_) {}
+    if (authorized !== this.view.ancsAuthorized) this.publish({ ancsAuthorized: authorized })
+    return authorized
   }
 
   private async readIdentityDirect(): Promise<SessionIdentity> {
@@ -4809,16 +4823,45 @@ function NotificationsView({ target }: { target: TargetWatch }) {
   const [notificationId, setNotificationId] = useState<number | null>(null)
   const connected = view.module === target.module && view.transportReady && view.phase === "READY" && (target.module !== "3506" || view.protocolReady)
 
-  function changeSystemNotifications(value: boolean) {
+  const authorization = connected ? view.ancsAuthorized : null
+  const [changing, setChanging] = useState(false)
+  const changingRef = useRef(false)
+  useEffect(() => {
+    if (!connected) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const refresh = () => {
+      if (!active) return
+      session.refreshAncsAuthorization(target.module)
+      timer = setTimeout(refresh, 1500)
+    }
+    refresh()
+    return () => { active = false; if (timer != null) clearTimeout(timer) }
+  }, [connected, target.module])
+
+  async function changeSystemNotifications(value: boolean) {
+    if (changingRef.current || busy) return
+    changingRef.current = true
+    setChanging(true); setError(null)
     try {
       registry.patchWatch(target.module, { phoneNotifications: value })
       setSystemEnabled(value)
-      if (session.currentTarget()?.module === target.module) session.reconnect("系统通知设置变化，重新连接")
+      if (session.currentTarget()?.module === target.module) await reconnectForAncs(target)
     } catch (e) { setError(String(e)) }
+    finally { changingRef.current = false; setChanging(false) }
+  }
+
+  async function requestAuthorization() {
+    if (changingRef.current || busy || !systemEnabled) return
+    changingRef.current = true
+    setChanging(true); setError(null)
+    try { await reconnectForAncs(target) }
+    catch (e) { setError(String(e)) }
+    finally { changingRef.current = false; setChanging(false) }
   }
 
   async function sendTest() {
-    if (busy || !connected) return
+    if (busy || changingRef.current || !connected) return
     setBusy(true); setError(null)
     try {
       const driver = protocolDriverFor(target)
@@ -4831,7 +4874,7 @@ function NotificationsView({ target }: { target: TargetWatch }) {
   async function deleteTest() {
     const driver = protocolDriverFor(target)
     const id = notificationId ?? lastSentNotificationId
-    if (!driver.deleteNotification || id == null || busy || !connected) return
+    if (!driver.deleteNotification || id == null || busy || changingRef.current || !connected) return
     setBusy(true); setError(null)
     try {
       await session.runProtocol("delete notification", () => driver.deleteNotification!(session, id))
@@ -4843,17 +4886,22 @@ function NotificationsView({ target }: { target: TargetWatch }) {
     <Section>
       <VStack alignment="leading" spacing={8}>
         <HStack><Image systemName="bell" foregroundStyle="secondaryLabel" /><Text font="headline">iPhone 通知</Text><Spacer /><ConnectionStatus module={target.module} view={view} /></HStack>
-        <Text font="title2">{systemEnabled ? "已启用" : "未启用"}</Text>
-        <Text font="caption" foregroundStyle="secondaryLabel">{view.module === target.module && view.ancsAuthorized != null ? (view.ancsAuthorized ? "系统通知权限已授权" : "系统通知权限未授权") : "连接后检查系统通知权限"}</Text>
+        <Text font="title2">{!systemEnabled ? "未请求授权" : authorization === true ? "系统已授权" : connected ? "等待系统授权" : "等待连接"}</Text>
+        <Text font="caption" foregroundStyle="secondaryLabel">{authorization === true ? "iOS 已授权手表接收 ANCS；实际送达须用系统通知验证。" : authorization === false ? "iOS 尚未授权此手表。" : "尚未取得当前连接的授权状态。"}</Text>
       </VStack>
-      <Toggle title="接收系统通知" value={systemEnabled} onChanged={changeSystemNotifications} />
-    </Section>
-    <Section><Text font="caption" foregroundStyle="secondaryLabel">更改通知开关将重新连接手表。</Text></Section>
-    {featureImplemented(target, "appNotifications") ? <Section header={<Text>应用通知测试</Text>}>
-      <Button title="发送测试消息" systemImage="paperplane" buttonStyle="bordered" disabled={!connected || busy} action={() => { void sendTest() }} />
-      {protocolDriverFor(target).deleteNotification ? <Button title="删除上次测试消息" systemImage="trash" disabled={!connected || busy || (notificationId == null && lastSentNotificationId == null)} action={() => { void deleteTest() }} /> : null}
-      {busy ? <HStack><ProgressView progressViewStyle="circular" /><Text>正在处理…</Text></HStack> : null}
+      <Toggle title="请求系统通知授权" value={systemEnabled} onChanged={value => { void changeSystemNotifications(value) }} />
+      {changing ? <HStack><ProgressView progressViewStyle="circular" /><Text>正在切换连接配置…</Text></HStack> : null}
+      {systemEnabled && authorization !== true ? <Button title="重新连接并申请授权" systemImage="bell.badge" disabled={changing || busy} action={() => { void requestAuthorization() }} /> : null}
       {error ? <Text foregroundStyle="systemRed">{error}</Text> : null}
+    </Section>
+    <Section header={<Text>系统权限</Text>}>
+      <Text font="caption" foregroundStyle="secondaryLabel">允许 iOS 的系统通知共享提示，或在设置 → 蓝牙 → 手表详情中开启「共享系统通知」（如该选项可用）。关闭脚本的授权请求不会撤销 iOS 已授予的权限；关闭共享须在系统设置操作。</Text>
+      {target.module === "3506" ? <Text font="caption" foregroundStyle="secondaryLabel">后台蓝牙接口未公开 ANCS 授权配置；退出脚本后的通知送达仍需实机验证。</Text> : null}
+    </Section>
+    {featureImplemented(target, "appNotifications") ? <Section header={<Text>应用通知测试</Text>}>
+      <Button title="发送测试消息" systemImage="paperplane" buttonStyle="bordered" disabled={!connected || busy || changing} action={() => { void sendTest() }} />
+      {protocolDriverFor(target).deleteNotification ? <Button title="删除上次测试消息" systemImage="trash" disabled={!connected || busy || changing || (notificationId == null && lastSentNotificationId == null)} action={() => { void deleteTest() }} /> : null}
+      {busy ? <HStack><ProgressView progressViewStyle="circular" /><Text>正在处理…</Text></HStack> : null}
     </Section> : null}
   </List>
 }
@@ -4997,7 +5045,7 @@ function WatchDetailView({ module, onRemove, removalError }: { module: WatchModu
       </Section>
       {module==="3506"?<Section header={<Text>查找</Text>}><NavigationLink destination={<PhoneFinderView/>}><FeatureLabel icon="iphone.radiowaves.left.and.right" title="查找手机"/></NavigationLink></Section>:null}
       <Section header={<Text>通知</Text>}>
-        {featureImplemented(target, "systemNotifications") ? <NavigationLink destination={<NotificationsView target={target} />}><FeatureLabel icon="bell" title="通知设置" detail={watch.phoneNotifications ? "系统通知已启用" : "系统通知未启用"} /></NavigationLink> : null}
+        {featureImplemented(target, "systemNotifications") ? <NavigationLink destination={<NotificationsView target={target} />}><FeatureLabel icon="bell" title="通知设置" detail={watch.phoneNotifications ? (connected && view.ancsAuthorized === true ? "系统已授权" : "等待授权确认") : "未请求授权"} /></NavigationLink> : null}
       </Section>
     </>
     {!protocolUsable && connected && module === "3506" ? <Section><Text foregroundStyle="systemOrange">蓝牙已连接，应用协议尚未就绪。</Text></Section> : null}
@@ -5252,6 +5300,23 @@ async function prepareGbdBackgroundOnReady(target:TargetWatch){
       recordNativeHandoff("prepareFailed",String(e))
       logError("后台自动准备未完成",e)
     }
+  })
+}
+// ANCS connection options are fixed when the native request is submitted.
+// Ordinary connectTarget deliberately ignores duplicate GBD requests. An
+// explicit change must retire the old owner before submitting a fresh request.
+function reconnectForAncs(target: TargetWatch) {
+  return serializeNativeTask(async () => {
+    if (clientClosing) throw Error("脚本正在退出")
+    const watch = registry.getWatch(target.module)
+    if (!watch.peripheralId) throw Error("设备已移除")
+    await pauseNativeLocked()
+    await releaseForegroundLocked("系统通知配置变化，释放旧连接")
+    if (clientClosing || !sameRegisteredId(registry.getWatch(target.module).peripheralId, watch.peripheralId))
+      throw Error("登记或脚本状态已变化")
+    if (target.module === "3506") nativePrepareAttempted.delete(watch.peripheralId)
+    recordNativeHandoff("foreground", "系统通知配置变化；重新提交前台 BLE 请求")
+    session.connectTarget(target)
   })
 }
 function connectForeground(target:TargetWatch,valid:()=>boolean=()=>true){
@@ -5610,7 +5675,7 @@ async function resumeClient(details:any){
     const target=session.currentTarget()
     if(!target)return
     const ready=details?.resumeFromMinimized?session.resumeConnection():session.isTransportReady()
-    if(ready)void syncReadyWatch(target,"app-resume")
+    if(ready){session.refreshAncsAuthorization(target.module);void syncReadyWatch(target,"app-resume")}
   })
 }
 async function run(){
