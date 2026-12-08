@@ -247,6 +247,7 @@ export async function runGbdBackgroundTests(){
   await test("initial Promise requires compatible native state",async()=>{
     const link=new GbdNativeLink();assert(!link.initialPromiseResolved(false),"explicit false cannot be connected")
     assert(link.initialPromiseResolved(undefined),"successful native Promise with unavailable property");equal(await link.waitConnected(),1,"confirmed")
+    const stale=new GbdNativeLink();assert(stale.initialPromiseResolved(false,true),"explicit opt-in permits read-only verification after resolved native connect");equal(await stale.waitConnected(),1,"native acceptance; caller verifies GATT")
   })
   await test("cancellation wakes initial waiter and rejects late events",async()=>{
     const link=new GbdNativeLink(),pending=link.waitConnected().then(()=>false,()=>true)

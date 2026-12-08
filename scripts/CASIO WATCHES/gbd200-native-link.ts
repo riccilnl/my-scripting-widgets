@@ -14,10 +14,12 @@ export class GbdNativeLink {
     if(this.terminal()||this.current.phase==="connected")return false
     this.update({phase:"connected",generation:this.current.generation+1});return true
   }
-  initialPromiseResolved(connectedProperty:unknown){
+  initialPromiseResolved(connectedProperty:unknown,verifyGatt=false){
     // Only initial completion can confirm an initial connection. A late Promise
     // must never resurrect a disconnected or cancelled session.
-    if(this.current.phase!=="waiting"||connectedProperty===false)return false
+    // A resolved native connect can start read-only GATT verification despite a stale SDK flag.
+    // The caller must not publish transport READY until that verification succeeds.
+    if(this.current.phase!=="waiting"||(connectedProperty===false&&!verifyGatt))return false
     return this.connected()
   }
   disconnected(isReconnecting:boolean,error:unknown){

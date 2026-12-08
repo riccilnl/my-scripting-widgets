@@ -38,13 +38,13 @@
     {
       "id": "CASIO WATCHES",
       "file": "CASIO WATCHES.scripting",
-      "sha": "5130586ff9d64bc8ac91f0d310214dc56de6a8d2",
-      "size": 119977,
+      "sha": "3986b9ced33ee10aadf26dfca93f2069e6de159f",
+      "size": 120798,
       "meta": {
         "name": "CASIO WATCHES",
         "title": "CASIO WATCHES",
         "description": "CASIO client with persistent GBD-200 connection and evidence-preserving activity sync.",
-        "version": "0.18.7",
+        "version": "0.18.8",
         "icon": "watch.analog",
         "changelog": "",
         "aliases": [
