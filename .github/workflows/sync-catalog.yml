@@ -1,0 +1,56 @@
+name: Sync Scripting store catalog
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.scripting'
+      - 'scripts/catalog.py'
+      - 'scripts/catalog_test.py'
+      - '.github/workflows/sync-catalog.yml'
+  workflow_run:
+    workflows: ["Build Scripting Rime", "Build 12306 Scripting", "Build Send to BOOX"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scripting-store-catalog-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate and synchronize the published archive index
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          export PYTHONDONTWRITEBYTECODE=1
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            python3 scripts/catalog_test.py
+            python3 scripts/catalog.py
+            python3 scripts/catalog.py --check
+            git add -- catalog.json
+            if git diff --cached --quiet; then
+              echo 'Store catalog already matches all published packages.'
+              exit 0
+            fi
+            git commit -m 'build: synchronize Scripting store catalog'
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1
