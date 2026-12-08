@@ -209,13 +209,13 @@
     {
       "id": "iKuai",
       "file": "iKuai.scripting",
-      "sha": "6b4f3d5bdcb562de313a1270c6f5d3a3651b837a",
-      "size": 18697,
+      "sha": "33094c960fb523789ece3de92c03b6a5b25d0a81",
+      "size": 19726,
       "meta": {
         "name": "iKuai",
         "title": "爱快",
         "description": "系统状态、在线终端、网络配置",
-        "version": "0.3.1",
+        "version": "0.3.2",
         "icon": "network",
         "changelog": "",
         "aliases": [
