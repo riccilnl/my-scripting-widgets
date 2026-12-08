@@ -258,6 +258,23 @@
       }
     },
     {
+      "id": "云剪贴板",
+      "file": "云剪贴板.scripting",
+      "sha": "356a8a0b001ef619969a0cbb61a4af15d2da2e81",
+      "size": 22841,
+      "meta": {
+        "name": "云剪贴板",
+        "title": "云剪贴板",
+        "description": "实时剪贴板、文件传输、收藏与房间",
+        "version": "0.5.2",
+        "icon": "clipboard.fill",
+        "changelog": "",
+        "aliases": [
+          "云剪贴板"
+        ]
+      }
+    },
+    {
       "id": "云邮管家",
       "file": "云邮管家.scripting",
       "sha": "7a7c19df06f7d82ed5f69cc8575f099a9a7ed714",

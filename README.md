@@ -23,6 +23,7 @@
 - [iKuai](https://github.com/riccilnl/my-scripting-widgets/raw/main/iKuai.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)
 - [个人脚本商店](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting)
+- [云剪贴板](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%BA%91%E5%89%AA%E8%B4%B4%E6%9D%BF.scripting)
 - [云邮管家](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%BA%91%E9%82%AE%E7%AE%A1%E5%AE%B6.scripting)
 - [快乐谱](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E5%BF%AB%E4%B9%90%E8%B0%B1.scripting)
 - [新浪美股](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E6%96%B0%E6%B5%AA%E7%BE%8E%E8%82%A1.scripting)

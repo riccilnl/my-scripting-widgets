@@ -1,0 +1,6 @@
+import { Profile, Clip, req, roomQuery, enc, scope } from "./api";
+import { DOWNLOAD_LIMIT } from "./downloads";
+function ack(v:any){const id=Number(v?.id);if(!Number.isSafeInteger(id)||id<=0)throw Error("服务器响应缺少有效消息标识");return id;}
+export async function sendTextRequest(p:Profile,value:string){return ack(await(await req(p,"/text"+roomQuery(p.room),"POST",value,"text/plain; charset=utf-8")).json());}
+export async function uploadData(p:Profile,data:Data,name:string,mime:string){if(data.size>DOWNLOAD_LIMIT)throw Error("单文件超过 32 MiB 客户端限制");const form=new FormData();form.append("file",data,mime||"application/octet-stream",name);return ack(await(await req(p,"/upload"+roomQuery(p.room),"POST",form,undefined,120)).json());}
+export async function downloadData(p:Profile,c:Clip){if(c.type!=="file"||!c.cache||!c.name||!(/^[a-zA-Z0-9_-]+$/).test(c.cache)||c.size===undefined||c.size>DOWNLOAD_LIMIT)throw Error("文件标识或大小无效");const r=await req(p,"/file/"+enc(c.cache)+"/"+enc(c.name)+roomQuery(scope(c.room||p.room))+"&download=true","GET",undefined,undefined,120);if((r.expectedContentLength||0)>DOWNLOAD_LIMIT)throw Error("文件过大");const data=await r.data();if(data.size!==c.size||data.size>DOWNLOAD_LIMIT)throw Error("下载大小与服务器记录不符");return data;}

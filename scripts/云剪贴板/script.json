@@ -1,0 +1,22 @@
+{
+  "name": "云剪贴板",
+  "version": "0.5.2",
+  "description": "Cloud Clipboard 原生客户端 · 按需下载与本机存储清理",
+  "icon": "clipboard.fill",
+  "color": "rgba(0, 122, 255, 1.00)",
+  "runInApp": true,
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "云剪贴板",
+    "en": "Cloud Clipboard"
+  },
+  "localizedDescriptions": {
+    "zh": "实时剪贴板、文件传输、收藏与房间",
+    "en": "Realtime clipboard, files, favorites and rooms"
+  },
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/%E4%BA%91%E5%89%AA%E8%B4%B4%E6%9D%BF.scripting",
+    "autoUpdateInterval": 3600
+  }
+}
