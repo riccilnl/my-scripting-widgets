@@ -207,6 +207,23 @@
       }
     },
     {
+      "id": "iKuai",
+      "file": "iKuai.scripting",
+      "sha": "6b4f3d5bdcb562de313a1270c6f5d3a3651b837a",
+      "size": 18697,
+      "meta": {
+        "name": "iKuai",
+        "title": "爱快",
+        "description": "系统状态、在线终端、网络配置",
+        "version": "0.3.1",
+        "icon": "network",
+        "changelog": "",
+        "aliases": [
+          "iKuai"
+        ]
+      }
+    },
+    {
       "id": "rime输入法",
       "file": "rime输入法.scripting",
       "sha": "5c4932a384e681b3f8008736466a0b1ddd7bbb4f",

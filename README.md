@@ -20,14 +20,14 @@
 - [StayOn](https://github.com/riccilnl/my-scripting-widgets/raw/main/StayOn.scripting)
 - [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
 - [Z-Library](https://github.com/riccilnl/my-scripting-widgets/raw/main/Z-Library.scripting)
+- [iKuai](https://github.com/riccilnl/my-scripting-widgets/raw/main/iKuai.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)
+- [个人脚本商店](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting)
 - [云邮管家](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%BA%91%E9%82%AE%E7%AE%A1%E5%AE%B6.scripting)
 - [快乐谱](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E5%BF%AB%E4%B9%90%E8%B0%B1.scripting)
 - [新浪美股](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E6%96%B0%E6%B5%AA%E7%BE%8E%E8%82%A1.scripting)
 - [财联社](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E8%B4%A2%E8%81%94%E7%A4%BE.scripting)
 - [金投行情](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E9%87%91%E6%8A%95%E8%A1%8C%E6%83%85.scripting)
-
-- [个人脚本商店](https://github.com/riccilnl/my-scripting-widgets/raw/main/%E4%B8%AA%E4%BA%BA%E8%84%9A%E6%9C%AC%E5%95%86%E5%BA%97.scripting)
 
 **安装步骤：**
 1. 点击上方链接

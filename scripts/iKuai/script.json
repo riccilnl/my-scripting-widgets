@@ -1,0 +1,22 @@
+{
+  "name": "iKuai",
+  "version": "0.3.1",
+  "description": "爱快局域网管理客户端",
+  "icon": "network",
+  "color": "rgba(45, 110, 200, 1.00)",
+  "runInApp": true,
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "爱快",
+    "en": "iKuai"
+  },
+  "localizedDescriptions": {
+    "zh": "系统状态、在线终端、网络配置",
+    "en": "Router status, clients, network configuration"
+  },
+  "entry": "index.tsx",
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/iKuai.scripting",
+    "autoUpdateInterval": 3600
+  }
+}
