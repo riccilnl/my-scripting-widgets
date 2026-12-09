@@ -3,7 +3,7 @@ import {type Module,loadModule,enabledLabel} from "./catalog";
 
 export type RuleAction="up"|"down"|"del";
 export async function checkedChange(client:Client,m:Module,x:any,action:RuleAction){
- const id=String(x?.id??"");if(!/^\d+$/.test(id)||Number(id)<=0)throw Error("规则 ID 无效");
+ const id=String(x?.id??"");if(!/^\d+$/.test(id)||!Number.isSafeInteger(Number(id)))throw Error("规则 ID 无效");
  const before=await loadModule(client,m);const matches=before.rows.filter(r=>String(r.id)===id);const current=matches[0];
  if(!before.complete||matches.length!==1||canonical(current)!==canonical(x))throw Error("规则已变化，请刷新后重新操作");
  await client.changeRule(m.func,action,id);

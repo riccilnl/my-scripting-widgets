@@ -41,3 +41,58 @@ const rows=Array.from({length:100},(_,id)=>({id:id+1}));
 test("pagination drift and duplicates",async()=>{assert.equal((await fakeClient([{data:rows,total:101},{data:[{id:101}],total:102}]).list("test")).complete,false);assert.equal((await fakeClient([{data:[],total:null}]).list("test")).complete,false);assert.equal((await fakeClient([{data:rows,total:101},{data:[{id:1}],total:101}]).list("test")).complete,false);await assert.rejects(fakeClient([{data:[null],total:1}]).list("test"));assert.equal((await fakeClient([{data:rows,total:101},{data:[{id:101}],total:101}]).list("test")).complete,true);});
 test("duplicate target prevents writes",async()=>{const m=modules.find(x=>moduleKey(x)==="dnat")!;const row={id:1,enabled:"no"};let writes=0;const c={list:async()=>({rows:[row,{...row,tagname:"other"}],total:2,complete:true}),changeRule:async()=>{writes++;}} as unknown as ClientType;await assert.rejects(checkedChange(c,m,row,"up"));assert.equal(writes,0);});
 test("mutation is never retried",async()=>{let requests=0;globalThis.fetch=async(_url:string,opts:any)=>{const body=JSON.parse(opts.body);if(body.username)return {status:200,ok:true,json:async()=>({Result:10000}),cookies:[{name:"sess_key",value:"fixture",isSecure:true}]};requests++;return {status:200,ok:true,json:async()=>({code:null}),cookies:[]};};const c=new Client({base:"https://router.example",username:"admin",password:"fixture",mode:"salt"});await assert.rejects(c.changeRule("dnat","up",1));assert.equal(requests,1);});
+
+const {draftFor,rulePayload,checkedSave,matchesPayload,matchesDevice,checkedBackup,mac,encode}=await import("../management.ts");
+const mod=(key:string)=>modules.find(x=>moduleKey(x)===key)!;
+test("management field contracts and normalization",()=>{
+ const d=draftFor(mod("dhcp_static"),undefined,{mac:"02:00:00:00:00:01",ip_addr:"192.0.2.7",interface:"lan1"});
+ const p=rulePayload(mod("dhcp_static"),d);assert.equal(p.mac,"02:00:00:00:00:01");assert.equal(p.ip_addr,"192.0.2.7");
+ assert.throws(()=>rulePayload(mod("dhcp_static"),{...d,ip_addr:"192.0.2.999"}));
+ assert.throws(()=>mac("ff:ff:ff:ff:ff:ff"));assert.equal(encode("A & B"),"A%20%26%20B");
+ const n=draftFor(mod("mac_comment"),undefined,{mac:"02:00:00:00:00:01",termname:"设备 A"});assert.equal(rulePayload(mod("mac_comment"),n).tagname,"设备%20A");
+});
+test("port mapping preserves groups and disabled state, rejects mismatched ports",()=>{
+ const m=mod("dnat"),row={id:3,enabled:"no",tagname:"test",comment:"",interface:"wan1",protocol:"tcp",lan_addr:"192.0.2.7",wan_port:"8000:8002",lan_port:"9000:9002",src_addr:{custom:["198.51.100.0/24"],object:[{id:2,group_name:"fixture"}]}};
+ const d=draftFor(m,row),p=rulePayload(m,{...d,tagname:"updated"},row);assert.equal(p.enabled,"no");assert.deepEqual(p.src_addr.object,row.src_addr.object);assert.equal(p.id,"3");
+ assert.throws(()=>rulePayload(m,{...d,lan_port:"9000"},row));assert.throws(()=>draftFor(m,{...row,src_addr:{other:1}}));
+});
+test("DNS form uses matching parse field and rejects unknown source structures",()=>{
+ const m=mod("dns"),d=draftFor(m);const p=rulePayload(m,{...d,domain:"example.test",parse_type:"ipv6",dns_addr:"2001:db8::1"});assert.equal(p.dns_addr_ipv6,"2001:db8::1");assert.equal(p.dns_addr_ipv4,"");assert.equal(p.dns_addr,p.dns_addr_ipv6);
+ assert.throws(()=>rulePayload(m,{...d,domain:"example.test",dns_addr:"not an address"}));assert.throws(()=>draftFor(m,{enabled:"yes",src_addr:{custom:[]}}));
+});
+test("rate limit rules keep scope, schedule and units",()=>{
+ const m=mod("mac_qos"),r={id:7,tagname:"limit",enabled:"yes",comment:"",interface:"lan1",ip_type:"4",type:0,download:1024,upload:0,mac_addr:{custom:["02:00:00:00:00:01"],object:[{id:4}]},time:{custom:[{type:"weekly",weekdays:"12"}],object:[]}};
+ const p=rulePayload(m,{...draftFor(m,r),download:"2048"},r);assert.equal(p.download,2048);assert.deepEqual(p.time,r.time);assert.deepEqual(p.mac_addr.object,r.mac_addr.object);assert(matchesDevice(m,r,{mac:"02:00:00:00:00:01"}));
+ assert.throws(()=>rulePayload(m,{...draftFor(m,r),download:"0",upload:"0"},r));
+ const ip=mod("simple_qos"),d=draftFor(ip,undefined,{ip_addr:"192.0.2.7",interface:"lan1"});const q=rulePayload(ip,{...d,upload:"256"});assert.equal(q.protocol,"any");assert.deepEqual(q.ip_addr.custom,["192.0.2.7"]);
+});
+test("blacklist payload is scoped to one MAC and a weekly schedule",()=>{
+ const m=mod("acl_mac"),d=draftFor(m,undefined,{mac:"02:00:00:00:00:01",termname:"fixture"});const p=rulePayload(m,d);assert.equal(p.mac,"02:00:00:00:00:01");assert.equal(p.time.custom[0].weekdays,"1234567");assert.equal(p.expires,0);
+});
+test("checked create and edit require unique readback, duplicate binding rejected",async()=>{
+ const m=mod("mac_comment"),d=draftFor(m,undefined,{mac:"02:00:00:00:00:01",termname:"fixture"});let rows:any[]=[],calls=0;
+ const c={list:async()=>({rows:structuredClone(rows),total:rows.length,complete:true}),saveRule:async(_f:string,a:string,p:any)=>{calls++;if(a==="add")rows.push({...p,id:1});else rows[0]={...p,id:1};}} as unknown as ClientType;
+ await checkedSave(c,m,d);assert.equal(calls,1);await assert.rejects(checkedSave(c,m,d));assert.equal(calls,1);
+ await checkedSave(c,m,{...draftFor(m,rows[0]),tagname:"updated"},structuredClone(rows[0]));assert.equal(calls,2);assert.equal(rows[0].tagname,"updated");
+ const stale={...rows[0],comment:"stale"};await assert.rejects(checkedSave(c,m,d,stale));assert.equal(calls,2);
+});
+test("readback mismatch never retries write",async()=>{
+ const m=mod("mac_comment"),d=draftFor(m,undefined,{mac:"02:00:00:00:00:01"});let calls=0;
+ const c={list:async()=>({rows:[],total:0,complete:true}),saveRule:async()=>{calls++;}} as unknown as ClientType;
+ await assert.rejects(checkedSave(c,m,d));assert.equal(calls,1);
+});
+test("backup creation is single shot and confirmed by new file",async()=>{
+ let count=0,calls=0;const c={show:async()=>({backup_info:count++===0?[]:[{filename:"fixture.bak",timestamp:1,filesize:2}]}),createBackup:async()=>{calls++;}} as unknown as ClientType;
+ assert.equal((await checkedBackup(c,async()=>{})).length,1);assert.equal(calls,1);
+});
+test("client forbids blacklist write in whitelist mode, no implicit mode change",async()=>{
+ const calls:any[]=[];globalThis.fetch=async(_url:string,opts:any)=>{const b=JSON.parse(opts.body);calls.push(b);if(b.username)return {status:200,ok:true,json:async()=>({Result:10000}),cookies:[{name:"sess_key",value:"fixture",isSecure:true}]};return {status:200,ok:true,json:async()=>({code:0,results:{acl_mac:1}}),cookies:[]};};
+ const c=new Client({base:"https://router.example",username:"admin",password:"fixture",mode:"salt"});
+ await assert.rejects(c.saveRule("acl_mac","add",{mac:"02:00:00:00:00:01"}));assert.equal(calls.filter(x=>x.action==="add"||x.action==="seting").length,0);
+});
+test("system and edit operations submit exact action and do not replay",async()=>{
+ const calls:any[]=[];globalThis.fetch=async(_url:string,opts:any)=>{const b=JSON.parse(opts.body);calls.push(b);if(b.username)return {status:200,ok:true,json:async()=>({Result:10000}),cookies:[{name:"sess_key",value:"fixture",isSecure:true}]};return {status:200,ok:true,json:async()=>({code:0}),cookies:[]};};
+ const c=new Client({base:"https://router.example",username:"admin",password:"fixture",mode:"salt"});
+ await c.saveRule("mac_comment","add",{mac:"02:00:00:00:00:01",tagname:"fixture"});await c.createBackup();await c.reboot();
+ assert.deepEqual(calls.filter(x=>x.action).map(x=>[x.func_name,x.action]),[["mac_comment","add"],["backup","create"],["reboots","reboots"]]);
+});

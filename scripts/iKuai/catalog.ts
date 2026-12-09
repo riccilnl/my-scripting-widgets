@@ -29,7 +29,7 @@ export const modules:Module[]=[
 {name:"IP 限速",func:"simple_qos",group:groups[2],icon:"speedometer",kind:"list",fields:[...rule,["ip_addr","IP 地址"],["download","下载限制"],["upload","上传限制"],["type","类型"],["time","周期"]]},
 {name:"MAC 限速",func:"mac_qos",group:groups[2],icon:"speedometer",kind:"list",fields:[...common,["mac_addr","MAC 地址"],["download","下载限制"],["upload","上传限制"],["type","类型"],["time","周期"]]},
 {name:"ACL 规则",func:"acl",group:groups[2],icon:"shield",kind:"list",fields:[...rule,["action","动作"],["ip_type","协议栈"],["dir","方向"],["ctdir","连接方向"],["iinterface","进接口"],["ointerface","出接口"],["prio","优先级"],["time","周期"]]},
-{name:"MAC 访问控制",func:"acl_mac",group:groups[2],icon:"lock.shield",kind:"list",fields:[...common,["termname","终端"],["mac","MAC 地址"],["time","周期"]]}
+{name:"MAC 访问控制",func:"acl_mac",group:groups[2],icon:"lock.shield",kind:"list",fields:[...common,["termname","终端"],["mac","MAC 地址"],["time","周期"],["expires","有效期"]]}
 ];
 export const deviceFields:readonly Field[]=[["termname","终端"],["hostname","主机名"],["comment","备注"],["ip_addr","IP 地址"],["ipv6_addr","IPv6"],["ipv6","IPv6"],["mac","MAC 地址"],["interface","接口"],["download","下载"],["upload","上传"],["uptime","在线时长"],["connect_num","连接数"],["total_up","累计上传"],["total_down","累计下载"],["today_total","今日流量"],["client_vendor","厂商"],["client_model","型号"],["ssid","无线网络"],["vlan_id","VLAN ID"],["reject","访问限制"],["static_status","静态绑定状态"],["logout_time","离线时间"]];
 export function safeFields(item:unknown,fields:readonly Field[]):{k:string;v:string}[]{

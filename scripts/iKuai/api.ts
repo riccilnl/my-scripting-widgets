@@ -48,19 +48,33 @@ export class Client{
  }
  async login(){if(this.pending)return this.pending;this.pending=(async()=>{this.cookie="";await this.discover();const {j,cookies}=await this.post("/Action/login",loginBody(this.p));if(statusCode(j?.Result)!==10000)throw Error("登录失败（代码 "+String(statusCode(j?.Result)??"未知")+"），检查账号、密码及认证模式");const c=cookies.find(x=>x.name==="sess_key");if(!c||!c.value||/[\r\n;]/.test(c.value))throw Error("登录成功但未收到有效会话 Cookie");if(c.isSecure&&this.p.base.startsWith("http:"))throw Error("服务要求 HTTPS");this.cookie="sess_key="+c.value;this.generation++;})();try{await this.pending;}finally{this.pending=null;}}
  async show(func:string,param:Record<string,any>){if(!this.cookie)await this.login();const gen=this.generation;const request=()=>this.post("/Action/call",{func_name:func,action:"show",param},this.cookie);try{return unwrap((await request()).j);}catch(e){if(!(e instanceof SessionExpired))throw e;if(this.generation===gen)await this.login();return unwrap((await request()).j);}}
- async changeRule(func:string,action:"up"|"down"|"del",id:string|number){
-  if(!["dnat","dns","dhcp_static"].includes(func)||!["up","down","del"].includes(action))throw Error("不支持的规则操作");
-  const key=String(id);if(!/^\d+$/.test(key)||Number(key)<=0)throw Error("无效规则 ID");
+ private async mutate(func:string,action:string,param:Record<string,unknown>){
   if(!this.cookie)await this.login();
-  // Never replay mutations, including after session expiry or transport failure.
   const gen=this.generation;
   try{
-   const {j}=await this.post("/Action/call",{func_name:func,action,param:{id:key}},this.cookie);
+   const {j}=await this.post("/Action/call",{func_name:func,action,param},this.cookie);
    if(expired(j))throw new SessionExpired("会话已过期，请刷新后重新操作");
    if(success(j))return;
    throw Error("操作未确认成功（代码 "+String(statusCode(j?.Result)??statusCode(j?.code)??"未知")+"），请刷新核对");
   }catch(e){if(e instanceof SessionExpired&&this.generation===gen)this.cookie="";throw e;}
  }
+ async changeRule(func:string,action:"up"|"down"|"del",id:string|number){
+  if(!["dnat","dns","dhcp_static","mac_comment","simple_qos","mac_qos","acl_mac"].includes(func)||!["up","down","del"].includes(action))throw Error("不支持的规则操作");
+  const key=String(id);if(!/^\d+$/.test(key)||!Number.isSafeInteger(Number(key))||Number(key)<0)throw Error("无效规则 ID");
+  if(func==="acl_mac")await this.requireBlacklist();
+  await this.mutate(func,action,{id:key});
+ }
+ async saveRule(func:string,action:"add"|"edit",param:Record<string,unknown>){
+  if(!["dnat","dns","dhcp_static","mac_comment","simple_qos","mac_qos","acl_mac"].includes(func)||!["add","edit"].includes(action))throw Error("不支持的编辑操作");
+  if(action==="edit"&&(!/^\d+$/.test(String(param.id??""))||!Number.isSafeInteger(Number(param.id))))throw Error("无效规则 ID");
+  if(action==="add"&&param.id!==undefined)throw Error("新增不能包含 ID");
+  if(func==="acl_mac")await this.requireBlacklist();
+  await this.mutate(func,action,param);
+ }
+ async aclMode(){const d=await this.show("acl_mac",{TYPE:"acl_mac"});const n=statusCode(d?.acl_mac);if(n!==0&&n!==1)throw Error("未知 MAC 访问控制模式");return n;}
+ private async requireBlacklist(){if(await this.aclMode()!==0)throw Error("当前为白名单模式，不执行黑名单操作");}
+ async createBackup(){await this.mutate("backup","create",{});}
+ async reboot(){await this.mutate("reboots","reboots",{});this.cookie="";}
  async list(func:string,param:Record<string,any>={},dataKey="data",totalKey="total"):Promise<ListResult>{
   const rows:Record<string,any>[]=[];const seen=new Set<string>();let total:number|null=null;
   for(let i=0;i<50;i++){
