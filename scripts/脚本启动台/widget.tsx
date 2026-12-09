@@ -64,7 +64,7 @@ function LauncherWidget() {
         return item ? <Tile key={item.name} item={item} width={cellW} height={cellH} size={iconSize} labelSize={labelSize} tileSpacing={tileSpacing} glyphScale={glyphScale} /> :
           <Link key="repair" url={settingsURL(profile)}>
             <VStack alignment="center" spacing={tileSpacing} frame={{width:cellW,height:cellH}}>
-              <ScriptIcon item={{name:"调整配置",icon:"gearshape",color:null}} size={iconSize} glyphScale={glyphScale} />
+              <ScriptIcon item={{name:"调整配置",icon:"gearshape",color:null}} customImage={null} size={iconSize} glyphScale={glyphScale} />
               <Text font={labelSize} foregroundStyle="secondaryLabel" lineLimit={1}>调整配置</Text>
             </VStack>
           </Link>

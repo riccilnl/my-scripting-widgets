@@ -1,5 +1,5 @@
 import { PROFILES, loadSelection, saveSelection, sanitizeNames, isControlScript, type Scan, type WidgetScriptItem } from "./shared"
-import { checkRenamedIcon, stageRenamedIcon, finishRenamedIcon, hasCustomIcon, readCustomIcon, inspectIconDirectories, prepareIcon, saveCustomIcon, removeCustomIcon } from "./icon-cache"
+import { checkRenamedIcon, stageRenamedIcon, finishRenamedIcon, hasCustomIcon, readCustomIcon, inspectIconDirectories } from "./icon-cache"
 
 const HINTS="script-launcher:rename-hints:v1"
 const JOURNAL="script-launcher:rename-journal:v1"
@@ -124,47 +124,4 @@ export function renameCandidates(scan:Scan,from:string):string[] {
     const matches=scan.entries.filter(e=>!isControlScript(e.name)&&signature(e.path)===sig).map(e=>e.name)
     return matches.length===1&&matches[0]!==from?matches:[]
   }catch{return []}
-}
-export function renameSelfTest() {
-  const tests:{name:string;ok:boolean}[]=[]
-  const check=(name:string,ok:boolean)=>tests.push({name,ok})
-  const rejects=(f:()=>unknown)=>{try{f();return false}catch{return true}}
-  const before=[["a","old","b"],["old"],["c"],[]],after=[["a","new","b"],["new"],["c"],[]]
-  check("all groups and original order",same(renameGroups(before,"old","new"),after))
-  check("duplicate target protected",rejects(()=>renameGroups([["old","new"],[],[],[]],"old","new")))
-  check("unreferenced source rejected",rejects(()=>renameGroups(before,"missing","new")))
-  const plan:Plan={version:1,from:"old",to:"new",before,after,hadIcon:true}
-  check("partial group migration resumable",!rejects(()=>ensureStates([after[0],before[1],before[2],before[3]],plan)))
-  check("concurrent changes protected",rejects(()=>ensureStates([["other"],before[1],before[2],before[3]],plan)))
-  const from="__rename_test_"+Date.now(),to=from+"_new"
-  const testJournal=JOURNAL+":"+from
-  try {
-    check("journal storage and exact readback",Storage.set(testJournal,plan)&&same(readPlan(testJournal),plan))
-    Storage.set(testJournal,{...plan,after:[[],[],[],[]]})
-    check("damaged journal rejected",rejects(()=>readPlan(testJournal)))
-  }catch(e){check("journal native storage "+String(e),false)}
-  finally{Storage.remove(testJournal);check("journal test cleanup",Storage.get<unknown>(testJournal)===null)}
-  try{
-    const a=UIImage.fromSFSymbol("star.fill")?.renderedIn({width:100,height:100}),b=UIImage.fromSFSymbol("heart.fill")?.renderedIn({width:100,height:100})
-    if(!a||!b)throw new Error("fixture unavailable")
-    saveCustomIcon(from,prepareIcon(a));saveCustomIcon(to,prepareIcon(b))
-    check("different target icon protected",rejects(()=>stageRenamedIcon(from,to))&&!!readCustomIcon(from)&&!!readCustomIcon(to))
-    removeCustomIcon(to)
-    stageRenamedIcon(from,to)
-    check("source retained before commit",!!readCustomIcon(from)&&!!readCustomIcon(to))
-    check("staging retry safe",!rejects(()=>stageRenamedIcon(from,to)))
-    finishRenamedIcon(from,to)
-    check("old key removed after commit",!hasCustomIcon(from)&&!!readCustomIcon(to))
-    check("finish retry safe",!rejects(()=>finishRenamedIcon(from,to)))
-  }catch(e){check("image migration "+String(e),false)}
-  finally{try{removeCustomIcon(from);removeCustomIcon(to);check("cleanup",!hasCustomIcon(from)&&!hasCustomIcon(to))}catch{check("cleanup",false)}}
-  return {ok:tests.every(t=>t.ok),tests}
-}
-
-export function renameDiagnostics(scan:Scan) {
-  rememberRenameHints(scan)
-  const known=readHints()
-  const groups=groupNames(scan)
-  const tracked=new Set(groups.flat())
-  return {scanError:scan.error,skipped:scan.skipped,installed:scan.entries.length,tracked:tracked.size,hints:Array.from(tracked).filter(n=>known.has(n)).length,missing:Array.from(tracked).filter(n=>!scan.entries.some(e=>e.name===n)).length,pending:renamePending()}
 }

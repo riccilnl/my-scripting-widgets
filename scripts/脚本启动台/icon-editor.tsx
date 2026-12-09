@@ -1,4 +1,4 @@
-import { Button, HStack, Image, List, NavigationStack, Section, Spacer, Text, TextField, VStack, useState } from "scripting"
+import { Button, List, NavigationStack, Section, Text, TextField, VStack, useState } from "scripting"
 import { ScriptIcon } from "./script-icon"
 import { hasCustomIcon, pickIcon, prepareIcon, readCustomIcon, removeCustomIcon, saveCustomIcon } from "./icon-cache"
 import type { WidgetScriptItem } from "./shared"

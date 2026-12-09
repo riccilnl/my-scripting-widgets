@@ -1,11 +1,12 @@
 import { Button, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState, useObservable } from "scripting"
-import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, reorderNames, deleteSelectionIndices, unreferencedDeletedIcons, syncProfiles, normalizeProfile, readItem, saveSelection, scanScripts, selfTest, widgetSyncReport, type Profile, type Scan, type WidgetScriptItem } from "./shared"
+import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, reorderNames, deleteSelectionIndices, syncProfiles, normalizeProfile, readItem, scanScripts, type Profile, type Scan, type WidgetScriptItem } from "./shared"
 import { ScriptIcon } from "./script-icon"
 import { IconEditor } from "./icon-editor"
-import { cachedIconNames, hasCustomIcon, removeCustomIcon, iconSelfTest } from "./icon-cache"
+import { cachedIconNames, hasCustomIcon } from "./icon-cache"
 import { IconCacheManager } from "./icon-cache-manager"
-import { beginRename, resumeRename, renamePending, rememberRenameHints, renameCandidates, renameSelfTest, renameDiagnostics } from "./rename"
+import { beginRename, resumeRename, renamePending, rememberRenameHints, renameCandidates } from "./rename"
 import { RenameEditor } from "./rename-editor"
+import { commitSelection } from "./selection"
 
 // Storage writes are persisted asynchronously. Coalesce rapid edits and
 // flush the latest request before leaving the main script.
@@ -36,7 +37,7 @@ async function flushReload(force = false): Promise<boolean> {
 // Root close must terminate this script even if a navigation dismissal
 // does not resolve the presentation promise.
 let closingLauncher = false
-async function closeLauncher(result?:unknown):Promise<void> {
+async function closeLauncher():Promise<void> {
   if (closingLauncher) return
   closingLauncher = true
   try {
@@ -44,7 +45,7 @@ async function closeLauncher(result?:unknown):Promise<void> {
   } catch(error) {
     console.error("Widget refresh request failed",error)
   } finally {
-    Script.exit(result)
+    Script.exit()
   }
 }
 function synchronize(scan:Scan,catalog:WidgetScriptItem[]):string|null {
@@ -73,6 +74,7 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
   const [query, setQuery] = useState("")
   const [notice, setNotice] = useState(initial.syncError ?? "")
   const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmDefaults,setConfirmDefaults]=useState(false)
   const [showAdd, setShowAdd] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [catalog, setCatalog] = useState(initial.catalog)
@@ -82,6 +84,8 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
   const [renameSource,setRenameSource]=useState<{name:string;suggestions:string[]}|null>(null)
   const pendingRename=renamePending()
   const byName = new Map(catalog.map(item => [item.name,item]))
+  let cacheCount:number|null=null
+  try{cacheCount=cachedIconNames().length}catch{/* cache failure must not prevent the launcher from rendering */}
   const selected = new Set(names)
   const filtered = catalog.filter(item => !selected.has(item.name) && !isControlScript(item.name) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const canEdit = !scan.error && scan.skipped === 0 && !readBlocked && !pendingRename
@@ -93,60 +97,48 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
   }
   function choose(next: Profile) {
     const data = loadSelection(next,scan)
-    setProfile(next); setNames(data.names); setError(data.error); setReadBlocked(!!data.error); setNotice(""); setConfirmClear(false)
+    setProfile(next); setNames(data.names); setError(data.error); setReadBlocked(!!data.error); setNotice(""); setConfirmClear(false);setConfirmDefaults(false)
+  }
+  function acceptScan(fresh:Scan,nextCatalog:WidgetScriptItem[]):string|null {
+    setScan(fresh)
+    if(fresh.error){setNotice(fresh.error);return fresh.error}
+    setCatalog(nextCatalog)
+    const syncError=synchronize(fresh,nextCatalog)
+    const data=loadSelection(profile,fresh)
+    setNames(data.names);setError(data.error);setReadBlocked(!!data.error)
+    const reloaded=requestReload()
+    const issue=syncError??data.error??(!reloaded?"组件刷新请求排队失败":null)
+    setNotice(issue??("已刷新 "+fresh.entries.length+" 个脚本"))
+    return issue
   }
   function refresh() {
-    const fresh = scanScripts()
-    setScan(fresh)
-    if (!fresh.error) {
-      const nextCatalog = fresh.entries.map(readItem)
-      setCatalog(nextCatalog)
-      const syncError = synchronize(fresh,nextCatalog)
-      const data = loadSelection(profile,fresh)
-      setNames(data.names); setError(data.error); setReadBlocked(!!data.error)
-      setNotice(syncError ?? ("已刷新 "+fresh.entries.length+" 个脚本"))
-      if (!requestReload() && !syncError) setNotice("目录已同步，组件刷新请求排队失败")
-    } else setNotice(fresh.error)
+    const fresh=scanScripts()
+    acceptScan(fresh,fresh.entries.map(readItem))
   }
   function apply(next: string[]): boolean {
     if (!canEdit) return false
-    if (!saveSelection(profile,next,catalog)) { setError("配置写入或回读校验失败，请刷新目录后重试。"); setNames(names.slice()); return false }
-    setNames(next); setError(null); setConfirmClear(false)
+    const result=commitSelection(profile,names,next,scan,catalog)
+    if(!result.ok){
+      setNames(result.names.slice());setError(result.error);setReadBlocked(result.blocked)
+      return false
+    }
+    setNames(result.names);setError(null);setConfirmClear(false);setConfirmDefaults(false)
     rememberRenameHints(scan)
-    setNotice(requestReload() ? "已保存，系统将刷新小组件" : "已保存，但刷新请求排队失败，请在组件设置中刷新")
+    if(result.deleted)setIconRevision(Date.now())
+    const reloaded=requestReload()
+    const messages=[result.removed?"已删除 "+result.removed+" 个入口"+(result.deleted?"及 "+result.deleted+" 张图片":""):"已保存"]
+    if(result.shared)messages.push(result.shared+" 张共享图片已保留")
+    if(result.failed)messages.push(result.failed+" 张图片清理失败")
+    if(result.warning)messages.push(result.warning)
+    if(!reloaded)messages.push("请手动刷新组件")
+    else if(!result.removed)messages.push("系统将刷新小组件")
+    setNotice(messages.join("；"))
     return true
   }
-  function deleteRows(indices: number[]): void {
-    if (!canEdit) { setNames(names.slice()); return }
-    const current=loadSelection(profile,scan)
-    if (current.error||JSON.stringify(current.names)!==JSON.stringify(names)) {
-      setNames(current.error?names.slice():current.names)
-      setError(current.error??"分组配置已变化，请重新选择删除项。")
-      return
-    }
+  function deleteRows(indices:number[]) {
+    if(!canEdit||!editing)return
     const {next,removed}=deleteSelectionIndices(names,indices)
-    if (!removed.length) {setNames(names.slice());return}
-    // Persist the selection first. A failed write must not remove its image.
-    if (!apply(next)) return
-    try {
-      const selections=PROFILES.map(p=>loadSelection(p,scan))
-      if (selections.some(s=>s.error!==null)) {
-        setNotice("已删除入口，部分分组无法核实，保留图标以防误删。");return
-      }
-      const orphaned=new Set(unreferencedDeletedIcons(removed,selections))
-      const cached=new Set(cachedIconNames())
-      let deleted=0,failed=0,shared=0
-      for (const name of removed) {
-        if (!cached.has(name)) continue
-        if (!orphaned.has(name)) {shared++;continue}
-        try {removeCustomIcon(name);deleted++}catch{failed++}
-      }
-      setIconRevision(Date.now())
-      const reloaded=requestReload()
-      setNotice("已删除 "+removed.length+" 个入口"+(deleted?"及 "+deleted+" 张图片":"")+(shared?"；"+shared+" 张图片仍被其他分组使用，已保留":"")+(failed?"；"+failed+" 张图片删除失败，可在缓存管理中重试":"")+(reloaded?"":"；请手动刷新组件"))
-    } catch(e) {
-      setNotice("入口已删除，图标清理未完成，请在缓存管理中核实："+String(e))
-    }
+    if(removed.length)apply(next)
   }
   async function refreshWidget() {
     if (refreshingWidget) return
@@ -180,10 +172,9 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
       const fresh=scanScripts(),nextCatalog=fresh.entries.map(readItem)
       beginRename(fresh,nextCatalog,renameSource.name,to)
       setRenameSource(null)
-      refresh()
+      const issue=acceptScan(fresh,nextCatalog)
       setIconRevision(Date.now())
-      setNotice("已迁移全部分组、启动链接及自定义图标")
-      requestReload()
+      setNotice("已迁移全部分组、启动链接及自定义图标"+(issue?"；"+issue:""))
       return null
     } catch(e) {
       if(renamePending()){
@@ -254,15 +245,17 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
               <Button title={refreshingWidget ? "正在请求刷新…" : "刷新桌面组件"} systemImage="arrow.clockwise" disabled={refreshingWidget} action={()=>{void refreshWidget()}} />
               {notice ? <Text font="caption" foregroundStyle="secondaryLabel">{notice}</Text> : null}
             </Section>
-            <Section header={<Text>自定义图标</Text>} footer={<Text>每个脚本只保存一张图标。更换直接覆盖；移除脚本后可在这里清理图片。</Text>}>
+            <Section header={<Text>自定义图标</Text>} footer={<Text>每个脚本只保存一张图标，更换直接覆盖。仍被其他分组选用的图片不会被自动清理。</Text>}>
               <Button buttonStyle="plain" disabled={!!pendingRename} action={()=>setShowCache(true)}>
-                <HStack spacing={10}><Image systemName="photo.on.rectangle" font={20} foregroundStyle="systemBlue"/><Text>图标缓存管理</Text><Spacer/><Text foregroundStyle="secondaryLabel">{cachedIconNames().length} 张</Text><Image systemName="chevron.right" font={12} foregroundStyle="tertiaryLabel"/></HStack>
+                <HStack spacing={10}><Image systemName="photo.on.rectangle" font={20} foregroundStyle="systemBlue"/><Text>图标缓存管理</Text><Spacer/><Text foregroundStyle="secondaryLabel">{cacheCount===null?"读取失败":cacheCount+" 张"}</Text><Image systemName="chevron.right" font={12} foregroundStyle="tertiaryLabel"/></HStack>
               </Button>
             </Section>
             <Section title="配置">
-              <Button title="恢复默认选择" systemImage="arrow.counterclockwise" disabled={!canEdit} action={()=>apply(defaultSelection(scan))} />
+              <Button title="恢复默认选择" systemImage="arrow.counterclockwise" disabled={!canEdit} action={()=>setConfirmDefaults(true)}
+                confirmationDialog={{title:"恢复默认选择并清理不再使用的图片？",isPresented:confirmDefaults,onChanged:setConfirmDefaults,
+                  actions:<VStack><Button title="恢复" role="destructive" action={()=>apply(defaultSelection(scan))}/><Button title="取消" role="cancel" action={()=>setConfirmDefaults(false)}/></VStack>}} />
               <Button title="清空本组" systemImage="trash" role="destructive" disabled={!canEdit || !names.length} action={()=>setConfirmClear(true)}
-                confirmationDialog={{title:"清空当前分组？",isPresented:confirmClear,onChanged:setConfirmClear,
+                confirmationDialog={{title:"清空当前分组并清理不再使用的图片？",isPresented:confirmClear,onChanged:setConfirmClear,
                   actions:<VStack><Button title="清空" role="destructive" action={()=>apply([])} /><Button title="取消" role="cancel" action={()=>setConfirmClear(false)} /></VStack>}} />
             </Section>
           </List>}
@@ -331,22 +324,12 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
           </HStack>
         </Button> : null}
       </Section>
-      {notice && !issue && notice !== "已保存，系统将刷新小组件" ? <Section><Text font="caption" foregroundStyle="secondaryLabel">{notice}</Text></Section> : null}
+      {notice && !issue && notice !== "已保存；系统将刷新小组件" && notice !== "已保存，系统将刷新小组件" ? <Section><Text font="caption" foregroundStyle="secondaryLabel">{notice}</Text></Section> : null}
     </List>
   </NavigationStack>
 }
 
 async function main() {
-  if (Script.queryParameters?.audit === "close-selftest") { await closeLauncher({ok:true,path:"root-close"}); return }
-  if (Script.queryParameters?.audit === "rename-status") { Script.exit(renameDiagnostics(scanScripts())); return }
-  if (Script.queryParameters?.audit === "rename-selftest") { Script.exit(renameSelfTest()); return }
-  if (Script.queryParameters?.audit === "icon-selftest") { Script.exit(iconSelfTest()); return }
-  if (Script.queryParameters?.audit === "selftest") { Script.exit(selfTest()); return }
-  if (Script.queryParameters?.audit === "widget-sync") {
-    const report = widgetSyncReport()
-    const reloadRequested = await flushReload(true)
-    Script.exit({ ...report, reloadRequested }); return
-  }
   try {
     if (Script.env !== "index" && Script.env !== "home_screen") return
     try { await Script.requestAccess(["fileSystem"]) } catch { /* Present recovery UI even if permission is denied. */ }
