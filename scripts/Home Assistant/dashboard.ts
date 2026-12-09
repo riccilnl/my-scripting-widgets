@@ -1,109 +1,551 @@
-import {currentPreset} from "./preferences";
-import {Entity,Snapshot,areaID,domain,name,unavailable,stateText,actions,Action,registryFor,deviceFor,areaFor,localizedValue} from "./api";
-import {daily,classify,DisplayPrefs} from "./visibility";
-export type Metric={entity:Entity;label:string};
-const groups=[{id:"lighting",title:"灯光",icon:"lightbulb.fill"},{id:"climate",title:"空调与环境控制",icon:"thermometer"},{id:"media",title:"影音",icon:"speaker.wave.2.fill"},{id:"cleaning",title:"清洁",icon:"sparkles"},{id:"appliances",title:"家用电器",icon:"powerplug.fill"},{id:"other",title:"其他控制",icon:"square.grid.2x2"}];
+import { currentPreset } from "./preferences";
+import {
+  Entity,
+  Snapshot,
+  areaID,
+  domain,
+  name,
+  unavailable,
+  stateText,
+  actions,
+  Action,
+  registryFor,
+  deviceFor,
+  areaFor,
+  localizedValue,
+} from "./api";
+import { daily, classify, DisplayPrefs } from "./visibility";
+export type Metric = { entity: Entity; label: string };
+const groups = [
+  { id: "lighting", title: "灯光", icon: "lightbulb.fill" },
+  { id: "climate", title: "空调与环境控制", icon: "thermometer" },
+  { id: "media", title: "影音", icon: "speaker.wave.2.fill" },
+  { id: "cleaning", title: "清洁", icon: "sparkles" },
+  { id: "appliances", title: "家用电器", icon: "powerplug.fill" },
+  { id: "other", title: "其他控制", icon: "square.grid.2x2" },
+];
 
-const outdoorIds={temperature:"sensor.wo_de_jia_wen_du",feels:"sensor.wo_de_jia_gan_jue_wen_du",humidity:"sensor.wo_de_jia_shi_du",rain:"sensor.wo_de_jia_yu_liang"};
-export function deviceName(s:Snapshot,e:Entity){const r=registryFor(s,e.entity_id),d=deviceFor(s,r?.device_id);const label=String(r?.name||"").trim();return String(label&&!/^(灯|开关|音箱|空调|电视|按钮|light|switch)$/i.test(label)?label:currentPreset().aliases[e.entity_id]||d?.name_by_user||d?.name||label||name(e)).trim();}
-export function deviceClass(s:Snapshot,e:Entity){return String(e.attributes?.device_class||registryFor(s,e.entity_id)?.device_class||"");}
-export function metricNumber(e?:Entity){if(!e||unavailable(e)||!e.state.trim())return null;const n=Number(e.state);return Number.isFinite(n)?n:null;}
-export function metricValue(e?:Entity){const n=metricNumber(e);return n===null?"—":String(Math.round(n*100)/100)+(e?.attributes?.unit_of_measurement?" "+e.attributes.unit_of_measurement:"");}
-export function applianceGroups(s:Snapshot,rows:Entity[]){
- const grouped=new Map<string,Entity[]>();
- for(const e of rows){const r=registryFor(s,e.entity_id);if(r?.platform!=="midea_auto_cloud"||!r.device_id)continue;const entries=grouped.get(r.device_id)||[];entries.push(e);grouped.set(r.device_id,entries);}
- return [...grouped].map(([id,items])=>{const dev=deviceFor(s,id),title=String(dev?.name_by_user||dev?.name||"家电"),find=(suffix:string)=>items.find(e=>e.entity_id.endsWith("_"+suffix));
- const connection=items.find(e=>deviceClass(s,e)==="connectivity"),status=find("yun_xing_zhuang_tai")||find("gong_zuo_zhuang_tai")||find("gong_zuo_jie_duan"),program=find("cheng_xu")||find("yun_xing_mo_shi"),remaining=find("sheng_yu_shi_jian"),power=find("dian_yuan"),start=find("qi_ting"),door=find("xi_yi_ji_men_zhuang_tai")||find("men_zhuang_tai");
- const available=connection?.state==="off"?false:items.some(e=>e!==connection&&!unavailable(e))||connection?.state==="on",offline=!available;
- const areaId=String(dev?.area_id||areaID(s,status||power||items[0])||""),area=areaFor(s,areaId)?.name||"未分配区域";
- return {id,title,areaId,area,items,connection,status,program,remaining,power,start,door,offline,icon:items.some(e=>e.entity_id.includes("gun_tong_xi_yi_ji"))?"washer.fill":items.some(e=>e.entity_id.includes("dian_fan_bao"))?"cooktop.fill":"powerplug.fill"};
- }).sort((a,b)=>a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
+const outdoorIds = {
+  temperature: "sensor.wo_de_jia_wen_du",
+  feels: "sensor.wo_de_jia_gan_jue_wen_du",
+  humidity: "sensor.wo_de_jia_shi_du",
+  rain: "sensor.wo_de_jia_yu_liang",
+};
+export function deviceName(s: Snapshot, e: Entity) {
+  const r = registryFor(s, e.entity_id),
+    d = deviceFor(s, r?.device_id);
+  const label = String(r?.name || "").trim();
+  return String(
+    label && !/^(灯|开关|音箱|空调|电视|按钮|light|switch)$/i.test(label)
+      ? label
+      : currentPreset().aliases[e.entity_id] || d?.name_by_user || d?.name || label || name(e),
+  ).trim();
 }
-export function applianceValue(e?:Entity,s?:Snapshot){if(!e||unavailable(e))return "—";const labels:Record<string,string>={single_dehytration:"单脱水",cold_water:"冷水",standby:"待机"};return localizedValue(s,e,e.state)||labels[e.state]||stateText(e,s);}
+export function deviceClass(s: Snapshot, e: Entity) {
+  return String(e.attributes?.device_class || registryFor(s, e.entity_id)?.device_class || "");
+}
+export function metricNumber(e?: Entity) {
+  if (!e || unavailable(e) || !e.state.trim()) return null;
+  const n = Number(e.state);
+  return Number.isFinite(n) ? n : null;
+}
+export function metricValue(e?: Entity) {
+  const n = metricNumber(e);
+  return n === null
+    ? "—"
+    : String(Math.round(n * 100) / 100) +
+        (e?.attributes?.unit_of_measurement ? " " + e.attributes.unit_of_measurement : "");
+}
+export function applianceGroups(s: Snapshot, rows: Entity[]) {
+  const grouped = new Map<string, Entity[]>();
+  for (const e of rows) {
+    const r = registryFor(s, e.entity_id);
+    if (r?.platform !== "midea_auto_cloud" || !r.device_id) continue;
+    const entries = grouped.get(r.device_id) || [];
+    entries.push(e);
+    grouped.set(r.device_id, entries);
+  }
+  return [...grouped]
+    .map(([id, items]) => {
+      const dev = deviceFor(s, id),
+        title = String(dev?.name_by_user || dev?.name || "家电"),
+        find = (suffix: string) => items.find((e) => e.entity_id.endsWith("_" + suffix));
+      const connection = items.find((e) => deviceClass(s, e) === "connectivity"),
+        status =
+          find("yun_xing_zhuang_tai") || find("gong_zuo_zhuang_tai") || find("gong_zuo_jie_duan"),
+        program = find("cheng_xu") || find("yun_xing_mo_shi"),
+        remaining = find("sheng_yu_shi_jian"),
+        power = find("dian_yuan"),
+        start = find("qi_ting"),
+        door = find("xi_yi_ji_men_zhuang_tai") || find("men_zhuang_tai");
+      const available =
+          connection?.state === "off"
+            ? false
+            : items.some((e) => e !== connection && !unavailable(e)) || connection?.state === "on",
+        offline = !available;
+      const areaId = String(dev?.area_id || areaID(s, status || power || items[0]) || ""),
+        area = areaFor(s, areaId)?.name || "未分配区域";
+      return {
+        id,
+        title,
+        areaId,
+        area,
+        items,
+        connection,
+        status,
+        program,
+        remaining,
+        power,
+        start,
+        door,
+        offline,
+        icon: items.some((e) => e.entity_id.includes("gun_tong_xi_yi_ji"))
+          ? "washer.fill"
+          : items.some((e) => e.entity_id.includes("dian_fan_bao"))
+            ? "cooktop.fill"
+            : "powerplug.fill",
+      };
+    })
+    .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+}
+export function applianceValue(e?: Entity, s?: Snapshot) {
+  if (!e || unavailable(e)) return "—";
+  const labels: Record<string, string> = {
+    single_dehytration: "单脱水",
+    cold_water: "冷水",
+    standby: "待机",
+  };
+  return localizedValue(s, e, e.state) || labels[e.state] || stateText(e, s);
+}
 // Associate telemetry only with an unambiguous control on the same registered device and area.
 // Room sensors remain independent; shared multi-channel device telemetry is never attributed to one channel.
-export function associateControlMetrics(s:Snapshot,controls:Entity[],metrics:Metric[]):Record<string,Metric[]>{
- const owners=new Map<string,Entity[]>(),result:Record<string,Metric[]>={};
- if(s.registryError)return result;
- for(const e of controls){const id=registryFor(s,e.entity_id)?.device_id;if(!id)continue;const rows=owners.get(id)||[];rows.push(e);owners.set(id,rows);}
- for(const m of metrics){const id=registryFor(s,m.entity.entity_id)?.device_id,group=id?owners.get(id):undefined;if(group?.length!==1||areaID(s,group[0])!==areaID(s,m.entity))continue;const key=group[0].entity_id;(result[key]||(result[key]=[])).push(m);}
- return result;
+export function associateControlMetrics(
+  s: Snapshot,
+  controls: Entity[],
+  metrics: Metric[],
+): Record<string, Metric[]> {
+  const owners = new Map<string, Entity[]>(),
+    result: Record<string, Metric[]> = {};
+  if (s.registryError) return result;
+  for (const e of controls) {
+    const id = registryFor(s, e.entity_id)?.device_id;
+    if (!id) continue;
+    const rows = owners.get(id) || [];
+    rows.push(e);
+    owners.set(id, rows);
+  }
+  for (const m of metrics) {
+    const id = registryFor(s, m.entity.entity_id)?.device_id,
+      group = id ? owners.get(id) : undefined;
+    if (group?.length !== 1 || areaID(s, group[0]) !== areaID(s, m.entity)) continue;
+    const key = group[0].entity_id;
+    (result[key] || (result[key] = [])).push(m);
+  }
+  return result;
 }
-export function deviceAttributeMetrics(s:Snapshot,e:Entity):{label:string;value:string}[]{if(unavailable(e))return [];const a=e.attributes||{},d=domain(e),out:{label:string;value:string}[]=[];const number=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v);
- if(d==="light"&&e.state==="on"&&number(a.brightness)&&a.brightness>=0&&a.brightness<=255)out.push({label:"亮度",value:Math.round(a.brightness/255*100)+"%"});
- if(d==="climate"){const unit=String(a.temperature_unit||s.config?.unit_system?.temperature||"");if(number(a.current_temperature))out.push({label:"室温",value:String(a.current_temperature)+(unit?" "+unit:"")});if(e.state!=="off"&&number(a.temperature))out.push({label:"设定温度",value:String(a.temperature)+(unit?" "+unit:"")});}
- if(d==="media_player"&&e.state!=="off"&&number(a.volume_level)&&a.volume_level>=0&&a.volume_level<=1)out.push({label:"音量",value:Math.round(a.volume_level*100)+"%"});
- if(d==="fan"&&e.state==="on"&&number(a.percentage)&&a.percentage>=0&&a.percentage<=100)out.push({label:"风速",value:Math.round(a.percentage)+"%"});
- return out;
+export function deviceAttributeMetrics(s: Snapshot, e: Entity): { label: string; value: string }[] {
+  if (unavailable(e)) return [];
+  const a = e.attributes || {},
+    d = domain(e),
+    out: { label: string; value: string }[] = [];
+  const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (
+    d === "light" &&
+    e.state === "on" &&
+    number(a.brightness) &&
+    a.brightness >= 0 &&
+    a.brightness <= 255
+  )
+    out.push({ label: "亮度", value: Math.round((a.brightness / 255) * 100) + "%" });
+  if (d === "climate") {
+    const unit = String(a.temperature_unit || s.config?.unit_system?.temperature || "");
+    if (number(a.current_temperature))
+      out.push({ label: "室温", value: String(a.current_temperature) + (unit ? " " + unit : "") });
+    if (e.state !== "off" && number(a.temperature))
+      out.push({ label: "设定温度", value: String(a.temperature) + (unit ? " " + unit : "") });
+  }
+  if (
+    d === "media_player" &&
+    e.state !== "off" &&
+    number(a.volume_level) &&
+    a.volume_level >= 0 &&
+    a.volume_level <= 1
+  )
+    out.push({ label: "音量", value: Math.round(a.volume_level * 100) + "%" });
+  if (
+    d === "fan" &&
+    e.state === "on" &&
+    number(a.percentage) &&
+    a.percentage >= 0 &&
+    a.percentage <= 100
+  )
+    out.push({ label: "风速", value: Math.round(a.percentage) + "%" });
+  return out;
 }
-export function controlMetricText(s:Snapshot,e:Entity){if(unavailable(e))return "—";if(domain(e)==="binary_sensor")return e.state==="on"?"已触发":e.state==="off"?"未触发":stateText(e,s);return metricNumber(e)!==null?metricValue(e):stateText(e,s);}
-export function dashboardModel(s:Snapshot,prefs:DisplayPrefs={},stars:string[]=[]){
- const allRows=s.states.filter(e=>daily(s,e,prefs,stars)),appliances=applianceGroups(s,allRows),applianceIds=new Set(appliances.flatMap(a=>a.items.map(e=>e.entity_id))),rows=allRows.filter(e=>!applianceIds.has(e.entity_id)),find=(id:string)=>rows.find(e=>e.entity_id===id);
- const weather=find("weather.colorweather")&&!unavailable(find("weather.colorweather")!)?find("weather.colorweather"):rows.find(e=>domain(e)==="weather"&&!unavailable(e))||rows.find(e=>domain(e)==="weather");
- const outdoor=Object.fromEntries(Object.entries(outdoorIds).map(([k,id])=>[k,find(id)])) as Record<string,Entity|undefined>;
- const outsideSet=new Set(Object.values(outdoorIds));
- const env=rows.filter(e=>domain(e)==="sensor"&&!outsideSet.has(e.entity_id)&&["temperature","humidity"].includes(deviceClass(s,e))&&s.areas.some(a=>a.area_id===areaID(s,e)));
- const environment=s.areas.map(a=>({id:a.area_id,title:a.name,metrics:env.filter(e=>areaID(s,e)===a.area_id).sort((a,b)=>Number(deviceClass(s,a)==="humidity")-Number(deviceClass(s,b)==="humidity")).map(e=>({entity:e,label:deviceClass(s,e)==="temperature"?"温度":"湿度"}))})).filter(a=>a.metrics.length);
- const main=rows.filter(e=>classify(s,e).kind==="main"),classifyGroup=(e:Entity)=>{const d=domain(e);if(d==="light"||d==="switch"&&/(灯|light)/i.test(name(e)))return "lighting";if(["climate","fan","humidifier","water_heater"].includes(d))return "climate";if(d==="media_player")return "media";if(d==="vacuum")return "cleaning";if(d==="switch")return "appliances";return "other";};
- const controlGroups=groups.map(g=>({...g,items:main.filter(e=>classifyGroup(e)===g.id).sort((a,b)=>Number(stars.includes(b.entity_id))-Number(stars.includes(a.entity_id))||deviceName(s,a).localeCompare(deviceName(s,b))||a.entity_id.localeCompare(b.entity_id))})).filter(g=>g.items.length);
- const power=rows.filter(e=>domain(e)==="sensor"&&["power","energy"].includes(deviceClass(s,e))).map(e=>({entity:e,label:deviceName(s,e)+" · "+(deviceClass(s,e)==="power"?"功率":"累计电量")}));
- const battery=rows.filter(e=>domain(e)==="sensor"&&deviceClass(s,e)==="battery").map(e=>({entity:e,label:deviceName(s,e)}));
- const alarms=rows.filter(e=>domain(e)==="binary_sensor"&&(/overheat_alarm|low_battery/.test(e.entity_id)||["problem","safety","smoke","carbon_monoxide","gas","moisture"].includes(deviceClass(s,e))));
- const controlMetrics=associateControlMetrics(s,main,[...power.slice().sort((a,b)=>Number(deviceClass(s,b.entity)==="power")-Number(deviceClass(s,a.entity)==="power")).map(x=>({entity:x.entity,label:metricLabel(s,x.entity)})),...battery.map(x=>({entity:x.entity,label:"电量"})),...rows.filter(e=>domain(e)==="sensor"&&deviceClass(s,e)==="illuminance").map(e=>({entity:e,label:"环境照度"})),...alarms.map(e=>({entity:e,label:e.entity_id.includes("overheat")?"温度告警":"告警"}))]);
- const alerts=alarms.filter(e=>e.state==="on"),alarmUnknown=alarms.filter(unavailable),lowBattery=battery.filter(x=>{const n=metricNumber(x.entity);return n!==null&&n<=20;});
- const used=new Set([weather?.entity_id,...Object.values(outdoor).map(e=>e?.entity_id),...environment.flatMap(a=>a.metrics.map(x=>x.entity.entity_id)),...main.map(e=>e.entity_id),...power.map(x=>x.entity.entity_id),...battery.map(x=>x.entity.entity_id),...alarms.map(e=>e.entity_id)]);
- const pinned=rows.filter(e=>!used.has(e.entity_id)&&(prefs[e.entity_id]==="show"||stars.includes(e.entity_id)));
- const otherMetrics=rows.filter(e=>!used.has(e.entity_id)&&!pinned.includes(e)&&classify(s,e).kind==="sensor");
- return {weather,outdoor,environment,controlGroups,controlMetrics,power,battery,alarms,alerts,alarmUnknown,lowBattery,offline:main.filter(unavailable),main,pinned,otherMetrics,appliances,covered:applianceIds.size+rows.filter(e=>used.has(e.entity_id)||pinned.includes(e)||otherMetrics.includes(e)).length};
+export function controlMetricText(s: Snapshot, e: Entity) {
+  if (unavailable(e)) return "—";
+  if (domain(e) === "binary_sensor")
+    return e.state === "on" ? "已触发" : e.state === "off" ? "未触发" : stateText(e, s);
+  return metricNumber(e) !== null ? metricValue(e) : stateText(e, s);
 }
-export function dashboardTests(){const e=(id:string,state:string,dc="",unit=""):Entity=>({entity_id:id,state,attributes:{device_class:dc,unit_of_measurement:unit,friendly_name:id}});const weather=e("weather.colorweather","sunny"),fallback=e("weather.wo_de_jia","cloudy"),temp=e("sensor.room","23","temperature","°C"),light=e("light.a","on"),power=e("sensor.power","50","power","W"),alarm=e("binary_sensor.overheat_alarm","on"),battery=e("sensor.battery","10","battery","%");const s:any={states:[weather,fallback,temp,light,power,alarm,battery],areas:[{area_id:"room",name:"房间"}],devices:[],registry:[{entity_id:temp.entity_id,area_id:"room"}]};const model=dashboardModel(s);return {dashboardWeather:model.weather===weather,dashboardRoom:model.environment[0]?.metrics[0]?.entity===temp,dashboardControl:model.controlGroups[0]?.items[0]===light,dashboardPower:model.power.length===1,dashboardAlerts:model.alerts.length===1&&model.lowBattery.length===1,dashboardHide:dashboardModel(s,{[light.entity_id]:"hide"}).main.length===0,dashboardFallback:dashboardModel({...s,states:[{...weather,state:"unavailable"},fallback]}).weather===fallback,dashboardUnavailable:metricValue({...temp,state:"unavailable"})==="—",dashboardZero:metricValue({...temp,state:"0"})==="0 °C"};}
-
-export function fullWidthAppliance(a:ReturnType<typeof applianceGroups>[number]){return a.icon==="washer.fill";}
-export function fullWidthControl(s:Snapshot,e:Entity){const d=deviceFor(s,registryFor(s,e.entity_id)?.device_id);return domain(e)==="water_heater"||domain(e)==="switch"&&!!d&&[d.name_by_user,d.name].includes("热水器");}
-export function cardRows<T extends {fullWidth?:boolean}>(cards:T[]):T[][]{const rows:T[][]=[];let pending:T[]=[];for(const card of cards){if(card.fullWidth){if(pending.length)rows.push(pending);pending=[];rows.push([card]);}else{pending.push(card);if(pending.length===2){rows.push(pending);pending=[];}}}if(pending.length)rows.push(pending);return rows;}
-function environmentBatteries(s:Snapshot,environment:Metric[],battery:Metric[],attached:Set<string>,area:string):Metric[]{
- if(s.registryError)return [];
- const kinds=new Map<string,Set<string>>();
- for(const x of environment){const id=registryFor(s,x.entity.entity_id)?.device_id;if(!id||!deviceFor(s,id)||areaID(s,x.entity)!==area)continue;const set=kinds.get(id)||new Set<string>();set.add(deviceClass(s,x.entity));kinds.set(id,set);}
- return battery.filter(x=>{const id=registryFor(s,x.entity.entity_id)?.device_id,k=id?kinds.get(id):undefined;return !!k?.has("temperature")&&k.has("humidity")&&areaID(s,x.entity)===area&&!attached.has(x.entity.entity_id);});
+export function dashboardModel(s: Snapshot, prefs: DisplayPrefs = {}, stars: string[] = []) {
+  const allRows = s.states.filter((e) => daily(s, e, prefs, stars)),
+    appliances = applianceGroups(s, allRows),
+    applianceIds = new Set(appliances.flatMap((a) => a.items.map((e) => e.entity_id))),
+    rows = allRows.filter((e) => !applianceIds.has(e.entity_id)),
+    find = (id: string) => rows.find((e) => e.entity_id === id);
+  const weather =
+    find("weather.colorweather") && !unavailable(find("weather.colorweather")!)
+      ? find("weather.colorweather")
+      : rows.find((e) => domain(e) === "weather" && !unavailable(e)) ||
+        rows.find((e) => domain(e) === "weather");
+  const outdoor = Object.fromEntries(
+    Object.entries(outdoorIds).map(([k, id]) => [k, find(id)]),
+  ) as Record<string, Entity | undefined>;
+  const outsideSet = new Set(Object.values(outdoorIds));
+  const env = rows.filter(
+    (e) =>
+      domain(e) === "sensor" &&
+      !outsideSet.has(e.entity_id) &&
+      ["temperature", "humidity"].includes(deviceClass(s, e)) &&
+      s.areas.some((a) => a.area_id === areaID(s, e)),
+  );
+  const environment = s.areas
+    .map((a) => ({
+      id: a.area_id,
+      title: a.name,
+      metrics: env
+        .filter((e) => areaID(s, e) === a.area_id)
+        .sort(
+          (a, b) =>
+            Number(deviceClass(s, a) === "humidity") - Number(deviceClass(s, b) === "humidity"),
+        )
+        .map((e) => ({ entity: e, label: deviceClass(s, e) === "temperature" ? "温度" : "湿度" })),
+    }))
+    .filter((a) => a.metrics.length);
+  const main = rows.filter((e) => classify(s, e).kind === "main"),
+    classifyGroup = (e: Entity) => {
+      const d = domain(e);
+      if (d === "light" || (d === "switch" && /(灯|light)/i.test(name(e)))) return "lighting";
+      if (["climate", "fan", "humidifier", "water_heater"].includes(d)) return "climate";
+      if (d === "media_player") return "media";
+      if (d === "vacuum") return "cleaning";
+      if (d === "switch") return "appliances";
+      return "other";
+    };
+  const controlGroups = groups
+    .map((g) => ({
+      ...g,
+      items: main
+        .filter((e) => classifyGroup(e) === g.id)
+        .sort(
+          (a, b) =>
+            Number(stars.includes(b.entity_id)) - Number(stars.includes(a.entity_id)) ||
+            deviceName(s, a).localeCompare(deviceName(s, b)) ||
+            a.entity_id.localeCompare(b.entity_id),
+        ),
+    }))
+    .filter((g) => g.items.length);
+  const power = rows
+    .filter((e) => domain(e) === "sensor" && ["power", "energy"].includes(deviceClass(s, e)))
+    .map((e) => ({
+      entity: e,
+      label: deviceName(s, e) + " · " + (deviceClass(s, e) === "power" ? "功率" : "累计电量"),
+    }));
+  const battery = rows
+    .filter((e) => domain(e) === "sensor" && deviceClass(s, e) === "battery")
+    .map((e) => ({ entity: e, label: deviceName(s, e) }));
+  const alarms = rows.filter(
+    (e) =>
+      domain(e) === "binary_sensor" &&
+      (/overheat_alarm|low_battery/.test(e.entity_id) ||
+        ["problem", "safety", "smoke", "carbon_monoxide", "gas", "moisture"].includes(
+          deviceClass(s, e),
+        )),
+  );
+  const controlMetrics = associateControlMetrics(s, main, [
+    ...power
+      .slice()
+      .sort(
+        (a, b) =>
+          Number(deviceClass(s, b.entity) === "power") -
+          Number(deviceClass(s, a.entity) === "power"),
+      )
+      .map((x) => ({ entity: x.entity, label: metricLabel(s, x.entity) })),
+    ...battery.map((x) => ({ entity: x.entity, label: "电量" })),
+    ...rows
+      .filter((e) => domain(e) === "sensor" && deviceClass(s, e) === "illuminance")
+      .map((e) => ({ entity: e, label: "环境照度" })),
+    ...alarms.map((e) => ({
+      entity: e,
+      label: e.entity_id.includes("overheat") ? "温度告警" : "告警",
+    })),
+  ]);
+  const alerts = alarms.filter((e) => e.state === "on"),
+    alarmUnknown = alarms.filter(unavailable),
+    lowBattery = battery.filter((x) => {
+      const n = metricNumber(x.entity);
+      return n !== null && n <= 20;
+    });
+  const used = new Set([
+    weather?.entity_id,
+    ...Object.values(outdoor).map((e) => e?.entity_id),
+    ...environment.flatMap((a) => a.metrics.map((x) => x.entity.entity_id)),
+    ...main.map((e) => e.entity_id),
+    ...power.map((x) => x.entity.entity_id),
+    ...battery.map((x) => x.entity.entity_id),
+    ...alarms.map((e) => e.entity_id),
+  ]);
+  const pinned = rows.filter(
+    (e) => !used.has(e.entity_id) && (prefs[e.entity_id] === "show" || stars.includes(e.entity_id)),
+  );
+  const otherMetrics = rows.filter(
+    (e) => !used.has(e.entity_id) && !pinned.includes(e) && classify(s, e).kind === "sensor",
+  );
+  return {
+    weather,
+    outdoor,
+    environment,
+    controlGroups,
+    controlMetrics,
+    power,
+    battery,
+    alarms,
+    alerts,
+    alarmUnknown,
+    lowBattery,
+    offline: main.filter(unavailable),
+    main,
+    pinned,
+    otherMetrics,
+    appliances,
+    covered:
+      applianceIds.size +
+      rows.filter((e) => used.has(e.entity_id) || pinned.includes(e) || otherMetrics.includes(e))
+        .length,
+  };
 }
-export function dashboardPresentation(s:Snapshot,m:ReturnType<typeof dashboardModel>,stars:string[]=[]){
- const attached=new Set(Object.values(m.controlMetrics).flatMap(rows=>rows.map(x=>x.entity.entity_id)));const ids=new Set(s.areas.map(a=>a.area_id)),normalize=(id:string)=>ids.has(id)?id:"",rooms=[...s.areas.map(a=>({id:a.area_id,title:a.name})),{id:"",title:"未分配区域"}].map(room=>{
-  const belongs=(e:Entity)=>normalize(areaID(s,e))===room.id;
-  const controls=m.controlGroups.flatMap(g=>g.items).filter(belongs).sort((a,b)=>Number(stars.includes(b.entity_id))-Number(stars.includes(a.entity_id)));
-  const appliances=m.appliances.filter(a=>normalize(a.areaId)===room.id),environment=m.environment.find(a=>a.id===room.id)?.metrics||[],power=m.power.filter(x=>belongs(x.entity)&&!attached.has(x.entity.entity_id)),environmentBattery=environmentBatteries(s,environment,m.battery,attached,room.id),battery=m.battery.filter(x=>belongs(x.entity)&&!attached.has(x.entity.entity_id)&&!environmentBattery.some(b=>b.entity.entity_id===x.entity.entity_id)),pinned=m.pinned.filter(e=>belongs(e)&&!attached.has(e.entity_id)),other=m.otherMetrics.filter(e=>belongs(e)&&!attached.has(e.entity_id)),alarms=m.alarms.filter(e=>belongs(e)&&!attached.has(e.entity_id));
-  const controlMetrics=Object.fromEntries(controls.map(e=>[e.entity_id,m.controlMetrics[e.entity_id]||[]]));
-  return {...room,controls,controlMetrics,appliances,environment,environmentBattery,power,battery,pinned,other,alarms,offline:controls.filter(unavailable).length+appliances.filter(a=>a.offline).length};
- }).filter(r=>r.controls.length+r.appliances.length+r.environment.length+r.power.length+r.battery.length+r.pinned.length+r.other.length+r.alarms.length);
- return {rooms};
+
+export function fullWidthAppliance(a: ReturnType<typeof applianceGroups>[number]) {
+  return a.icon === "washer.fill";
 }
-export function presentationTests(){
- const e=(id:string,state="off",dc=""):Entity=>({entity_id:id,state,attributes:{friendly_name:id,device_class:dc}}),a=e("light.a"),b=e("switch.b","unavailable"),c=e("sensor.washer_yun_xing_zhuang_tai","standby"),d=e("sensor.power","12","power"),f=e("switch.f"),g=e("sensor.temp","23","temperature"),z=e("sensor.orphan","8","humidity"),s:any={states:[a,b,c,d,f,g,z],areas:[{area_id:"x",name:"阳台"},{area_id:"y",name:"厨房"}],devices:[{id:"washer",name:"洗衣机",area_id:"x"}],registry:[{entity_id:a.entity_id,area_id:"x"},{entity_id:b.entity_id,area_id:"y"},{entity_id:c.entity_id,platform:"midea_auto_cloud",device_id:"washer"},{entity_id:d.entity_id,area_id:"x"},{entity_id:f.entity_id,area_id:"x"},{entity_id:g.entity_id,area_id:"y"},{entity_id:z.entity_id,area_id:"removed"}]},m=dashboardModel(s),p=dashboardPresentation(s,m,[f.entity_id]),x=p.rooms.find(r=>r.id==="x"),y=p.rooms.find(r=>r.id==="y"),all=p.rooms.flatMap(r=>[...r.controls,...r.appliances.flatMap(a=>a.items),...r.environment.map(x=>x.entity),...r.environmentBattery.map(x=>x.entity),...r.power.map(x=>x.entity),...r.battery.map(x=>x.entity),...r.pinned,...r.other,...r.alarms]).map(e=>e.entity_id);
- return {dashRoomPriority:x?.controls[0]===f,dashNoDuplicates:all.length===new Set(all).size,dashAllControls:p.rooms.flatMap(r=>r.controls).length===m.main.length,dashOfflineVisible:y?.controls.includes(b)&&y.offline===1,dashDeviceCoLocated:x?.appliances[0]?.status===c&&x.controls.includes(a),dashRoomMetrics:x?.power[0]?.entity===d&&y?.environment[0]?.entity===g,dashUnknownArea:p.rooms.some(r=>r.id===""&&r.other.includes(z)),dashHiddenExcluded:!dashboardPresentation(s,dashboardModel(s,{[a.entity_id]:"hide"})).rooms.flatMap(r=>r.controls).includes(a)};
+export function fullWidthControl(s: Snapshot, e: Entity) {
+  const d = deviceFor(s, registryFor(s, e.entity_id)?.device_id);
+  return (
+    domain(e) === "water_heater" ||
+    (domain(e) === "switch" && !!d && [d.name_by_user, d.name].includes("热水器"))
+  );
+}
+export function cardRows<T extends { fullWidth?: boolean }>(cards: T[]): T[][] {
+  const rows: T[][] = [];
+  let pending: T[] = [];
+  for (const card of cards) {
+    if (card.fullWidth) {
+      if (pending.length) rows.push(pending);
+      pending = [];
+      rows.push([card]);
+    } else {
+      pending.push(card);
+      if (pending.length === 2) {
+        rows.push(pending);
+        pending = [];
+      }
+    }
+  }
+  if (pending.length) rows.push(pending);
+  return rows;
+}
+function environmentBatteries(
+  s: Snapshot,
+  environment: Metric[],
+  battery: Metric[],
+  attached: Set<string>,
+  area: string,
+): Metric[] {
+  if (s.registryError) return [];
+  const kinds = new Map<string, Set<string>>();
+  for (const x of environment) {
+    const id = registryFor(s, x.entity.entity_id)?.device_id;
+    if (!id || !deviceFor(s, id) || areaID(s, x.entity) !== area) continue;
+    const set = kinds.get(id) || new Set<string>();
+    set.add(deviceClass(s, x.entity));
+    kinds.set(id, set);
+  }
+  return battery.filter((x) => {
+    const id = registryFor(s, x.entity.entity_id)?.device_id,
+      k = id ? kinds.get(id) : undefined;
+    return (
+      !!k?.has("temperature") &&
+      k.has("humidity") &&
+      areaID(s, x.entity) === area &&
+      !attached.has(x.entity.entity_id)
+    );
+  });
+}
+export function dashboardPresentation(
+  s: Snapshot,
+  m: ReturnType<typeof dashboardModel>,
+  stars: string[] = [],
+) {
+  const attached = new Set(
+    Object.values(m.controlMetrics).flatMap((rows) => rows.map((x) => x.entity.entity_id)),
+  );
+  const ids = new Set(s.areas.map((a) => a.area_id)),
+    normalize = (id: string) => (ids.has(id) ? id : ""),
+    rooms = [
+      ...s.areas.map((a) => ({ id: a.area_id, title: a.name })),
+      { id: "", title: "未分配区域" },
+    ]
+      .map((room) => {
+        const belongs = (e: Entity) => normalize(areaID(s, e)) === room.id;
+        const controls = m.controlGroups
+          .flatMap((g) => g.items)
+          .filter(belongs)
+          .sort(
+            (a, b) => Number(stars.includes(b.entity_id)) - Number(stars.includes(a.entity_id)),
+          );
+        const appliances = m.appliances.filter((a) => normalize(a.areaId) === room.id),
+          environment = m.environment.find((a) => a.id === room.id)?.metrics || [],
+          power = m.power.filter((x) => belongs(x.entity) && !attached.has(x.entity.entity_id)),
+          environmentBattery = environmentBatteries(s, environment, m.battery, attached, room.id),
+          battery = m.battery.filter(
+            (x) =>
+              belongs(x.entity) &&
+              !attached.has(x.entity.entity_id) &&
+              !environmentBattery.some((b) => b.entity.entity_id === x.entity.entity_id),
+          ),
+          pinned = m.pinned.filter((e) => belongs(e) && !attached.has(e.entity_id)),
+          other = m.otherMetrics.filter((e) => belongs(e) && !attached.has(e.entity_id)),
+          alarms = m.alarms.filter((e) => belongs(e) && !attached.has(e.entity_id));
+        const controlMetrics = Object.fromEntries(
+          controls.map((e) => [e.entity_id, m.controlMetrics[e.entity_id] || []]),
+        );
+        return {
+          ...room,
+          controls,
+          controlMetrics,
+          appliances,
+          environment,
+          environmentBattery,
+          power,
+          battery,
+          pinned,
+          other,
+          alarms,
+          offline: controls.filter(unavailable).length + appliances.filter((a) => a.offline).length,
+        };
+      })
+      .filter(
+        (r) =>
+          r.controls.length +
+          r.appliances.length +
+          r.environment.length +
+          r.power.length +
+          r.battery.length +
+          r.pinned.length +
+          r.other.length +
+          r.alarms.length,
+      );
+  return { rooms };
 }
 
-export function applianceTests(){const e=(id:string,state:string,dc=""):Entity=>({entity_id:id,state,attributes:{device_class:dc,friendly_name:id}}),a=e("sensor.washer_yun_xing_zhuang_tai","standby"),b=e("sensor.washer_sheng_yu_shi_jian","12"),c=e("switch.washer_qi_ting","off"),d=e("sensor.cooker_shang_gai_wen_du","70","temperature"),f=e("select.dian_fan_bao_gong_zuo_zhuang_tai","unavailable"),g=e("sensor.cooker_sheng_yu_shi_jian","unavailable");const s:any={states:[a,b,c,d,f,g],areas:[{area_id:"room",name:"房间"}],devices:[{id:"w",name:"洗衣机",area_id:"room"},{id:"r",name:"电饭煲",area_id:"room"}],registry:[a,b,c,d,f,g].map((x,i)=>({entity_id:x.entity_id,device_id:i<3?"w":"r",platform:"midea_auto_cloud"}))};const m=dashboardModel(s),washer=m.appliances.find(x=>x.id==="w"),cooker=m.appliances.find(x=>x.id==="r"),reconnected=dashboardModel({...s,states:s.states.map((x:Entity)=>x===a||x===b||x===c?{...x,state:"unavailable"}:x===f?{...x,state:"off"}:x)});return {applianceGroups:m.appliances.length===2,applianceStatus:washer?.status===a&&washer?.remaining===b,applianceOffline:cooker?.offline===true,applianceNoRoomHeat:m.environment.length===0,applianceNoGenericSwitch:m.main.length===0,applianceCoverage:m.covered===5,applianceHidden:!dashboardModel(s,{[b.entity_id]:"hide"}).appliances.find(x=>x.id==="w")?.remaining,applianceTranslate:applianceValue(a)==="待机",applianceUnknown:applianceValue(g)==="—",applianceStableOfflineOrder:m.appliances.map(x=>x.id).join("|")===reconnected.appliances.map(x=>x.id).join("|")};}
-
-export function controlActive(e:Entity){if(unavailable(e))return false;const d=domain(e);return ["light","switch","fan","humidifier","input_boolean"].includes(d)&&e.state==="on"||d==="climate"&&["heat","cool","heat_cool","auto","dry","fan_only"].includes(e.state)||d==="media_player"&&e.state==="playing"||d==="vacuum"&&e.state==="cleaning";}
-export function quickAction(s:Snapshot,e:Entity):Action|undefined{if(unavailable(e))return;const d=domain(e),power=["light","switch","fan","humidifier","input_boolean","climate"].includes(d);const wanted=power?(e.state==="off"?"turn_on":controlActive(e)?"turn_off":""):d==="media_player"&&["playing","paused","idle","standby"].includes(e.state)?e.state==="playing"?"media_pause":"media_play":"";return actions(s,e).find(a=>!!wanted&&a.service===wanted&&!a.confirm&&!a.data);}
-export function controlSymbol(s:Snapshot,e:Entity){const d=domain(e),label=deviceName(s,e)+" "+name(e);if(d==="light"||d==="switch"&&/(灯|light|lamp)/i.test(label))return "lightbulb.fill";if(d==="switch"&&/饮水机|净水器|water dispenser|water purifier/i.test(label))return "drop.fill";if(d==="switch"&&/热水器|water heater/i.test(label))return "thermometer";if(d==="media_player"&&/电视|电视机|\bTV\b/i.test(label))return "tv.fill";if(d==="climate")return "air.conditioner.horizontal.fill";if(d==="vacuum")return "circle.dotted.circle";return undefined;}
-export function controlToneDomain(s:Snapshot,e:Entity){return controlSymbol(s,e)==="lightbulb.fill"?"light":domain(e);}
-export function summaryCounts(m:ReturnType<typeof dashboardModel>){const total=m.main.length+m.appliances.length,offline=m.offline.length+m.appliances.filter(a=>a.offline).length,active=m.main.filter(controlActive).length+m.appliances.filter(a=>!a.offline&&a.power?.state==="on").length;return {total,offline,available:total-offline,active};}
-export function roomCounts(r:ReturnType<typeof dashboardPresentation>["rooms"][number]|undefined){if(!r)return {total:0,offline:0,active:0};return {total:r.controls.length+r.appliances.length,offline:r.offline,active:r.controls.filter(controlActive).length+r.appliances.filter(a=>!a.offline&&a.power?.state==="on").length};}
-export function applianceIdle(a:ReturnType<typeof applianceGroups>[number]){return !a.offline&&!!a.status&&["idle","standby","off","stop","stopped","finished","complete","completed","空闲","待机","停止","完成","结束"].includes(a.status.state.toLowerCase());}
-export function metricLabel(s:Snapshot,e:Entity){const dc=deviceClass(s,e),labels:Record<string,string>={illuminance:"照度",temperature:"温度",humidity:"湿度",battery:"电量",power:"功率",energy:"累计电量",signal_strength:"信号",voltage:"电压",current:"电流",duration:"时长"};return labels[dc]||name(e);}
-export function productModelTests(){const e=(id:string,state:string):Entity=>({entity_id:id,state,attributes:{friendly_name:id}}),a=e("light.a","on"),b=e("climate.b","cool"),c=e("media_player.c","playing"),w=e("sensor.w_yun_xing_zhuang_tai","idle"),p=e("switch.w_dian_yuan","off"),s:any={states:[a,b,c,w,p],areas:[{area_id:"r",name:"房间"}],devices:[{id:"w",name:"洗衣机",area_id:"r"}],registry:[{entity_id:w.entity_id,device_id:"w",platform:"midea_auto_cloud"},{entity_id:p.entity_id,device_id:"w",platform:"midea_auto_cloud"}],services:{light:{turn_off:{}},media_player:{media_pause:{}},switch:{turn_on:{}}},registryError:""};c.attributes.supported_features=1;const m=dashboardModel(s),n=summaryCounts(m);return {productActive:controlActive(a)&&controlActive(b)&&controlActive(c)&&!controlActive({...a,state:"unavailable"}),productQuick:quickAction(s,a)?.service==="turn_off"&&quickAction(s,c)?.service==="media_pause"&&!quickAction(s,p),productIdle:applianceIdle(m.appliances[0]),productCounts:n.total===m.main.length+1&&n.active===m.main.filter(controlActive).length,productMetric:metricLabel(s,{...a,attributes:{device_class:"illuminance"}})==="照度"};}
-
-export function deviceCardTests(){const e=(id:string,state:string,dc="",unit=""):Entity=>({entity_id:id,state,attributes:{friendly_name:id,device_class:dc,unit_of_measurement:unit}}),a=e("switch.drink","on"),p=e("sensor.drink_power","0.6","power","W"),z=e("sensor.drink_energy","0","energy","kWh"),alarm=e("binary_sensor.drink_alarm","off","problem"),b=e("switch.other","off"),p2=e("sensor.other_power","3","power","W"),outside=e("sensor.outside","23","temperature","°C"),s:any={states:[a,p,z,alarm,b,p2,outside],areas:[{area_id:"r",name:"房间"},{area_id:"q",name:"其他"}],devices:[{id:"d",area_id:"r"},{id:"b",area_id:"r"}],registry:[a,p,z,alarm].map(e=>({entity_id:e.entity_id,device_id:"d"})).concat([{entity_id:b.entity_id,device_id:"b"},{entity_id:p2.entity_id,device_id:"b",area_id:"q"},{entity_id:outside.entity_id,device_id:"d"}] as any),services:{},registryError:""},m=dashboardModel(s),r=dashboardPresentation(s,m).rooms.find(x=>x.id==="r")!,q=dashboardPresentation(s,m).rooms.find(x=>x.id==="q")!,metrics=m.controlMetrics[a.entity_id],multi=dashboardModel({...s,states:[...s.states,{...a,entity_id:"switch.channel"}],registry:[...s.registry,{entity_id:"switch.channel",device_id:"d"}]}),hidden=dashboardModel(s,{[p.entity_id]:"hide"}),off={...p,state:"unavailable"},light={...e("light.a","on"),attributes:{brightness:128}};
-return {cardDeviceAssociation:metrics?.length===3&&metrics[0].entity===p,cardNoDuplicates:!r.power.length&&!r.alarms.length,cardCrossAreaPreserved:q.power.some(x=>x.entity===p2)&&!m.controlMetrics[b.entity_id],cardRoomEnvironment:r.environment.some(x=>x.entity===outside),cardAmbiguousDevice:!multi.controlMetrics[a.entity_id]&&!multi.controlMetrics["switch.channel"],cardHiddenRespected:!hidden.controlMetrics[a.entity_id]?.some(x=>x.entity===p),cardZeroPower:controlMetricText(s,z)==="0 kWh",cardUnavailable:controlMetricText(s,off)==="—",cardActualPower:controlMetricText(s,p)==="0.6 W",cardAttributeBrightness:deviceAttributeMetrics(s,light)[0]?.value==="50%",cardNoUnavailableAttributes:deviceAttributeMetrics(s,{...light,state:"unavailable"}).length===0,cardRegistryFailure:!Object.keys(dashboardModel({...s,registryError:"失效"}).controlMetrics).length,cardCoverage:m.covered===s.states.length};}
-
-export function illuminationTests(){const e=(id:string,state:string,dc="",unit=""):Entity=>({entity_id:id,state,attributes:{device_class:dc,unit_of_measurement:unit}}),a=e("light.gateway","off"),l=e("sensor.gateway_light","920","illuminance","lx"),b=e("sensor.room_light","300","illuminance","lx"),s:any={states:[a,l,b],areas:[{area_id:"r",name:"客厅"}],devices:[{id:"g",area_id:"r"}],registry:[{entity_id:a.entity_id,device_id:"g"},{entity_id:l.entity_id,device_id:"g"},{entity_id:b.entity_id,area_id:"r"}],services:{},registryError:""},m=dashboardModel(s),r=dashboardPresentation(s,m).rooms[0],hidden=dashboardModel(s,{[l.entity_id]:"hide"}),pinned=dashboardPresentation(s,dashboardModel(s,{[l.entity_id]:"show"})).rooms[0];return {illuminationOwner:m.controlMetrics[a.entity_id]?.some(x=>x.entity===l&&x.label==="环境照度"&&controlMetricText(s,l)==="920 lx"),illuminationNoDuplicate:!r.other.includes(l)&&!pinned.pinned.includes(l),illuminationOrphan:r.other.includes(b),illuminationHidden:!hidden.controlMetrics[a.entity_id]?.length,illuminationCoverage:m.covered===3};}
-
-export function environmentBatteryTests(){
- const make=(id:string,dc:string,state:string):Entity=>({entity_id:id,state,attributes:{device_class:dc,unit_of_measurement:dc==="temperature"?"°C":"%"}});
- const temp=make("sensor.temp","temperature","23"),hum=make("sensor.hum","humidity","40"),bat=make("sensor.bat","battery","18"),orphan=make("sensor.other_bat","battery","88"),cross=make("sensor.cross","battery","90"),heater:Entity={entity_id:"switch.heater",state:"off",attributes:{}};
- const s:Snapshot={states:[temp,hum,bat,orphan,cross,heater],registry:[...([temp,hum,bat].map(e=>({entity_id:e.entity_id,device_id:"meter"}))),{entity_id:orphan.entity_id,device_id:"other"},{entity_id:cross.entity_id,device_id:"meter",area_id:"q"},{entity_id:heater.entity_id,device_id:"heater"}],areas:[{area_id:"r",name:"房间"},{area_id:"q",name:"其他"}],devices:[{id:"meter",area_id:"r"},{id:"other",area_id:"r"},{id:"heater",name:"热水器",area_id:"r"}],config:{},services:{},registryError:""};
- const model=dashboardModel(s),room=dashboardPresentation(s,model).rooms.find(r=>r.id==="r"),other=dashboardPresentation(s,model).rooms.find(r=>r.id==="q"),hidden=dashboardPresentation(s,dashboardModel(s,{[bat.entity_id]:"hide"})).rooms.find(r=>r.id==="r"),failed={...s,registryError:"registry failed"},offline={...s,states:s.states.map(e=>e===bat?{...e,state:"unavailable"}:e)};
- const rows=cardRows([{id:"a"},{id:"heater",fullWidth:true},{id:"b"},{id:"c"},{id:"d"}]);
- return {envBatteryAssociation:room?.environmentBattery.length===1&&room.environmentBattery[0].entity===bat,envBatteryNoDuplicate:!room?.battery.some(x=>x.entity===bat),envBatteryOtherPreserved:room?.battery.some(x=>x.entity===orphan)&&other?.battery.some(x=>x.entity===cross),envBatteryHidden:!hidden?.environmentBattery.length,envBatteryRegistryFailure:!dashboardPresentation(failed,dashboardModel(failed)).rooms.some(r=>r.environmentBattery.length),envBatteryOffline:dashboardPresentation(offline,dashboardModel(offline)).rooms.find(r=>r.id==="r")?.environmentBattery[0]?.entity.state==="unavailable",envBatteryLowAlert:model.lowBattery.some(x=>x.entity===bat),heaterFullWidth:fullWidthControl(s,heater)&&!fullWidthControl(s,orphan),washerFullWidth:fullWidthAppliance({id:"w",title:"洗衣机",areaId:"r",area:"房间",items:[],offline:false,icon:"washer.fill",connection:undefined,status:undefined,program:undefined,remaining:undefined,power:undefined,start:undefined,door:undefined}),cookerHalfWidth:!fullWidthAppliance({id:"c",title:"电饭煲",areaId:"r",area:"房间",items:[],offline:false,icon:"cooktop.fill",connection:undefined,status:undefined,program:undefined,remaining:undefined,power:undefined,start:undefined,door:undefined}),cardMixedRows:JSON.stringify(rows.map(row=>row.map(x=>x.id)))===JSON.stringify([["a"],["heater"],["b","c"],["d"]])};
+export function controlActive(e: Entity) {
+  if (unavailable(e)) return false;
+  const d = domain(e);
+  return (
+    (["light", "switch", "fan", "humidifier", "input_boolean"].includes(d) && e.state === "on") ||
+    (d === "climate" &&
+      ["heat", "cool", "heat_cool", "auto", "dry", "fan_only"].includes(e.state)) ||
+    (d === "media_player" && e.state === "playing") ||
+    (d === "vacuum" && e.state === "cleaning")
+  );
+}
+export function quickAction(s: Snapshot, e: Entity): Action | undefined {
+  if (unavailable(e)) return;
+  const d = domain(e),
+    power = ["light", "switch", "fan", "humidifier", "input_boolean", "climate"].includes(d);
+  const wanted = power
+    ? e.state === "off"
+      ? "turn_on"
+      : controlActive(e)
+        ? "turn_off"
+        : ""
+    : d === "media_player" && ["playing", "paused", "idle", "standby"].includes(e.state)
+      ? e.state === "playing"
+        ? "media_pause"
+        : "media_play"
+      : "";
+  return actions(s, e).find((a) => !!wanted && a.service === wanted && !a.confirm && !a.data);
+}
+export function controlSymbol(s: Snapshot, e: Entity) {
+  const d = domain(e),
+    label = deviceName(s, e) + " " + name(e);
+  if (d === "light" || (d === "switch" && /(灯|light|lamp)/i.test(label))) return "lightbulb.fill";
+  if (d === "switch" && /饮水机|净水器|water dispenser|water purifier/i.test(label))
+    return "drop.fill";
+  if (d === "switch" && /热水器|water heater/i.test(label)) return "thermometer";
+  if (d === "media_player" && /电视|电视机|\bTV\b/i.test(label)) return "tv.fill";
+  if (d === "climate") return "air.conditioner.horizontal.fill";
+  if (d === "vacuum") return "circle.dotted.circle";
+  return undefined;
+}
+export function controlToneDomain(s: Snapshot, e: Entity) {
+  return controlSymbol(s, e) === "lightbulb.fill" ? "light" : domain(e);
+}
+export function summaryCounts(m: ReturnType<typeof dashboardModel>) {
+  const total = m.main.length + m.appliances.length,
+    offline = m.offline.length + m.appliances.filter((a) => a.offline).length,
+    active =
+      m.main.filter(controlActive).length +
+      m.appliances.filter((a) => !a.offline && a.power?.state === "on").length;
+  return { total, offline, available: total - offline, active };
+}
+export function roomCounts(
+  r: ReturnType<typeof dashboardPresentation>["rooms"][number] | undefined,
+) {
+  if (!r) return { total: 0, offline: 0, active: 0 };
+  return {
+    total: r.controls.length + r.appliances.length,
+    offline: r.offline,
+    active:
+      r.controls.filter(controlActive).length +
+      r.appliances.filter((a) => !a.offline && a.power?.state === "on").length,
+  };
+}
+export function applianceIdle(a: ReturnType<typeof applianceGroups>[number]) {
+  return (
+    !a.offline &&
+    !!a.status &&
+    [
+      "idle",
+      "standby",
+      "off",
+      "stop",
+      "stopped",
+      "finished",
+      "complete",
+      "completed",
+      "空闲",
+      "待机",
+      "停止",
+      "完成",
+      "结束",
+    ].includes(a.status.state.toLowerCase())
+  );
+}
+export function metricLabel(s: Snapshot, e: Entity) {
+  const dc = deviceClass(s, e),
+    labels: Record<string, string> = {
+      illuminance: "照度",
+      temperature: "温度",
+      humidity: "湿度",
+      battery: "电量",
+      power: "功率",
+      energy: "累计电量",
+      signal_strength: "信号",
+      voltage: "电压",
+      current: "电流",
+      duration: "时长",
+    };
+  return labels[dc] || name(e);
 }

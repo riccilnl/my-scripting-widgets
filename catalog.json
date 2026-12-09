@@ -55,13 +55,13 @@
     {
       "id": "Home Assistant",
       "file": "Home Assistant.scripting",
-      "sha": "b7eae43fa8062ba4008fbaba793d2ab87d1056f3",
-      "size": 315465,
+      "sha": "087ac6afb8091592bdfcae79bf868ed2a3151b6a",
+      "size": 95634,
       "meta": {
         "name": "Home Assistant",
         "title": "Home Assistant",
         "description": "智能家居控制与设备管理",
-        "version": "1.6.12",
+        "version": "1.6.13",
         "icon": "house.fill",
         "changelog": "",
         "aliases": [
