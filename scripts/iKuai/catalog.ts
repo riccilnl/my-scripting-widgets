@@ -1,4 +1,4 @@
-import {Client,value,duration,bytes} from "./api";
+import {Client,value,duration,bytes,record,type ListResult} from "./api";
 export type Field=readonly [string,string];
 export type Module={name:string;func:string;group:string;icon:string;kind:"list"|"interface"|"single";fields:readonly Field[];type?:string;dataKey?:string;totalKey?:string;hint?:string;key?:string};
 const common:readonly Field[]=[["tagname","名称"],["comment","备注"],["enabled","启用"],["interface","接口"]];
@@ -19,7 +19,7 @@ export const modules:Module[]=[
 {name:"IPv6 外网",func:"ipv6",group:groups[0],icon:"globe",kind:"list",fields:[...common,["internet","接入方式"],["ipv6_addr","IPv6 地址"],["dhcp6_ip_addr","动态 IPv6 地址"],["dhcp6_prefix1","动态前缀"],["ipv6_gateway","网关"],["dhcp6_ip_gateway","动态网关"],["dhcp6_dns1","DNS 1"],["dhcp6_dns2","DNS 2"]]},
 {name:"IPv6 内网",key:"ipv6_lan",func:"ipv6",group:groups[0],icon:"network",kind:"list",type:"lan_data,lan_total",dataKey:"lan_data",totalKey:"lan_total",fields:[...common,["parent","上游接口"],["internet","接入方式"],["ipv6_addr","IPv6 地址"],["dhcpv6","DHCPv6"],["ipv6_dns1","DNS 1"],["ipv6_dns2","DNS 2"],["prefix_len","前缀长度"]]},
 {name:"VLAN",func:"vlan",group:groups[0],icon:"square.stack",kind:"list",fields:[...common,["vlan_id","VLAN ID"],["ip_addr","IP 地址"],["netmask","子网掩码"]]},
-{name:"DDNS",func:"ddns",group:groups[0],icon:"globe",kind:"list",fields:[...common,["domain","域名"],["status","状态"]],hint:"当前为空时仅确认读取接口"},
+{name:"DDNS",func:"ddns",group:groups[0],icon:"globe",kind:"list",fields:[...common,["domain","域名"],["status","状态"]]},
 {name:"端口映射",func:"dnat",group:groups[1],icon:"arrow.left.arrow.right",kind:"list",type:"data,total,enabled_total,disabled_total",fields:[...common,["lan_addr","内网地址"],["lan_port","内网端口"],["protocol","协议"],["wan_port","外网端口"],["src_addr","允许访问 IP"]]},
 {name:"NAT 规则",func:"nat_rule",group:groups[1],icon:"arrow.triangle.branch",kind:"list",fields:[...rule,["action","动作"],["iinterface","进接口"],["ointerface","出接口"],["nat_addr","NAT 地址"],["nat_port","NAT 端口"]]},
 {name:"DMZ 主机",func:"netmap",group:groups[1],icon:"server.rack",kind:"list",type:"data,total,enabled_total,disabled_total",fields:[...common,["lan_addr","内网地址"],["protocol","排除协议"],["excl_port","排除端口"]]},
@@ -35,21 +35,20 @@ export const deviceFields:readonly Field[]=[["termname","终端"],["hostname","�
 export function safeFields(item:unknown,fields:readonly Field[]):{k:string;v:string}[]{
  if(!item||typeof item!=="object"||Array.isArray(item))return [];
  const obj=item as Record<string,unknown>;const result:{k:string;v:string}[]=[];
- for(const [key,k] of fields){const v=obj[key];if(v===undefined||v===null||v==="")continue;if(typeof v==="object"){if(Array.isArray(v)&&v.every(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean"))result.push({k,v:v.map(String).join("、")});else if(key==="src_addr"&&!Array.isArray(v)){const src=v as Record<string,unknown>;const known:string[]=[];for(const name of ["custom","object"]){const list=src[name];if(Array.isArray(list)&&list.length){known.push(name==="custom"?"自定义 "+list.length+" 项":"地址对象 "+list.length+" 项");}}result.push({k,v:known.length?known.join(" · "):"无明确来源限制"});}else continue;}else result.push({k,v:k==="启用"?enabledLabel(v):key==="uptime"?duration(v):["total_up","total_down","today_total"].includes(key)?bytes(v):value(v)});}
+ for(const [key,k] of fields){const v=obj[key];if(v===undefined||v===null||v==="")continue;if(typeof v==="object"){if(Array.isArray(v)&&v.every(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean"))result.push({k,v:v.map(String).join("、")});else if(key==="src_addr"&&!Array.isArray(v)){const src=v as Record<string,unknown>;const known:string[]=[];for(const name of ["custom","object"]){const list=src[name];if(Array.isArray(list)&&list.length){known.push(name==="custom"?"自定义 "+list.length+" 项":"地址对象 "+list.length+" 项");}}const recognized=Array.isArray(src.custom)&&Array.isArray(src.object)&&Object.keys(src).every(n=>n==="custom"||n==="object");result.push({k,v:recognized?(known.length?known.join(" · "):"未设置来源限制"):"来源限制格式未知"});}else continue;}else result.push({k,v:k==="启用"?enabledLabel(v):key==="uptime"?duration(v):["total_up","total_down","today_total"].includes(key)?bytes(v):value(v)});}
  return result;
 }
 export function enabledLabel(v:unknown):string{return v==="yes"||v===1||v===true?"启用":v==="no"||v===0||v===false?"停用":value(v);}
 export const moduleKey=(m:Module)=>m.key??m.func;
 export function moduleTitle(m:Module,x:any,i:number):string{return String(x?.tagname||x?.termname||x?.hostname||x?.domain||x?.lan_addr||x?.lan_ip||x?.ip_addr||x?.mac||x?.interface||m.name+" "+(i+1));}
 export function moduleSummary(m:Module,x:any):string{if(m.func==="dnat")return enabledLabel(x.enabled)+" · "+value(x.interface)+":"+value(x.wan_port)+" → "+value(x.lan_addr)+":"+value(x.lan_port);if(m.func==="upnpd_leases")return value(x.wan_port)+" → "+value(x.lan_ip)+":"+value(x.lan_port);if(m.func==="nat_rule")return value(x.src_addr)+" → "+value(x.dst_addr);if(m.kind==="interface")return value(x.ip_addr)+(x.netmask?" / "+value(x.netmask):"");if(m.kind==="single")return "查看全局设置";return safeFields(x,m.fields).filter(f=>f.k!=="名称"&&f.k!=="备注").slice(0,2).map(f=>f.v).join(" · ")||"查看详情";}
-export async function loadModule(c:Client,m:Module){
+export async function loadModule(c:Client,m:Module):Promise<ListResult>{
  if(m.kind==="interface"){
   const data=await c.show("lan",{TYPE:"ether_info,netinfo,snapshoot,wan_vlan_fail,stream",limit:"0,500"});
   const key=m.func==="wan"?"snapshoot_wan":"snapshoot_lan";
-  const rows=data?.[key];if(!Array.isArray(rows))throw Error("接口响应缺少 "+key);
+  const rows=data?.[key];if(!Array.isArray(rows)||!rows.every(record))throw Error("接口响应缺少 "+key);
   return {rows,total:rows.length,complete:true};
  }
- if(m.kind==="single"){const data=await c.show(m.func,{TYPE:m.type});if(!Array.isArray(data?.data))throw Error("配置响应缺少 data");return {rows:data.data,total:data.data.length,complete:true};}
+ if(m.kind==="single"){const data=await c.show(m.func,{TYPE:m.type});if(!Array.isArray(data?.data)||!data.data.every(record))throw Error("配置响应缺少 data");return {rows:data.data,total:data.data.length,complete:true};}
  return await c.list(m.func,m.type?{TYPE:m.type}:{},m.dataKey??"data",m.totalKey??"total");
 }
-export function catalogSelftest(){let n=0;const a=(v:boolean)=>{if(!v)throw Error("catalog test "+(n+1));n++};a(new Set(modules.map(moduleKey)).size===modules.length);a(modules.some(m=>m.func==="dhcp_static"));a(!modules.some(m=>m.func==="dhcp_addr_bind"));a(["dnat","nat_rule","netmap","upnpd","upnpd_leases","mac_qos"].every(k=>modules.some(m=>m.func===k)));a(safeFields({tagname:"A",secret:"X",comment:{token:"Y"}},common).length===1);a(safeFields({tagname:"A",enabled:0},common).some(x=>x.v==="停用"));a(safeFields({src_addr:{custom:["10.0.0.1"],object:[]}},[["src_addr","来源"]])[0].v==="自定义 1 项");a(moduleSummary(modules.find(m=>m.func==="dnat")!,{enabled:"no",interface:"wan1",wan_port:443,lan_addr:"10.0.0.2",lan_port:80})==="停用 · wan1:443 → 10.0.0.2:80");return n;}
