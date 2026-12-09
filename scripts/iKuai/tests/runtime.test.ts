@@ -53,7 +53,7 @@ test("management field contracts and normalization",()=>{
 });
 test("port mapping preserves groups and disabled state, rejects mismatched ports",()=>{
  const m=mod("dnat"),row={id:3,enabled:"no",tagname:"test",comment:"",interface:"wan1",protocol:"tcp",lan_addr:"192.0.2.7",wan_port:"8000:8002",lan_port:"9000:9002",src_addr:{custom:["198.51.100.0/24"],object:[{id:2,group_name:"fixture"}]}};
- const d=draftFor(m,row),p=rulePayload(m,{...d,tagname:"updated"},row);assert.equal(p.enabled,"no");assert.deepEqual(p.src_addr.object,row.src_addr.object);assert.equal(p.id,"3");
+ const d=draftFor(m,row),p=rulePayload(m,{...d,tagname:"updated"},row);assert.equal(p.enabled,"no");assert.deepEqual(p.src_addr.object,row.src_addr.object);assert.equal(p.id,"3");assert.equal(p.wan_port,"8000-8002");assert.equal(p.lan_port,"9000-9002");assert.throws(()=>rulePayload(m,{...d,wan_port:"8000-8002,8002"},row));
  assert.throws(()=>rulePayload(m,{...d,lan_port:"9000"},row));assert.throws(()=>draftFor(m,{...row,src_addr:{other:1}}));
 });
 test("DNS form uses matching parse field and rejects unknown source structures",()=>{
@@ -95,4 +95,32 @@ test("system and edit operations submit exact action and do not replay",async()=
  const c=new Client({base:"https://router.example",username:"admin",password:"fixture",mode:"salt"});
  await c.saveRule("mac_comment","add",{mac:"02:00:00:00:00:01",tagname:"fixture"});await c.createBackup();await c.reboot();
  assert.deepEqual(calls.filter(x=>x.action).map(x=>[x.func_name,x.action]),[["mac_comment","add"],["backup","create"],["reboots","reboots"]]);
+});
+
+test("IPv6 device MAC limit keeps IPv6 scope",()=>{
+ const m=mod("mac_qos"),d=draftFor(m,undefined,{mac:"02:00:00:00:00:01"},"v6");
+ assert.equal(rulePayload(m,{...d,download:"128"}).ip_type,"6");
+});
+test("editing cannot default missing scope or silently remove DNS address groups",()=>{
+ const dnat=mod("dnat");
+ assert.throws(()=>draftFor(dnat,{id:1,enabled:"yes",protocol:"tcp",src_addr:{custom:[],object:[]}}));
+ const dns=mod("dns");
+ assert.throws(()=>draftFor(dns,{id:1,enabled:"yes",parse_type:"ipv4",src_addr:"",object:[{id:2}]}));
+ const qos=mod("mac_qos");
+ assert.throws(()=>draftFor(qos,{id:1,enabled:"yes",mac_addr:{custom:["02:00:00:00:00:01"],object:[]},download:1,upload:0,type:0}));
+});
+test("preflight failure does not mark submitted; write failure marks submitted once",async()=>{
+ const m=mod("mac_comment"),d=draftFor(m,undefined,{mac:"02:00:00:00:00:01"});
+ let submitted=0,writes=0,complete=false;
+ const c={list:async()=>({rows:[],total:0,complete}),saveRule:async()=>{writes++;throw Error("transport");}} as unknown as ClientType;
+ await assert.rejects(checkedSave(c,m,d,undefined,()=>submitted++));assert.equal(submitted,0);assert.equal(writes,0);
+ complete=true;await assert.rejects(checkedSave(c,m,d,undefined,()=>submitted++));assert.equal(submitted,1);assert.equal(writes,1);
+});
+test("rule ID validation and duplicate IDs even with different contents",async()=>{
+ const c=fakeClient([{data:[{id:0,tagname:"a"},{id:0,tagname:"b"}],total:2}]);assert.equal((await c.list("dnat")).complete,false);
+ const {ruleId}=await import("../api.ts");assert.equal(ruleId(0),"0");for(const v of ["01",null,-1,{},true,"9007199254740992"])assert.equal(ruleId(v),null);
+});
+test("rule readback does not equate changed ordered groups",()=>{
+ const m=mod("dnat"),d=draftFor(m),p=rulePayload(m,{...d,lan_addr:"192.0.2.7",wan_port:"8443",lan_port:"443",source:"192.0.2.1,192.0.2.2"});
+ assert.equal(matchesPayload(m,{...p,src_addr:{custom:["192.0.2.2","192.0.2.1"],object:[]}},p),false);
 });

@@ -1,3 +1,6 @@
+export const editableFunctions=["dnat","dns","dhcp_static","mac_comment","simple_qos","mac_qos","acl_mac"] as const;
+export function isEditableFunction(s:string){return editableFunctions.some(f=>f===s);}
+export function ruleId(v:unknown){if(typeof v!=="number"&&typeof v!=="string")return null;const s=String(v);return /^(0|[1-9]\d*)$/.test(s)&&Number.isSafeInteger(Number(s))?s:null;}
 export type Mode="salt"|"salt-md5"|"md5";
 export type Profile={base:string;username:string;password:string;mode:Mode};
 const KEY="ikuai.profile.v1";
@@ -47,7 +50,7 @@ export class Client{
   return {j,cookies:r.cookies||[]};
  }
  async login(){if(this.pending)return this.pending;this.pending=(async()=>{this.cookie="";await this.discover();const {j,cookies}=await this.post("/Action/login",loginBody(this.p));if(statusCode(j?.Result)!==10000)throw Error("登录失败（代码 "+String(statusCode(j?.Result)??"未知")+"），检查账号、密码及认证模式");const c=cookies.find(x=>x.name==="sess_key");if(!c||!c.value||/[\r\n;]/.test(c.value))throw Error("登录成功但未收到有效会话 Cookie");if(c.isSecure&&this.p.base.startsWith("http:"))throw Error("服务要求 HTTPS");this.cookie="sess_key="+c.value;this.generation++;})();try{await this.pending;}finally{this.pending=null;}}
- async show(func:string,param:Record<string,any>){if(!this.cookie)await this.login();const gen=this.generation;const request=()=>this.post("/Action/call",{func_name:func,action:"show",param},this.cookie);try{return unwrap((await request()).j);}catch(e){if(!(e instanceof SessionExpired))throw e;if(this.generation===gen)await this.login();return unwrap((await request()).j);}}
+ async show(func:string,param:Record<string,any>){if(!this.cookie)await this.login();const gen=this.generation;const request=()=>this.post("/Action/call",{func_name:func,action:"show",param},this.cookie);try{return unwrap((await request()).j);}catch(e){if(!(e instanceof SessionExpired))throw e;if(this.generation===gen)await this.login();try{return unwrap((await request()).j);}catch(retryError){if(retryError instanceof SessionExpired&&this.generation===gen+1)this.cookie="";throw retryError;}}}
  private async mutate(func:string,action:string,param:Record<string,unknown>){
   if(!this.cookie)await this.login();
   const gen=this.generation;
@@ -59,14 +62,14 @@ export class Client{
   }catch(e){if(e instanceof SessionExpired&&this.generation===gen)this.cookie="";throw e;}
  }
  async changeRule(func:string,action:"up"|"down"|"del",id:string|number){
-  if(!["dnat","dns","dhcp_static","mac_comment","simple_qos","mac_qos","acl_mac"].includes(func)||!["up","down","del"].includes(action))throw Error("不支持的规则操作");
-  const key=String(id);if(!/^\d+$/.test(key)||!Number.isSafeInteger(Number(key))||Number(key)<0)throw Error("无效规则 ID");
+  if(!isEditableFunction(func)||!["up","down","del"].includes(action))throw Error("不支持的规则操作");
+  const key=ruleId(id);if(key===null)throw Error("无效规则 ID");
   if(func==="acl_mac")await this.requireBlacklist();
   await this.mutate(func,action,{id:key});
  }
  async saveRule(func:string,action:"add"|"edit",param:Record<string,unknown>){
-  if(!["dnat","dns","dhcp_static","mac_comment","simple_qos","mac_qos","acl_mac"].includes(func)||!["add","edit"].includes(action))throw Error("不支持的编辑操作");
-  if(action==="edit"&&(!/^\d+$/.test(String(param.id??""))||!Number.isSafeInteger(Number(param.id))))throw Error("无效规则 ID");
+  if(!isEditableFunction(func)||!["add","edit"].includes(action))throw Error("不支持的编辑操作");
+  if(action==="edit"&&ruleId(param.id)===null)throw Error("无效规则 ID");
   if(action==="add"&&param.id!==undefined)throw Error("新增不能包含 ID");
   if(func==="acl_mac")await this.requireBlacklist();
   await this.mutate(func,action,param);
@@ -81,9 +84,9 @@ export class Client{
    const d=await this.show(func,{TYPE:"data,total",...param,limit:rows.length+",100"});
    const page=d?.[dataKey];const count=statusCode(d?.[totalKey]);
    if(!Array.isArray(page)||!page.every(record))throw Error("列表响应缺少有效 "+dataKey+" 数组");
-   if(count===undefined||count<0||total!==null&&count!==total)return {rows:[...rows,...page],total,complete:false};
+   if(count===undefined||count<0||total!==null&&count!==total)return {rows,total,complete:false};
    total=count;
-   for(const row of page){const key=canonical(row);if(seen.has(key))return {rows,total,complete:false};seen.add(key);rows.push(row);}
+   for(const row of page){const id=isEditableFunction(func)?ruleId(row.id):null;const key=id===null?canonical(row):"rule:"+id;if(isEditableFunction(func)&&id===null||seen.has(key))return {rows,total,complete:false};seen.add(key);rows.push(row);}
    if(rows.length>=total||page.length<100)return {rows,total,complete:rows.length===total};
   }
   return {rows,total,complete:false};

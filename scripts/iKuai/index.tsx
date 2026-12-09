@@ -1,11 +1,11 @@
 import {AppEvents,Navigation,NavigationStack,Script,VStack,HStack,Text,TextField,SecureField,Image,Spacer,Button,ProgressView,ScrollView,List,Section,useState,useRef,useEffect} from "scripting";
-import {Client,type Profile,type Mode,blank,normalize,readProfile,saveProfile,clearProfile,err,value,rate,bytes,duration,deviceName,type ListResult} from "./api";
+import {Client,type Profile,type Mode,blank,normalize,readProfile,saveProfile,clearProfile,err,value,rate,bytes,duration,deviceName,type ListResult,ruleId} from "./api";
 import {modules,groups,moduleKey,type Module,type Field,deviceFields,safeFields,moduleTitle,moduleSummary,loadModule,enabledLabel} from "./catalog";
 import {checkedChange,cpuPercent,percent,readOverview,type RuleAction} from "./runtime";
 import {editable,formFields,draftFor,lockedDetail,rulePayload,checkedSave,matchesDevice,backups,checkedBackup,type Draft} from "./management";
 const C={bg:"#0B1019",card:"#17202E",line:"#263344",text:"#F1F5F9",sub:"#9CAFC2",blue:"#58A6FF",green:"#45D4A0",red:"#FF8B8B"} as const;
 const theme={preferredColorScheme:"dark" as const,tint:C.blue,environments:{colorScheme:"dark" as const}};
-const tabs=[["overview","概览","chart.xyaxis.line"],["devices","终端","desktopcomputer"],["network","网络","network"],["settings","设置","gearshape"]];
+const tabs=[["overview","概览","chart.xyaxis.line"],["devices","终端","desktopcomputer"],["network","网络","network"],["settings","设置","gearshape"]] as const;
 function Caption({t}:{t:string}){return <Text font="caption" foregroundStyle={C.sub}>{t}</Text>}
 function Card({children}:{children:any}){return <VStack alignment="leading" spacing={10} padding={14} frame={{maxWidth:"infinity",alignment:"leading"}} background={C.card} clipShape={{type:"rect",cornerRadius:16}}>{children}</VStack>}
 function Row({k,v}:{k:string,v:any}){return <HStack alignment="top" spacing={10}><Text font="subheadline" foregroundStyle={C.sub}>{k}</Text><Spacer/><Text font="subheadline" foregroundStyle={C.text} multilineTextAlignment="trailing">{value(v)}</Text></HStack>}
@@ -51,21 +51,20 @@ function SettingsPage(v:SettingsProps){
 }
 function ErrorBox({message}:{message:string}){return <Text font="footnote" foregroundStyle={C.red}>{message}</Text>}
 function Detail({title,item,fields}:{title:string,item:any,fields:readonly Field[]}){const dismiss=Navigation.useDismiss();const entries=safeFields(item,fields);return <NavigationStack {...theme}><List navigationTitle={title} navigationBarTitleDisplayMode="inline" toolbar={{topBarTrailing:[<Button title="完成" action={()=>dismiss()}/>]}} listStyle="insetGroup">{entries.length?entries.map(({k,v},i)=><Row key={k+String(i)} k={k} v={v}/>):<Text foregroundStyle={C.sub}>暂无已识别字段</Text>}</List></NavigationStack>}
-function RuleEditor({client,m,row,device}:{client:Client;m:Module;row?:Record<string,any>;device?:Record<string,any>}){
+function RuleEditor({client,m,row,device,family="v4"}:{client:Client;m:Module;row?:Record<string,any>;device?:Record<string,any>;family?:"v4"|"v6"}){
  const dismiss=Navigation.useDismiss();
- const [init]=useState(()=>{try{return {draft:draftFor(m,row,device),detail:lockedDetail(m,row),error:""};}catch(e){return {draft:{} as Draft,detail:"",error:err(e)};}});
+ const initRef=useRef<{draft:Draft;detail:string;error:string}|null>(null);if(initRef.current===null){try{initRef.current={draft:draftFor(m,row,device,family),detail:lockedDetail(m,row),error:""};}catch(e){initRef.current={draft:{},detail:"",error:err(e)};}}const init=initRef.current;
  const [draft,setDraft]=useState<Draft>(init.draft),[error,setError]=useState(init.error),[busy,setBusy]=useState(false),[sent,setSent]=useState(false),[interfaces,setInterfaces]=useState<string[]>([]);
  const lock=useRef(false),alive=useRef(true);
  useEffect(()=>{alive.current=true;if(formFields(m).some(f=>f.key==="interface")){void client.show(m.func,{TYPE:"interface"}).then(d=>{const rows=d?.interface;if(!Array.isArray(rows))return;const names=rows.flatMap((x:any)=>Array.isArray(x)&&typeof x[0]==="string"?[x[0]]:typeof x==="string"?[x]:[]).filter((x:string)=>/^[a-zA-Z0-9_.-]+$/.test(x));if(alive.current)setInterfaces([...new Set<string>(names)]);}).catch(()=>{});}return()=>{alive.current=false;};},[]);
  async function save(){
   if(lock.current||sent||init.error)return;
-  lock.current=true;setError("");
+  lock.current=true;setBusy(true);setError("");
   try{
    rulePayload(m,draft,row);
    if(!(await Dialog.confirm({title:row?"保存规则":"新增规则",message:m.name+" · "+(draft.tagname||draft.domain||draft.mac||draft.target||"")+"\n"+(m.func==="acl_mac"?"启用黑名单规则可能阻断该设备联网。":"将修改路由器配置。"),confirmLabel:"保存",cancelLabel:"取消"})))return;
    if(!alive.current)return;
-   setBusy(true);setSent(true);
-   await checkedSave(client,m,draft,row);
+   await checkedSave(client,m,draft,row,()=>setSent(true));
    if(alive.current)dismiss();
   }catch(e){if(alive.current)setError(err(e));}
   finally{lock.current=false;if(alive.current)setBusy(false);}
@@ -77,15 +76,15 @@ function RuleEditor({client,m,row,device}:{client:Client;m:Module;row?:Record<st
  {field.hint?<Caption t={field.hint}/>:null}</VStack>)}</Card>{init.detail?<Caption t={init.detail}/>:null}<SettingButton title={busy?"正在保存…":"保存规则"} icon="checkmark" disabled={busy||sent} action={()=>{void save();}}/></>:null}
  </VStack></ScrollView></NavigationStack>
 }
-function ModulePage({client,m,device}:{client:Client;m:Module;device?:Record<string,any>}){
+function ModulePage({client,m,device,family="v4"}:{client:Client;m:Module;device?:Record<string,any>;family?:"v4"|"v6"}){
  const dismiss=Navigation.useDismiss();const [data,setData]=useState<ListResult|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[aclMode,setAclMode]=useState<number|null>(null);
  const lock=useRef(false),alive=useRef(true);
  const canChange=editable(m)&&(m.func!=="acl_mac"||aclMode===0);
  async function load(){if(lock.current)return;lock.current=true;setBusy(true);setError("");try{const d=await loadModule(client,m);const mode=m.func==="acl_mac"?await client.aclMode():null;if(alive.current){setData(d);setAclMode(mode);}}catch(e){if(alive.current){setData(null);setAclMode(null);setError(err(e));}}finally{lock.current=false;if(alive.current)setBusy(false);}}
- async function editor(x?:Record<string,any>){if(lock.current||!canChange||!data?.complete)return;lock.current=true;setBusy(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<RuleEditor client={client} m={m} row={x} device={device}/>});}finally{lock.current=false;if(alive.current){setBusy(false);await load();}}}
+ async function editor(x?:Record<string,any>){if(lock.current||!canChange||!data?.complete)return;lock.current=true;setBusy(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<RuleEditor client={client} m={m} row={x} device={device} family={family}/>});}finally{lock.current=false;if(alive.current){setBusy(false);await load();}}}
  async function change(x:Record<string,any>,action:RuleAction){
   if(lock.current||!canChange||!data?.complete)return;
-  const id=String(x.id??"");if(!/^\d+$/.test(id)||!Number.isSafeInteger(Number(id))){setError("规则 ID 无效");return;}
+  if(ruleId(x.id)===null){setError("规则 ID 无效");return;}
   const label=action==="up"?"启用":action==="down"?"停用":"删除";
   lock.current=true;setBusy(true);setError("");
   try{
@@ -103,7 +102,7 @@ function ModulePage({client,m,device}:{client:Client;m:Module;device?:Record<str
  {device?<Caption t="仅列出直接匹配当前终端的规则；地址组或其他间接限制请在网络管理中查看。"/>:null}
  {data?<Section header={<Text>{rows.length+" 条"+(data.complete?"":" · 未完整读取")}</Text>}>{m.kind==="single"?rows.map((x,i)=><VStack key={String(i)} alignment="leading" spacing={10}>{safeFields(x,m.fields).map(({k,v},j)=><Row key={k+String(j)} k={k} v={v}/>)}</VStack>):rows.map((x,i)=><VStack key={String(x.id??i)} alignment="leading" spacing={8}>
  <Button buttonStyle="plain" action={()=>Navigation.present({modalPresentationStyle:"fullScreen",element:<Detail title={moduleTitle(m,x,i)} item={x} fields={m.fields}/>})}><HStack><VStack alignment="leading" spacing={3}><Text>{moduleTitle(m,x,i)}</Text><Caption t={moduleSummary(m,x)}/></VStack><Spacer/><Image systemName="chevron.right" foregroundStyle={C.sub}/></HStack></Button>
- {canChange&&data.complete&&/^\d+$/.test(String(x.id??""))?<HStack spacing={12}><Button title="编辑" disabled={busy} action={()=>{void editor(x);}}/>{enabledLabel(x.enabled)==="启用"?<Button title={m.func==="acl_mac"?"解除此限制":"停用"} disabled={busy} action={()=>{void change(x,"down");}}/>:enabledLabel(x.enabled)==="停用"?<Button title={m.func==="acl_mac"?"限制联网":"启用"} disabled={busy} action={()=>{void change(x,"up");}}/>:null}<Spacer/><Button title="删除" role="destructive" disabled={busy} action={()=>{void change(x,"del");}}/></HStack>:null}</VStack>)}
+ {canChange&&data.complete&&ruleId(x.id)!==null?<HStack spacing={12}><Button title="编辑" disabled={busy} action={()=>{void editor(x);}}/>{enabledLabel(x.enabled)==="启用"?<Button title={m.func==="acl_mac"?"解除此限制":"停用"} disabled={busy} action={()=>{void change(x,"down");}}/>:enabledLabel(x.enabled)==="停用"?<Button title={m.func==="acl_mac"?"限制联网":"启用"} disabled={busy} action={()=>{void change(x,"up");}}/>:null}<Spacer/><Button title="删除" role="destructive" disabled={busy} action={()=>{void change(x,"del");}}/></HStack>:null}</VStack>)}
  {rows.length===0?<Text foregroundStyle={C.sub}>暂无记录</Text>:null}</Section>:null}
  {canChange&&data?.complete?<Button title={device&&m.func==="acl_mac"?"新增黑名单限制":"新增规则"} disabled={busy} action={()=>{void editor();}}/>:null}
  </List></NavigationStack>
@@ -113,33 +112,42 @@ function DevicePage({client,item,family}:{client:Client;item:Record<string,any>;
  const entries=safeFields(item,deviceFields.map(([k,v])=>[k,k==="ip_addr"?(family==="v6"?"IPv6":"IPv4"):v] as Field));
  const available=[["mac_comment","终端名称","tag"],["acl_mac","联网控制","lock.shield"],["mac_qos","MAC 限速","speedometer"],...(family==="v4"?[["simple_qos","IP 限速","speedometer"],["dhcp_static","静态绑定","link"]]:[])];
  const [busy,setBusy]=useState(false);const lock=useRef(false);
- async function open(key:string){const m=modules.find(m=>moduleKey(m)===key);if(!m||lock.current)return;lock.current=true;setBusy(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<ModulePage client={client} m={m} device={item}/>});}finally{lock.current=false;setBusy(false);}}
+ async function open(key:string){const m=modules.find(m=>moduleKey(m)===key);if(!m||lock.current)return;lock.current=true;setBusy(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<ModulePage client={client} m={m} device={item} family={family}/>});}finally{lock.current=false;setBusy(false);}}
  return <NavigationStack {...theme}><List navigationTitle={deviceName(item)} navigationBarTitleDisplayMode="inline" listStyle="insetGroup" toolbar={{topBarLeading:[<Button title="返回" disabled={busy} action={()=>dismiss()}/>]}}>
- <Section header={<Text>终端信息</Text>}>{entries.map(({k,v},i)=><Row key={k+String(i)} k={k} v={v}/>)}</Section><Section header={<Text>终端管理</Text>}>{available.map(([key,title,icon])=><Action key={key} title={title} icon={icon} disabled={busy||(!item.mac&&key!=="simple_qos")} action={()=>{void open(key);}}/>)}</Section></List></NavigationStack>
+ <Section header={<Text>终端信息</Text>}>{entries.map(({k,v},i)=><Row key={k+String(i)} k={k} v={v}/>)}</Section><Section header={<Text>终端管理</Text>}>{available.map(([key,title,icon])=><Action key={key} title={title} icon={icon} disabled={busy||(key==="simple_qos"?!item.ip_addr:key==="dhcp_static"?(!item.mac||!item.ip_addr):!item.mac)} action={()=>{void open(key);}}/>)}</Section></List></NavigationStack>
 }
 function SystemPage({client}:{client:Client}){
- const dismiss=Navigation.useDismiss();const [rows,setRows]=useState<Record<string,any>[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
+ const dismiss=Navigation.useDismiss();const [rows,setRows]=useState<Record<string,any>[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState(""),[rebootSubmitted,setRebootSubmitted]=useState(false);
  const lock=useRef(false),alive=useRef(true);
- async function load(){if(lock.current)return;lock.current=true;setBusy(true);setError("");try{const d=await backups(client);if(alive.current)setRows(d);}catch(e){if(alive.current)setError(err(e));}finally{lock.current=false;if(alive.current)setBusy(false);}}
+ async function load(){if(lock.current)return;lock.current=true;setBusy(true);setError("");try{const d=await backups(client);if(alive.current)setRows(d);}catch(e){if(alive.current){setRows(null);setError(err(e));}}finally{lock.current=false;if(alive.current)setBusy(false);}}
  async function create(){if(lock.current)return;lock.current=true;setBusy(true);setError("");setMessage("");try{if(!(await Dialog.confirm({title:"创建配置备份",message:"在路由器上创建本地配置快照，不上传到其他服务。",confirmLabel:"备份",cancelLabel:"取消"})))return;if(!alive.current)return;const d=await checkedBackup(client);if(alive.current){setRows(d);setMessage("已确认新增备份快照");}}catch(e){if(alive.current)setError(err(e)+"；未自动重试");}finally{lock.current=false;if(alive.current)setBusy(false);}}
- async function reboot(){if(lock.current)return;lock.current=true;setBusy(true);setError("");setMessage("");try{if(!(await Dialog.confirm({title:"重启路由器",message:"会暂时中断整个家庭网络。确认现在重启？",confirmLabel:"重启",cancelLabel:"取消"})))return;if(!alive.current)return;await client.reboot();if(alive.current)setMessage("重启指令已获服务器确认；设备恢复后再刷新概览。");}catch(e){if(alive.current)setError("未能确认重启结果："+err(e)+"；请等待路由器恢复，不要重复提交");}finally{lock.current=false;if(alive.current)setBusy(false);}}
+ async function reboot(){if(lock.current||rebootSubmitted)return;lock.current=true;setBusy(true);setError("");setMessage("");try{if(!(await Dialog.confirm({title:"重启路由器",message:"会暂时中断整个家庭网络。确认现在重启？",confirmLabel:"重启",cancelLabel:"取消"})))return;if(!alive.current)return;setRebootSubmitted(true);await client.reboot();if(alive.current)setMessage("重启指令已获服务器确认；设备恢复后再刷新概览。");}catch(e){if(alive.current)setError("未能确认重启结果："+err(e)+"；请等待路由器恢复，不要重复提交");}finally{lock.current=false;if(alive.current)setBusy(false);}}
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
  return <NavigationStack {...theme}><List navigationTitle="系统管理" navigationBarTitleDisplayMode="inline" refreshable={load} listStyle="insetGroup" toolbar={{topBarLeading:[<Button title="返回" disabled={busy} action={()=>dismiss()}/>],topBarTrailing:[<Button disabled={busy} action={load}><Image systemName="arrow.clockwise"/></Button>]}}>
  {busy?<ProgressView/>:null}{error?<ErrorBox message={error}/>:null}{message?<Caption t={message}/>:null}
- <Section header={<Text>配置备份</Text>}><Action title="创建本地备份" icon="externaldrive.badge.plus" disabled={busy} action={()=>{void create();}}/>{rows.map((x,i)=><VStack alignment="leading" spacing={5} key={String(x.filename)+i}><Text foregroundStyle={C.text}>{String(x.filename)}</Text><Caption t={"版本 "+value(x.version)+" · "+value(x.filesize)}/></VStack>)}{!rows.length&&!busy?<Caption t="没有已读取的备份"/>:null}</Section>
- <Section header={<Text>系统操作</Text>}><SettingButton title="重启路由器" icon="power" danger disabled={busy} action={()=>{void reboot();}}/></Section></List></NavigationStack>
+ <Section header={<Text>配置备份</Text>}><Action title="创建本地备份" icon="externaldrive.badge.plus" disabled={busy} action={()=>{void create();}}/>{(rows??[]).map((x,i)=><VStack alignment="leading" spacing={5} key={String(x.filename)+i}><Text foregroundStyle={C.text}>{String(x.filename)}</Text><Caption t={"版本 "+value(x.version)+" · "+value(x.filesize)}/></VStack>)}{rows?.length===0&&!busy?<Caption t="暂无备份"/>:null}</Section>
+ <Section header={<Text>系统操作</Text>}><SettingButton title="重启路由器" icon="power" danger disabled={busy||rebootSubmitted} action={()=>{void reboot();}}/></Section></List></NavigationStack>
 }
 const POLL_MS=3000;
 function App(){const dismiss=Navigation.useDismiss();const initialRef=useRef<Profile|null>(null);if(initialRef.current===null)initialRef.current=readProfile();const initial=initialRef.current;const [p,setP]=useState(initial),[base,setBase]=useState(initial.base),[user,setUser]=useState(initial.username),[pw,setPw]=useState(""),[mode,setMode]=useState<Mode>(initial.mode),[tab,setTab]=useState(initial.password?"overview":"settings"),[sys,setSys]=useState<any>(null),[devices,setDevices]=useState<ListResult|null>(null),[devices6,setDevices6]=useState<ListResult|null>(null),[offline4,setOffline4]=useState<ListResult|null>(null),[offline6,setOffline6]=useState<ListResult|null>(null),[onlineOnly,setOnlineOnly]=useState(true),[ipFamily,setIpFamily]=useState<"v4"|"v6">("v4"),[query,setQuery]=useState(""),[sort,setSort]=useState("name"),[busy,setBusy]=useState(false),[error,setError]=useState(""),[time,setTime]=useState(""),[connected,setConnected]=useState(false),[partial,setPartial]=useState(false),[visible,setVisible]=useState(true),[foreground,setForeground]=useState(true),[covered,setCovered]=useState(false);
-const client=useRef<Client|null>(initial.password?new Client(initial):null),lock=useRef(false),alive=useRef(true),activeRequest=useRef<{key:string;promise:Promise<void>}|null>(null);
+const client=useRef<Client|null>(null),clientInitialized=useRef(false),lock=useRef(false),alive=useRef(true),activeRequest=useRef<{key:string;promise:Promise<void>}|null>(null);
+if(!clientInitialized.current){client.current=initial.password?new Client(initial):null;clientInitialized.current=true;}
 const view=useRef({tab,ipFamily,onlineOnly,visible,foreground,covered});view.current={tab,ipFamily,onlineOnly,visible,foreground,covered};
-async function openModule(func:string){const c=client.current,m=modules.find(x=>moduleKey(x)===func);if(!c||!m)return;setCovered(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<ModulePage client={c} m={m}/>});}finally{if(alive.current)setCovered(false);}}
-async function openDevice(x:any){const c=client.current;if(!c)return;setCovered(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<DevicePage client={c} item={x} family={ipFamily}/>});}finally{if(alive.current)setCovered(false);}}
-async function openSystem(){const c=client.current;if(!c)return;setCovered(true);try{await Navigation.present({modalPresentationStyle:"fullScreen",element:<SystemPage client={c}/>});}finally{if(alive.current)setCovered(false);}}
+const modalLock=useRef(false);
+async function presentChild(element:any,c:Client){
+ if(modalLock.current||!alive.current||client.current!==c)return;
+ modalLock.current=true;view.current={...view.current,covered:true};setCovered(true);
+ try{if(activeRequest.current)await activeRequest.current.promise;if(alive.current&&client.current===c)await Navigation.present({modalPresentationStyle:"fullScreen",element});}
+ catch(e){if(alive.current)setError(err(e));}
+ finally{modalLock.current=false;view.current={...view.current,covered:false};if(alive.current)setCovered(false);}
+}
+async function openModule(func:string){const c=client.current,m=modules.find(x=>moduleKey(x)===func);if(c&&m)await presentChild(<ModulePage client={c} m={m}/>,c);}
+async function openDevice(x:Record<string,any>){const c=client.current;if(c)await presentChild(<DevicePage client={c} item={x} family={ipFamily}/>,c);}
+async function openSystem(){const c=client.current;if(c)await presentChild(<SystemPage client={c}/>,c);}
 async function load(c:Client|null=client.current,scope:"overview"|"devices"="overview",family:"v4"|"v6"=ipFamily,quiet=false,online=onlineOnly){
  const key=scope==="overview"?scope:scope+":"+family+":"+online;
  const relevant=()=>alive.current&&client.current===c&&view.current.tab===scope&&(scope==="overview"||view.current.ipFamily===family&&view.current.onlineOnly===online);
- const eligible=()=>relevant()&&view.current.visible&&view.current.foreground&&!view.current.covered;
+ const eligible=()=>relevant()&&view.current.visible&&view.current.foreground&&!view.current.covered&&!modalLock.current;
  if(!c||!eligible())return;
  if(lock.current){const active=activeRequest.current;if(!active)return;if(!quiet)setBusy(true);try{await active.promise;}finally{if(!quiet&&alive.current)setBusy(false);}if(active.key!==key&&eligible())await load(c,scope,family,quiet,online);return;}
  lock.current=true;let done:()=>void=()=>{};activeRequest.current={key,promise:new Promise<void>(resolve=>{done=resolve;})};if(!quiet)setBusy(true);
@@ -162,7 +170,8 @@ return <NavigationStack {...theme}><VStack spacing={0} background={C.bg} navigat
 {tab==="network"?<><Text font="headline" foregroundStyle={C.text}>网络管理</Text><Caption t="规则操作需确认，提交后回读"/>{groups.map(g=><VStack key={g} spacing={8} alignment="leading" padding={{top:8}}><Text font="headline" foregroundStyle={C.sub}>{g}</Text>{modules.filter(m=>m.group===g).map(m=><Action key={moduleKey(m)} title={m.name} icon={m.icon} disabled={!client.current} action={()=>{void openModule(moduleKey(m));}}/>)}</VStack>)}<VStack alignment="leading" spacing={8} padding={{top:8}}><Text font="headline" foregroundStyle={C.sub}>系统管理</Text><Action title="备份与重启" icon="gearshape" disabled={!client.current} action={()=>{void openSystem();}}/></VStack></>:null}
 {tab==="settings"?<SettingsPage profile={p} base={base} user={user} password={pw} mode={mode} busy={busy} connected={connected} partial={partial} onBase={setBase} onUser={setUser} onPassword={setPw} onMode={setMode} onConnect={connect} onForget={forget}/>:null}</VStack></ScrollView><HStack spacing={4} background={C.card} clipShape="capsule" padding={{leading:6,trailing:6,top:6,bottom:6}}>{tabs.map(([k,t,i])=><Button key={k} buttonStyle="plain" action={()=>setTab(k)} frame={{maxWidth:"infinity"}}><VStack spacing={3} padding={8} frame={{maxWidth:"infinity"}} background={tab===k?C.line:"clear"} clipShape="capsule"><Image systemName={i} foregroundStyle={tab===k?C.blue:C.sub}/><Text font="caption2" foregroundStyle={tab===k?C.blue:C.sub}>{t}</Text></VStack></Button>)}</HStack></VStack></NavigationStack>}
 async function verifyReadOnly(){const p=readProfile();if(!p.password)return {configured:false};const c=new Client(p);await c.login();const results:any[]=[];for(const m of modules){try{const d=await loadModule(c,m);results.push({module:moduleKey(m),ok:true,count:d.rows.length,complete:d.complete,displayFields:d.rows.length?safeFields(d.rows[0],m.fields).length:null});}catch(e){results.push({module:moduleKey(m),ok:false,error:err(e)});}}for(const f of ["monitor_lanip","monitor_lanipv6"]){for(const online of [true,false]){const key=f+(online?"":"_offline");try{const d=await c.list(f,online?{}:{TYPE:"offline,offline_total"},online?"data":"offline_data",online?"total":"offline_total");results.push({module:key,ok:true,count:d.rows.length,complete:d.complete});}catch(e){results.push({module:key,ok:false,error:err(e)});}}}const o=await readOverview(c);return {configured:true,login:true,overview:{ok:o.ok,errors:o.errors,wan:!!o.data.wan},results};}
-async function metricsProbe(){const p=readProfile();if(!p.password)return {configured:false};const c=new Client(p);const d=await readOverview(c);return {ok:d.ok,errors:d.errors,cpu:cpuPercent(d.data.cpu),memory:percent(d.data.memory?.used),download:rate(d.data.stream?.download),upload:rate(d.data.stream?.upload),connections:d.data.connection_current?.connect_num,online:d.data.online_user.count,totalDownload:bytes(d.data.stream?.total_down),totalUpload:bytes(d.data.stream?.total_up)};}
-async function pollingProbe(){const p=readProfile();if(!p.password)return {configured:false};const c=new Client(p);const samples:{time:string,cpu:string,memory:string,download:string,upload:string,ok:boolean}[]=[];for(let i=0;i<3;i++){const d=await readOverview(c);samples.push({time:new Date().toISOString(),cpu:cpuPercent(d.data.cpu),memory:percent(d.data.memory?.used),download:rate(d.data.stream?.download),upload:rate(d.data.stream?.upload),ok:d.ok&&d.errors.length===0});if(i<2)await new Promise<void>(resolve=>setTimeout(resolve,POLL_MS));}return {intervalMs:POLL_MS,samples,changed:new Set(samples.map(x=>[x.cpu,x.memory,x.download,x.upload].join("|"))).size>1};}
+async function sampleMetrics(c:Client){const d=await readOverview(c);return {ok:d.ok,errors:d.errors,cpu:cpuPercent(d.data.cpu),memory:percent(d.data.memory?.used??d.data.memory?.percent),download:rate(d.data.stream?.download),upload:rate(d.data.stream?.upload),connections:d.data.connection_current?.connect_num,online:d.data.online_user.count,totalDownload:bytes(d.data.stream?.total_down),totalUpload:bytes(d.data.stream?.total_up)};}
+async function metricsProbe(){const p=readProfile();return p.password?sampleMetrics(new Client(p)):{configured:false};}
+async function pollingProbe(){const p=readProfile();if(!p.password)return {configured:false};const c=new Client(p);const samples=[];for(let i=0;i<3;i++){const d=await sampleMetrics(c);samples.push({time:new Date().toISOString(),cpu:d.cpu,memory:d.memory,download:d.download,upload:d.upload,ok:d.ok&&d.errors.length===0});if(i<2)await new Promise<void>(resolve=>setTimeout(resolve,POLL_MS));}return {intervalMs:POLL_MS,samples,changed:new Set(samples.map(x=>[x.cpu,x.memory,x.download,x.upload].join("|"))).size>1};}
 async function main(){if(Script.queryParameters?.polltest==="1"){Script.exit(JSON.stringify(await pollingProbe()));return;}if(Script.queryParameters?.metrics==="1"){Script.exit(JSON.stringify(await metricsProbe()));return;}if(Script.queryParameters?.verify==="1"){Script.exit(JSON.stringify(await verifyReadOnly()));return;}await Navigation.present({modalPresentationStyle:"fullScreen",element:<App/>});Script.exit();}
 main().catch(e=>Script.exit(JSON.stringify({error:err(e)})));
