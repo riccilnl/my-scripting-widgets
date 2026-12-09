@@ -158,13 +158,13 @@
     {
       "id": "StayOn",
       "file": "StayOn.scripting",
-      "sha": "933e10063b2640a66bc0e5c9f90dcbff407d50f5",
-      "size": 11975,
+      "sha": "21bee5859b3f82c96cdd862011b61d527df9ccb0",
+      "size": 4546,
       "meta": {
         "name": "StayOn",
         "title": "StayOn",
         "description": "Independent Wake Lock and user-controlled Picture in Picture",
-        "version": "0.2.4",
+        "version": "0.2.5",
         "icon": "power",
         "changelog": "",
         "aliases": [

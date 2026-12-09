@@ -1,25 +1,13 @@
 import {
   AppEvents, Button, Device, Divider, GeometryReader, HStack, Image, Navigation, Rectangle, ZStack,
   NavigationStack, Script, Spacer, Text, Toggle, VStack,
-  useEffect, useObservable, useRef, useState,
+  useObservable, useRef, useState,
 } from "scripting"
 
-const VERSION = "0.2.4"
+const VERSION = "0.2.5"
 let wakeWanted = true
-const diagnosticPath = Script.directory + "/stayon-diagnostics.log"
-const events: string[] = []
-let writes = Promise.resolve()
-
 function record(event: string) {
-  const line = new Date().toISOString() + " " + event
-  console.log(line)
-  events.push(line)
-  if (events.length > 100) events.shift()
-  const snapshot = events.join("\n") + "\n"
-  writes = writes.then(async () => {
-    try { await FileManager.writeAsString(diagnosticPath, snapshot) }
-    catch (error) { console.error("StayOn: diagnostic write failed", String(error)) }
-  })
+  console.log(new Date().toISOString() + " " + event)
 }
 
 // The published PiP documentation declares these properties specifically
@@ -52,14 +40,6 @@ function Page() {
   const [wakeEnabled, setWakeEnabled] = useState(wakeWanted)
   const [message, setMessage] = useState("")
   const canMinimize = Script.supportsMinimization()
-
-  useEffect(() => {
-    record("page.mount")
-    return () => {
-      record("page.unmount")
-      // Do not clear native PiP during minimization or view lifecycle changes.
-    }
-  }, [])
 
   function changeCross(next: boolean) {
     record("manual.pip.request=" + next)
@@ -204,7 +184,6 @@ async function main() {
     }
   }
   const sceneChanged = (phase: "active" | "inactive" | "background") => {
-    record("scene." + phase)
     // No automatic PiP requests; only the user controls cross-app mode.
     if (phase === "active") ensureWakeLock()
   }
@@ -233,16 +212,22 @@ async function main() {
     })
   } finally {
     record("script.finally")
-    if (listening) AppEvents.scenePhase.removeListener(sceneChanged)
-    removeMinimize?.()
-    removeResume?.()
     try {
+      if (listening) {
+        try { AppEvents.scenePhase.removeListener(sceneChanged) }
+        catch (error) { record("scene.cleanup.error=" + String(error)) }
+      }
+      try { removeMinimize?.() }
+      catch (error) { record("minimize.cleanup.error=" + String(error)) }
+      try { removeResume?.() }
+      catch (error) { record("resume.cleanup.error=" + String(error)) }
       if (original !== undefined) {
-        Device.setWakeLockEnabled(original)
-        record("wake.restored=" + await Device.isWakeLockEnabled)
+        try {
+          Device.setWakeLockEnabled(original)
+          record("wake.restored=" + await Device.isWakeLockEnabled)
+        } catch (error) { record("wake.restore.error=" + String(error)) }
       }
     } finally {
-      await writes
       Script.exit()
     }
   }
