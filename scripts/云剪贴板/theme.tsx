@@ -17,3 +17,11 @@ export function Empty({icon,title,detail}:{icon:string;title:string;detail:strin
 export function Field({label,children}:{label:string;children:any}){return <VStack alignment="leading" spacing={6} padding={{top:11,bottom:11,leading:14,trailing:14}}><Text font="caption" foregroundStyle="secondaryLabel">{label}</Text>{children}</VStack>;}
 export function shortTime(n?:number){if(!n)return "";const d=new Date(n*1000),now=new Date();return d.toDateString()===now.toDateString()?d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"}):d.toLocaleDateString(undefined,{month:"short",day:"numeric"});}
 export function dayLabel(n?:number){if(!n)return "其他";const d=new Date(n*1000),now=new Date(),y=new Date();y.setDate(y.getDate()-1);return d.toDateString()===now.toDateString()?"今天":d.toDateString()===y.toDateString()?"昨天":d.toLocaleDateString();}
+
+export function CompactActionLabel({icon,title,disabled=false,tone="normal"}:{icon:string;title:string;disabled?:boolean;tone?:Tone}){
+ const fg=disabled?"tertiaryLabel":tone==="primary"?"white":tone==="danger"?"systemRed":"label";
+ return <VStack spacing={5} frame={{maxWidth:"infinity",height:60}} background={tone==="primary"&&!disabled?"systemBlue":"tertiarySystemFill"} clipShape={{type:"rect",cornerRadius:12}}><Image systemName={icon} font="body" foregroundStyle={fg}/><Text font="caption" fontWeight="medium" lineLimit={1} foregroundStyle={fg}>{title}</Text></VStack>;
+}
+export function CompactAction({icon,title,action,disabled=false,tone="normal"}:{icon:string;title:string;action:()=>void|Promise<void>;disabled?:boolean;tone?:Tone}){
+ return <Button buttonStyle="plain" frame={{maxWidth:"infinity"}} disabled={disabled} action={action}><CompactActionLabel icon={icon} title={title} disabled={disabled} tone={tone}/></Button>;
+}
