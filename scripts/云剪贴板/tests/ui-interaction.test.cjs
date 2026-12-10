@@ -19,16 +19,17 @@ test("navigation remains callable during history synchronization and after histo
  return {status:200,ok:true,json:async()=>pathname==="/health"?{status:serviceAvailable?"healthy":"unhealthy",upgradePending:false}:pathname==="/ready"?{status:"ready"}:pathname==="/spaces"?catalog:pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]}
  }
  global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
- const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.4"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
+ const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.5"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
   AppEvents:{scenePhase:{addListener(fn){sceneListeners.add(fn)},removeListener(fn){sceneListeners.delete(fn)}}},
   useState(initial){const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==="function"?initial():initial};return [slots[i].value,v=>{const next=typeof v==="function"?v(slots[i].value):v;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true}}]},
+  useObservable(initial){const i=cursor++;if(!slots[i]){const observable={value:initial,setValue(v){if(!Object.is(this.value,v)){this.value=v;dirty=true}}};slots[i]={observable}}return slots[i].observable},
   useRef(initial){const i=cursor++;return slots[i]||(slots[i]={current:initial})},
   useEffect(fn,deps){const i=cursor++,old=slots[i];if(!old||deps.some((x,j)=>!Object.is(x,old.deps[j]))||deps.length!==old.deps.length){effects.push(()=>{old?.cleanup?.();slots[i]={deps,cleanup:fn()}})}}
  }
- for(const k of ["Group","List","Section","NavigationStack","Picker","VStack","HStack","ZStack","Spacer","Text","Image","Button","ScrollView","TextField","SecureField","ProgressView","Divider"])scripting[k]=k
+ for(const k of ["Group","List","Section","NavigationStack","TabView","Tab","Picker","VStack","HStack","ZStack","Spacer","Text","Image","Button","ScrollView","TextField","SecureField","ProgressView","Divider"])scripting[k]=k
  const load=Module._load
  Module._load=function(name,...args){if(name==="scripting")return scripting;return load.call(this,name,...args)}
- function expand(v){if(v==null||v===false||v===true)return [];if(Array.isArray(v))return v.flatMap(expand);if(typeof v!=="object")return [v];if(typeof v.type==="function")return expand(v.type(v.props));return [{...v,children:expand(v.props.children)}]}
+ function expand(v){if(v==null||v===false||v===true)return [];if(Array.isArray(v))return v.flatMap(expand);if(typeof v!=="object")return [v];if(typeof v.type==="function")return expand(v.type(v.props));if(v.type==="TabView"){const tabs=v.props.children.flat();const current=tabs.find(t=>t.props.value===v.props.selection.value);assert.ok(current,"missing selected native tab");return [{...v,children:expand(current)}]}return [{...v,children:expand(v.props.children)}]}
  function render(){let cycles=0;do{assert.ok(++cycles<25,"render loop");dirty=false;cursor=0;tree=expand(app.type(app.props));while(effects.length)effects.shift()()}while(dirty);return tree}
  function all(v,pred){if(Array.isArray(v))return v.flatMap(x=>all(x,pred));if(!v||typeof v!=="object")return [];return [...(pred(v)?[v]:[]),...all(v.children,pred)]}
  function label(v){return (v.children||[]).flatMap(x=>typeof x==="object"?[label(x)]:[String(x)]).join("")}
@@ -73,15 +74,16 @@ test("navigation remains callable during history synchronization and after histo
    assert.equal(all(tree,x=>x.type==="Button"&&all(x.children,y=>y.type==="Button").length).length,0,"no nested buttons");
    const scroll=all(tree,x=>x.type==="ScrollView"||x.type==="List");
    assert.equal(scroll.length,1,"one scrolling root on each page");
-   for(const name of ["剪贴板","收藏","下载","设置"]){
-    const nav=all(tree,x=>x.type==="Button"&&label(x)===name&&x.props.frame?.height===52)[0];
-    assert.ok(nav,"missing tab "+name);assert.equal(nav.props.frame.maxWidth,"infinity");assert.equal(nav.props.buttonStyle,"borderless");
-    assert.equal(all(scroll,y=>y===nav).length,0,"navigation must not be inside scroll content");
-   }
+   const nav=all(tree,x=>x.type==="TabView");assert.equal(nav.length,1);
+   assert.equal(nav[0].props.tabBarMinimizeBehavior,"never");
+   assert.deepEqual(nav[0].props.children.map(t=>[t.type,t.props.title,t.props.value]),[["Tab","剪贴板","history"],["Tab","收藏","favorites"],["Tab","下载","downloads"],["Tab","设置","settings"]]);
+   assert.equal(all(tree,x=>x.type==="Button"&&x.props.frame?.height===52).length,0,"manual tab capsule removed");
+
   }
+  function selectTab(value){all(tree,x=>x.type==="TabView")[0].props.selection.setValue(value);render()}
   checkLayout();
-  for(const [tab,title] of [["收藏","收藏"],["下载","下载"],["设置","设置"],["剪贴板","云剪贴板"]]){
-   btn(tab).props.action();render();assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab);checkLayout()
+  for(const [tab,title] of [["favorites","收藏"],["downloads","下载"],["settings","设置"],["history","云剪贴板"]]){
+   selectTab(tab);assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab);checkLayout()
   }
   clipboardValue="foreground clipboard";for(const fn of sceneListeners)fn("background");for(const fn of sceneListeners)fn("active");await wait(10);render();assert.equal(clipboardReads,readsAfterPaste,"tab switches and foreground must not read the clipboard");assert.equal(draftField().props.value,"");
   await icon("minus").props.action();assert.equal(native.minimize,1)
@@ -101,8 +103,21 @@ test("navigation remains callable during history synchronization and after histo
   btn("加载更多").props.action();render()
   assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,40)
   const message=all(tree,x=>x.type==="Button"&&label(x).includes("fixture-70"))[0];assert.ok(message);message.props.action();render()
-  assert.ok(all(tree,x=>x.type==="Text"&&label(x)==="消息详情").length);assert.equal(all(tree,x=>x.type==="ScrollView"||x.type==="List").length,1);assert.equal(all(tree,x=>x.type==="Button"&&x.props.frame?.height===52).length,0)
-  icon("chevron.left").props.action();render();assert.ok(btn("剪贴板"))
+  const host=all(tree,x=>x.props.sheet)[0];assert.ok(host.props.sheet.isPresented,"native sheet opens");
+  checkLayout();assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,40,"underlying list preserved");
+  const modal=expand(host.props.sheet.content);
+  assert.ok(all(modal,x=>x.type==="Text"&&label(x)==="消息详情").length);
+  assert.deepEqual(modal[0].props.presentationDetents,["medium","large"]);
+  assert.equal(modal[0].props.presentationDragIndicator,"visible");
+  assert.equal(all(modal,x=>x.type==="ScrollView").length,1);
+  assert.ok(all(modal,x=>x.type==="Text"&&label(x)==="复制文本").length);
+  const close=all(modal,x=>x.type==="Button"&&all(x.children,y=>y.type==="Image"&&y.props.systemName==="xmark").length)[0];
+  close.props.action();render();assert.equal(all(tree,x=>x.props.sheet)[0].props.sheet.isPresented,false);checkLayout();
+  // Gesture dismissal must also clear the detail state without resetting the feed.
+  all(tree,x=>x.type==="Button"&&label(x).includes("fixture-70"))[0].props.action();render();
+  all(tree,x=>x.props.sheet)[0].props.sheet.onChanged(false);render();
+  assert.equal(all(tree,x=>x.props.sheet)[0].props.sheet.isPresented,false);
+  assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,40);
   // Failed readiness must not open another WebSocket; stop while retry is scheduled.
   serviceAvailable=false;
   icon("arrow.clockwise").props.action();render();await wait(20);render();
@@ -128,8 +143,8 @@ test("navigation remains callable during history synchronization and after histo
    if(i<2){fire(1000*(2**i));await wait(20);render();}
   }
   assert.ok(statusHas("点击重试"));assert.equal(scheduled.size,0);
-  btn("下载").props.action();render();assert.ok(statusHas("下载"));
-  btn("设置").props.action();render();assert.ok(statusHas("设置"));
+  selectTab("downloads");assert.ok(statusHas("下载"));
+  selectTab("settings");assert.ok(statusHas("设置"));
   icon("xmark").props.action();assert.equal(native.dismiss,1)
  }finally{
   for(const s of slots)s?.cleanup?.()

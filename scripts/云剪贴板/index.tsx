@@ -1,17 +1,28 @@
-import { AppEvents, List, Section, Navigation, NavigationStack, Script, Picker, VStack, HStack, Spacer, Text, Image, Button, ScrollView, TextField, SecureField, ProgressView, Divider, useState, useEffect, useRef } from "scripting";
+import { AppEvents, List, Section, Navigation, NavigationStack, TabView, Tab, useObservable, Script, Picker, VStack, HStack, Spacer, Text, Image, Button, ScrollView, TextField, SecureField, ProgressView, Divider, useState, useEffect, useRef } from "scripting";
 import { DownloadStore, LocalFile, Source, sameSource, DOWNLOAD_LIMIT } from "./downloads";
 import { Profile, Clip, Favorite, Space, DEFAULT, enc, scope, baseOf, readProfile, save, errorMessage, req, roomQuery, discover, verifyProfile, getJSON, clip, merge, parseFavorite, favoriteMatches, updateExisting, expired, fileProtected, filterClips, fileIcon, AuthError, MissingSpaceError, listSpaces, spaceName, createSpace, updateSpace, deleteSpace, moveClip, mergeFiles } from "./api";
-type Tab="history"|"favorites"|"downloads"|"settings";
+type TabKey="history"|"favorites"|"downloads"|"settings";
 type Kind="all"|"text"|"link"|"file";
 const downloads=new DownloadStore(),LIMIT=DOWNLOAD_LIMIT;
 import { time, bytes, caption, Action, Round, Glyph, Group, SectionTitle, Empty, Field, shortTime, dayLabel } from "./theme";
 import { incoming, HistorySnapshot } from "./history";
 import { sendTextRequest, uploadData, downloadData } from "./transfer";
 import { canApplyImport, inputText, clipboardText } from "./clipboard-draft";
-function DetailScreen({content,error,busy,feedback}:{content:any;error:string;busy:boolean;feedback:any}){return <ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}><VStack alignment="leading" spacing={14} padding={16}>{error?<Text font="footnote" foregroundStyle="systemRed">{error}</Text>:null}{busy?<ProgressView progressViewStyle="circular"/>:null}{content}{feedback}</VStack></ScrollView>;}
+function DetailSheet({content,error,busy,feedback,close}:{content:any;error:string;busy:boolean;feedback:any;close:()=>void}){
+ return <VStack spacing={0} background="systemGroupedBackground" frame={{maxWidth:"infinity",maxHeight:"infinity"}}
+  presentationDetents={["medium","large"]} presentationDragIndicator="visible" presentationCompactAdaptation="sheet" presentationContentInteraction="scroll">
+  <HStack spacing={8} padding={{leading:16,trailing:12,top:16,bottom:8}}><Text font="headline">消息详情</Text><Spacer/><Round icon="xmark" action={close}/></HStack>
+  <ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}><VStack alignment="leading" spacing={12} padding={{leading:16,trailing:16,top:4,bottom:16}} frame={{maxWidth:"infinity",alignment:"leading"}}>{error?<Text font="footnote" foregroundStyle="systemRed">{error}</Text>:null}{busy?<ProgressView progressViewStyle="circular"/>:null}{content}{feedback}</VStack></ScrollView>
+ </VStack>;
+}
 function App(){
  const dismiss=Navigation.useDismiss();
- const [p,setP]=useState<Profile>(()=>readProfile()),[tab,setTab]=useState<Tab>(p.base?"history":"settings");
+ const [p,setP]=useState<Profile>(()=>readProfile());
+ const initialTab:TabKey=p.base?"history":"settings";
+ const tabSelection=useObservable<TabKey>(initialTab);
+ const tab=tabSelection.value??initialTab;
+ function setTab(value:TabKey|((old:TabKey)=>TabKey)){const next=typeof value==="function"?value(tabSelection.value??initialTab):value;tabSelection.setValue(next);}
+ const previousTab=useRef(tab);
  const [base,setBase]=useState(p.base),[key,setKey]=useState(""),[room,setRoom]=useState(p.room);
  const [rows,setRows]=useState<Clip[]>([]),[favorites,setFavorites]=useState<Favorite[]>([]),[rooms,setRooms]=useState<Space[]>([]);
  const [status,setStatus]=useState(p.base?"未连接":"未配置"),[paused,setPaused]=useState(false),[connecting,setConnecting]=useState(false),[online,setOnline]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
@@ -212,13 +223,19 @@ function App(){
 
  function feed(items:{c:Clip;f?:Favorite}[]){const groups:{name:string;items:{c:Clip;f?:Favorite}[]}[]=[];for(const item of items){const label=dayLabel(item.c.timestamp);const last=groups[groups.length-1];if(last&&last.name===label)last.items.push(item);else groups.push({name:label,items:[item]});}
  return groups.map((g,i)=><VStack key={g.name+"-"+i} alignment="leading" spacing={7}><SectionTitle title={g.name}/><Group>{g.items.map((item,j)=><VStack key={item.f?.id||String(item.c.id)} spacing={0}>{j>0?<Divider padding={{leading:12}}/>:null}{row(item.c,item.f)}</VStack>)}</Group></VStack>);}
- function tabButton(t:Tab,icon:string,label:string){return <Button key={t} buttonStyle="borderless" frame={{maxWidth:"infinity",height:52}} action={()=>{if(tab===t)return;setTab(t);setDetail(null);setMoving(null);setQuery("");setKind("all");setRoomPicker(false);setSelecting(false);setSelection([]);setShowCount(20);setNotice("");if(t==="favorites"&&connected.current)void loadFavorites(p,generation.current);if(t==="downloads")void refreshLocal();}}><VStack spacing={3} frame={{maxWidth:"infinity",height:52}} background={tab===t?"tertiarySystemFill":"clear"} clipShape={{type:"rect",cornerRadius:24}}><Image systemName={icon} font="title3" foregroundStyle={tab===t?"systemBlue":"secondaryLabel"}/><Text font="caption2" lineLimit={1} fontWeight={tab===t?"semibold":"regular"} foregroundStyle={tab===t?"systemBlue":"secondaryLabel"}>{label}</Text></VStack></Button>;}
+ // Native tab selection is the single source of truth. This effect resets
+ // transient controls only when the user actually changes tabs, not on sheet dismissal.
+ useEffect(()=>{if(previousTab.current===tab)return;previousTab.current=tab;
+  setDetail(null);setMoving(null);setQuery("");setKind("all");setRoomPicker(false);setSelecting(false);setSelection([]);setShowCount(20);setNotice("");setTargetPicker(false);
+  if(tab==="favorites"&&connected.current)void loadFavorites(p,generation.current);
+  if(tab==="downloads")void refreshLocal();
+ },[tab]);
 
- const title=({history:"云剪贴板",favorites:"收藏",downloads:"下载",settings:"设置"} as Record<Tab,string>)[tab],localSize=localFiles.reduce((n,x)=>n+x.size,0),count=tab==="history"?visible.length:favVisible.length;
- const search=<HStack spacing={9} padding={{leading:13,trailing:10,top:10,bottom:10}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:13}}><Image systemName="magnifyingglass" foregroundStyle="secondaryLabel"/><TextField title="搜索" prompt="搜索当前空间" frame={{maxWidth:"infinity",alignment:"leading"}} value={query} onChanged={v=>{setQuery(inputText(v));setShowCount(20);}}/>{query?<Button buttonStyle="plain" action={()=>setQuery("")}><Image systemName="xmark.circle.fill" foregroundStyle="secondaryLabel"/></Button>:null}</HStack>;
- const filters=<Picker title="消息类型" pickerStyle="segmented" value={kind} onChanged={(value:Kind)=>{setKind(value);setShowCount(20);}}><Text tag="all">全部</Text><Text tag="text">文本</Text><Text tag="link">链接</Text><Text tag="file">文件</Text></Picker>;
+ const title=({history:"云剪贴板",favorites:"收藏",downloads:"下载",settings:"设置"} as Record<TabKey,string>)[tab],localSize=localFiles.reduce((n,x)=>n+x.size,0);
+ const search=()=> <HStack spacing={9} padding={{leading:13,trailing:10,top:10,bottom:10}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:13}}><Image systemName="magnifyingglass" foregroundStyle="secondaryLabel"/><TextField title="搜索" prompt="搜索当前空间" frame={{maxWidth:"infinity",alignment:"leading"}} value={query} onChanged={v=>{setQuery(inputText(v));setShowCount(20);}}/>{query?<Button buttonStyle="plain" action={()=>setQuery("")}><Image systemName="xmark.circle.fill" foregroundStyle="secondaryLabel"/></Button>:null}</HStack>;
+ const filters=()=> <Picker title="消息类型" pickerStyle="segmented" value={kind} onChanged={(value:Kind)=>{setKind(value);setShowCount(20);}}><Text tag="all">全部</Text><Text tag="text">文本</Text><Text tag="link">链接</Text><Text tag="file">文件</Text></Picker>;
 
- const spacePanel=<Group><VStack alignment="leading" spacing={8} padding={12}>
+ const spacePanel=()=> <Group><VStack alignment="leading" spacing={8} padding={12}>
   <HStack><Text font="headline">空间</Text><Spacer/>{canManage?<Round icon="plus" disabled={busy} action={()=>{setSpaceEditing(true);setSpaceForm({id:"",name:"",order:"0"});}}/>:null}{canManage?<Round icon={spaceEditing?"checkmark":"gearshape"} disabled={busy} action={()=>{setSpaceEditing(!spaceEditing);setSpaceForm(null);}}/>:null}</HStack>
   {rooms.map(s=><VStack key={s.id} alignment="leading" spacing={7}>
    <Divider/><Button buttonStyle="borderless" disabled={busy||spaceEditing} action={()=>switchRoom(s.id)} frame={{maxWidth:"infinity",minHeight:44,alignment:"leading"}}><HStack spacing={8}><Image systemName={s.id==="default"?"house":"folder"} foregroundStyle="secondaryLabel"/><Text lineLimit={2}>{s.name}</Text><Spacer/>{s.id===p.room?<Image systemName="checkmark" foregroundStyle="systemBlue"/>:null}</HStack></Button>
@@ -243,33 +260,38 @@ function App(){
  <HStack padding={{leading:4,trailing:4}}><Text font="headline">文件</Text><Spacer/>{localFiles.length>0?<Button title={selecting?"完成":"选择"} disabled={busy} action={()=>{setSelecting(v=>!v);setSelection([]);}}/>:null}</HStack>{selecting?<HStack><Button title={selection.length===localFiles.length?"取消全选":"全选"} action={()=>setSelection(selection.length===localFiles.length?[]:localFiles.map(f=>f.id))}/><Spacer/><Text font="caption" foregroundStyle="secondaryLabel">{selection.length+" 项"}</Text><Button title="删除所选" role="destructive" disabled={busy||!selection.length} action={()=>clearLocal(selection)}/></HStack>:null}{localError?<Text font="footnote" foregroundStyle="systemRed">{localError}</Text>:null}{storageLocked?<Group><VStack alignment="leading" spacing={8} padding={13}>{caption("下载库被占用。如果已关闭其他实例，可恢复异常退出遗留的锁。")}<Action icon="lock.open" title="恢复下载库" disabled={busy} action={recoverLock}/></VStack></Group>:null}{pendingCount>0?<Group><VStack alignment="leading" spacing={8} padding={13}>{caption(pendingCount+" 个未完成下载")}<Action icon="trash" title="清理未完成下载" tone="danger" disabled={busy} action={clearPending}/></VStack></Group>:null}{localFiles.length===0&&!localError?<Empty icon="arrow.down.circle" title="暂无下载" detail="下载的文件可在这里离线打开。"/>:null}</VStack>;
  const downloadRow=(f:LocalFile)=><HStack spacing={10} padding={{top:5,bottom:5}}>{selecting?<Button buttonStyle="borderless" disabled={busy} action={()=>setSelection(old=>old.includes(f.id)?old.filter(id=>id!==f.id):[...old,f.id])}><Image systemName={selection.includes(f.id)?"checkmark.circle.fill":"circle"} font="title2" foregroundStyle={selection.includes(f.id)?"systemBlue":"secondaryLabel"}/></Button>:null}<Button buttonStyle="borderless" disabled={busy||(!selecting&&f.incomplete)} action={()=>{if(selecting)setSelection(old=>old.includes(f.id)?old.filter(id=>id!==f.id):[...old,f.id]);else void openLocal(f);}} frame={{maxWidth:"infinity",alignment:"leading"}}><HStack spacing={10}><Glyph icon={f.incomplete?"exclamationmark.triangle":"doc.fill"}/><VStack alignment="leading" spacing={5} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="subheadline" fontWeight="medium" lineLimit={2}>{f.name}</Text>{caption(bytes(f.size)+" · "+shortTime(f.at/1000))}</VStack></HStack></Button>{!selecting?<Round icon="trash" danger disabled={busy} action={()=>deleteLocal(f)}/>:null}</HStack>;
  const downloadList=<List listStyle="insetGroup" frame={{maxWidth:"infinity",maxHeight:"infinity"}}><Section>{error?<Text font="footnote" foregroundStyle="systemRed">{error}</Text>:null}{busy?<HStack spacing={8}><ProgressView progressViewStyle="circular"/>{caption("正在处理")}</HStack>:null}{downloadSummary}</Section>{localFiles.length?<Section>{localFiles.map(f=><HStack key={f.id} trailingSwipeActions={selecting?undefined:{allowsFullSwipe:false,actions:[<Button title="删除本机" role="destructive" disabled={busy} action={()=>deleteLocal(f)}/>]}}>{downloadRow(f)}</HStack>)}</Section>:null}</List>;
- const content=<VStack alignment="leading" spacing={12} padding={{leading:16,trailing:16,top:6,bottom:16}} frame={{maxWidth:"infinity",alignment:"leading"}}>
- {error?<Group><HStack spacing={8} padding={12}><Image systemName="exclamationmark.circle" foregroundStyle="systemRed"/><Text font="footnote" foregroundStyle="systemRed">{error}</Text><Spacer/>{tab!=="settings"&&tab!=="downloads"?<Button title="设置" action={()=>{setTab("settings");setDetail(null);}}/>:null}</HStack></Group>:null}
+ const tabContent=(pageTab:TabKey)=><VStack alignment="leading" spacing={12} padding={{leading:16,trailing:16,top:6,bottom:16}} frame={{maxWidth:"infinity",alignment:"leading"}}>
+ {error?<Group><HStack spacing={8} padding={12}><Image systemName="exclamationmark.circle" foregroundStyle="systemRed"/><Text font="footnote" foregroundStyle="systemRed">{error}</Text><Spacer/>{pageTab!=="settings"&&pageTab!=="downloads"?<Button title="设置" action={()=>{setTab("settings");setDetail(null);}}/>:null}</HStack></Group>:null}
  {busy?<HStack spacing={8}><ProgressView progressViewStyle="circular"/>{caption("正在处理")}</HStack>:null}
- {(tab==="history"||tab==="favorites"||tab==="settings")&&p.base&&!online?<Group><HStack spacing={9} padding={12}><VStack alignment="leading" spacing={4} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="subheadline" fontWeight="medium">{status}</Text>{caption(connecting?"可继续使用本机功能，或停止连接。":"可检查服务地址及网络后重试。")}</VStack><Button title={connecting?"停止连接":"重试连接"} action={connecting?pauseConnection:reconnect}/></HStack></Group>:null}
- {roomPicker&&(tab==="history"||tab==="favorites")?spacePanel:null}
- {tab==="history"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>
+ {(pageTab==="history"||pageTab==="favorites"||pageTab==="settings")&&p.base&&!online?<Group><HStack spacing={9} padding={12}><VStack alignment="leading" spacing={4} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="subheadline" fontWeight="medium">{status}</Text>{caption(connecting?"可继续使用本机功能，或停止连接。":"可检查服务地址及网络后重试。")}</VStack><Button title={connecting?"停止连接":"重试连接"} action={connecting?pauseConnection:reconnect}/></HStack></Group>:null}
+ {roomPicker&&(pageTab==="history"||pageTab==="favorites")?spacePanel():null}
+ {pageTab==="history"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>
  {composePanel}
- {search}{filters}{feed(visible.slice(0,showCount).map(c=>({c})))}
+ {search()}{filters()}{feed(visible.slice(0,showCount).map(c=>({c})))}
  {visible.length===0?<Empty icon="clipboard" title={query||kind!=="all"?"没有搜索结果":online?"暂无剪贴板":"暂无可用消息"} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"新建文本或发送文件。":"可随时切换页面或重新连接。"} />:null}</VStack>:null}
- {tab==="favorites"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>{search}{filters}{feed(favVisible.slice(0,showCount).map(f=>({c:f.data,f})))}{favVisible.length===0?<Empty icon="star" title={query||kind!=="all"?"没有搜索结果":"暂无收藏"} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"在消息详情中添加收藏。":"连接后同步收藏。"}/>:null}</VStack>:null}
- {(tab==="history"||tab==="favorites")&&count>showCount?<Button title="加载更多" action={()=>setShowCount(v=>v+20)}/>:null}
- {tab==="settings"?<VStack alignment="leading" spacing={18} frame={{maxWidth:"infinity",alignment:"leading"}}>
+ {pageTab==="favorites"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>{search()}{filters()}{feed(favVisible.slice(0,showCount).map(f=>({c:f.data,f})))}{favVisible.length===0?<Empty icon="star" title={query||kind!=="all"?"没有搜索结果":"暂无收藏"} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"在消息详情中添加收藏。":"连接后同步收藏。"}/>:null}</VStack>:null}
+ {(pageTab==="history"||pageTab==="favorites")&&(pageTab==="history"?visible.length:favVisible.length)>showCount?<Button title="加载更多" action={()=>setShowCount(v=>v+20)}/>:null}
+ {pageTab==="settings"?<VStack alignment="leading" spacing={18} frame={{maxWidth:"infinity",alignment:"leading"}}>
  <SectionTitle title="连接"/><Group><Field label="服务地址"><TextField title="HTTP / HTTPS 地址" value={base} onChanged={v=>{setBase(inputText(v));setKey("");}}/></Field><Divider padding={{leading:14}}/><Field label="密码"><SecureField title="密码" value={key} onChanged={v=>setKey(inputText(v))} prompt={status==="需要认证"?"重新输入密码":p.key&&base===p.base?"已保存":"输入服务器密码"}/></Field><VStack padding={13}><Action icon="link" title="保存并连接" tone="primary" disabled={busy} action={updateSettings}/></VStack></Group>
- {spacePanel}
+ {spacePanel()}
  <SectionTitle title="维护"/><Group><Button buttonStyle="plain" disabled={busy} action={()=>operation(async()=>{if(await Dialog.confirm({title:"清除连接",message:"清除本机凭据和未发送草稿，不影响服务器数据。"})){if(!Keychain.remove("cloud-clip.profile")){setError("钥匙串清除失败");return;}const next={base:DEFAULT,key:"",room:"default"};connected.current=false;generation.current++;setOnline(false);setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setSpaceEditing(false);setSpaceForm(null);setDetail(null);clipboardContext.current++;changeDraft("");setPendingFiles([]);selectTarget("default",false);setP(next);setEpoch(v=>v+1);setBase(next.base);setRoom(next.room);setKey("");}})}><HStack padding={14}><Text foregroundStyle="systemRed">清除连接凭据</Text><Spacer/></HStack></Button></Group><Text font="caption2" foregroundStyle="secondaryLabel" frame={{maxWidth:"infinity"}}>{"版本 "+Script.metadata.version}</Text></VStack>:null}
  </VStack>;
  const feedback=notice?<HStack spacing={8} padding={{leading:14,trailing:14,top:8,bottom:8}} frame={{maxWidth:"infinity"}} background="secondarySystemGroupedBackground"><Image systemName="checkmark.circle.fill" foregroundStyle="systemGreen"/><Text font="footnote" foregroundStyle="label" lineLimit={2}>{notice}</Text><Button buttonStyle="plain" action={()=>setNotice("")}><Image systemName="xmark" font="caption" foregroundStyle="secondaryLabel"/></Button></HStack>:null;
- const detailPage=<DetailScreen content={detailContent} error={error} busy={busy} feedback={feedback}/>;
- const page=<VStack spacing={0} background="systemGroupedBackground" navigationBarVisibility="hidden" frame={{maxWidth:"infinity",maxHeight:"infinity"}}>
+ const closeDetail=()=>{setDetail(null);setMoving(null);};
+ const page=<VStack spacing={0} background="systemGroupedBackground" navigationBarVisibility="hidden" frame={{maxWidth:"infinity",maxHeight:"infinity"}}
+  sheet={{isPresented:detail!==null,onChanged:(shown:boolean)=>{if(!shown)closeDetail();},content:detail!==null?<DetailSheet content={detailContent} error={error} busy={busy} feedback={feedback} close={closeDetail}/>:<VStack/>}}>
  <HStack spacing={8} padding={{leading:16,trailing:16,top:6,bottom:8}}>
- {detail?<Round icon="chevron.left" action={()=>{setDetail(null);setMoving(null);}}/>:null}<VStack alignment="leading" spacing={3} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="title2" fontWeight="bold" lineLimit={1}>{detail?"消息详情":title}</Text>{!detail&&(tab==="history"||tab==="favorites")?<Button buttonStyle="borderless" action={()=>setRoomPicker(v=>!v)}><HStack spacing={5}><Image systemName="circle.fill" font="caption2" foregroundStyle={online?"systemGreen":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1}>{spaceName(rooms,p.room)+(online?" · 已连接":"")}</Text><Image systemName="chevron.down" font="caption2" foregroundStyle="secondaryLabel"/></HStack></Button>:null}</VStack>
+ <VStack alignment="leading" spacing={3} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="title2" fontWeight="bold" lineLimit={1}>{title}</Text>{(tab==="history"||tab==="favorites")?<Button buttonStyle="borderless" action={()=>setRoomPicker(v=>!v)}><HStack spacing={5}><Image systemName="circle.fill" font="caption2" foregroundStyle={online?"systemGreen":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1}>{spaceName(rooms,p.room)+(online?" · 已连接":"")}</Text><Image systemName="chevron.down" font="caption2" foregroundStyle="secondaryLabel"/></HStack></Button>:null}</VStack>
  <Round icon={connecting&&tab!=="downloads"?"xmark.circle":"arrow.clockwise"} action={()=>{if(tab==="downloads")void refreshLocal();else if(connecting)pauseConnection();else reconnect();}}/>
  {typeof Script.supportsMinimization==="function"&&Script.supportsMinimization()?<Round icon="minus" action={async()=>{if(!await Script.minimize())setNotice("当前环境无法最小化");}}/>:null}
  <Round icon="xmark" action={()=>{stopConnection.current?.();dismiss();}}/></HStack>
- {detail?detailPage:tab==="downloads"?downloadList:<ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}>{content}</ScrollView>}
  {!detail?feedback:null}
- {!detail?<VStack padding={{leading:16,trailing:16,top:6,bottom:8}} frame={{maxWidth:"infinity"}}><HStack spacing={0} padding={4} frame={{maxWidth:"infinity"}} background="secondarySystemGroupedBackground" clipShape="capsule">{tabButton("history","clipboard","剪贴板")}{tabButton("favorites","star","收藏")}{tabButton("downloads","arrow.down.circle","下载")}{tabButton("settings","gearshape","设置")}</HStack></VStack>:null}
+ <TabView selection={tabSelection} tabBarMinimizeBehavior="never" frame={{maxWidth:"infinity",maxHeight:"infinity"}}>
+  <Tab title="剪贴板" systemImage="clipboard" value="history"><ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}>{tabContent("history")}</ScrollView></Tab>
+  <Tab title="收藏" systemImage="star" value="favorites"><ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}>{tabContent("favorites")}</ScrollView></Tab>
+  <Tab title="下载" systemImage="arrow.down.circle" value="downloads">{downloadList}</Tab>
+  <Tab title="设置" systemImage="gearshape" value="settings"><ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}>{tabContent("settings")}</ScrollView></Tab>
+ </TabView>
  </VStack>;
  return <NavigationStack>{page}</NavigationStack>;
 }
