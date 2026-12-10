@@ -1,5 +1,6 @@
 import type { Train } from "./api"
 import { shiftDate } from "./model"
+import { transferSuggestions } from "./services"
 import { decodeSeats, seatFields, trainFeatures } from "./details"
 
 export type Station = { name: string; code: string; city: string; pinyin?: string; short?: string }
@@ -9,8 +10,8 @@ export type Journey = {
   firstDate: string; secondDate: string; arrivalDate: string;
   transferKind: "sameStation" | "differentStation" | "sameTrain"
 }
-export type TransferPage = { journeys: Journey[]; next: string | null; rejected: number }
-export type TransferResult = { journeys: Journey[]; partial: boolean; rejected: number }
+export type TransferPage = { journeys: Journey[]; next: string | null; rejected: number; suggestedStations:string[] }
+export type TransferResult = { journeys: Journey[]; partial: boolean; rejected: number; suggestedStations:string[] }
 export function parseStationDirectory(text: string): Station[] {
   return text.split("@").flatMap(item => {
     const f = item.split("|")
@@ -55,11 +56,11 @@ function leg(raw: any): Train | null {
   if (!raw || typeof raw !== "object") return null
   const required = ["train_no","station_train_code","from_station_name","to_station_name","from_station_telecode","to_station_telecode","start_time","arrive_time","lishi"]
   if (required.some(k => typeof raw[k] !== "string" || !raw[k])) return null
-  const seats = decodeSeats(Object.fromEntries(seatFields.map(([, ,key])=>[key,raw[key+"_num"]])), raw.yp_info, raw.seat_discount_info)
+  const seats = decodeSeats(Object.fromEntries(seatFields.map(([, ,key])=>[key,raw[key+"_num"]])), raw.yp_info_new ?? raw.yp_info, raw.seat_discount_info)
   return { trainNo: raw.train_no, startCode: raw.start_station_telecode || raw.from_station_telecode,
     endCode: raw.end_station_telecode || raw.to_station_telecode, fromCode: raw.from_station_telecode, toCode: raw.to_station_telecode,
     code: raw.station_train_code, from: raw.from_station_name, to: raw.to_station_name,
-    depart: raw.start_time, arrive: raw.arrive_time, duration: raw.lishi, seats, features: trainFeatures(raw.dw_flag), canBuy: raw.canWebBuy === "N" ? false : raw.canWebBuy === "Y" ? true : undefined }
+    depart: raw.start_time, arrive: raw.arrive_time, duration: raw.lishi, seats, fromNo:raw.from_station_no, toNo:raw.to_station_no, seatTypes:raw.seat_types, features: trainFeatures(raw.dw_flag), canBuy: raw.canWebBuy === "N" ? false : raw.canWebBuy === "Y" ? true : undefined }
 }
 export function parseJourney(raw: any, date: string, from: Place, to: Place, via?: Place): Journey | null {
   if (!raw || !Array.isArray(raw.fullList) || raw.fullList.length !== 2) return null
@@ -88,7 +89,7 @@ export function parseTransferPage(raw: any, date: string, from: Place, to: Place
   if (raw.data.can_query !== "Y" && raw.data.can_query !== "N") throw new Error("12306 中转分页状态异常")
   const next = raw.data.can_query === "Y" ? String(raw.data.result_index ?? "") : null
   if (next !== null && !/^\d+$/.test(next)) throw new Error("12306 中转分页游标异常")
-  return { journeys, next, rejected }
+  return { journeys, next, rejected, suggestedStations:transferSuggestions(raw.data.middleStationList) }
 }
 export type Sort = "总历时" | "出发最早" | "到达最早"
 export function sortJourneys(journeys: Journey[], sort: Sort): Journey[] {

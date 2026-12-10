@@ -43,7 +43,8 @@ export function trainFeatures(raw: unknown): string[] {
   return out
 }
 export function saleTime(raw: unknown): string|undefined {
-  const s=String(raw??"")
+  const value=String(raw??"")
+  const s=/^\d{12}$/.test(value)?value.slice(8):value
   return /^\d{4}$/.test(s)&&Number(s.slice(0,2))<24&&Number(s.slice(2))<60?s.slice(0,2)+":"+s.slice(2):undefined
 }
 export function purchasable(train: Train): boolean {

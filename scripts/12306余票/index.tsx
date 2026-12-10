@@ -3,10 +3,11 @@ import {
   Text, TextField, Button, Image, Spacer, Divider, DatePicker, ProgressView,
   useState, useRef, useObservable, useEffect, type Color, type VirtualNode
 } from "scripting"
-import { searchTickets, searchTransfers, trainStops, getStations, searchTrainCode, queryFullRoute, type Train, type Stop } from "./api"
+import { searchTickets, searchTransfers, trainStops, getStations, searchTrainCode, queryFullRoute, queryStationSale, queryGate, queryDelay, queryFallbackFare, type Train, type Stop } from "./api"
 import { todayChina, shiftDate, dateLabel, pickerDate, pickerDay, hasSeat, seatStatus, matches, arrivalDay } from "./model"
 import { sortJourneys, durationLabel, type Journey, type Sort, type Station } from "./interline"
 import { stationMatches, minimumFare, type TrainMatch } from "./details"
+import type { SaleRow } from "./services"
 
 const accent: Color = "systemBlue"
 const surface: Color = "secondarySystemGroupedBackground"
@@ -17,7 +18,7 @@ type Mode = "direct" | "transfer"
 type Screen = "home" | "results" | "stops"
 type HomeTab = "tickets" | "train" | "station"
 type Query = { from: string; to: string; via: string; date: string }
-type Result = { query: Query; loading: boolean; directError: string; transferError: string; trains: Train[]; connections: Journey[]; partial: boolean; rejected: number }
+type Result = { query: Query; loading: boolean; directError: string; transferError: string; trains: Train[]; connections: Journey[]; partial: boolean; rejected: number; suggestedStations:string[] }
 type Detail = { train: Train; date: string; loading: boolean; error: string; stops: Stop[] }
 type Children = VirtualNode | (VirtualNode | null | undefined | (VirtualNode | null | undefined)[])[]
 const filters = ["全部", "高铁动车", "高铁", "动车", "普速"]
@@ -222,6 +223,19 @@ function App() {
   const [trainError, setTrainError] = useState("")
   const [trainBusy, setTrainBusy] = useState(false)
   const [trainSearched, setTrainSearched] = useState(false)
+  const [serviceStation,setServiceStation]=useState("")
+  const [serviceMode,setServiceMode]=useState("检票口")
+  const [serviceDirection,setServiceDirection]=useState("出发")
+  const [serviceText,setServiceText]=useState("")
+  const [serviceBusy,setServiceBusy]=useState(false)
+  const [saleDate,setSaleDate]=useState(todayChina())
+  const [saleRows,setSaleRows]=useState<SaleRow[]>([])
+  const [saleLabel,setSaleLabel]=useState("")
+  const [saleError,setSaleError]=useState("")
+  const [saleBusy,setSaleBusy]=useState(false)
+  const [fareError,setFareError]=useState("")
+  const [fareBusy,setFareBusy]=useState(false)
+  const servicePending=useRef(false),salePending=useRef(false),farePending=useRef(false)
   const stationPending = useRef(false)
   const routePending = useRef(false)
   const [mode, setMode] = useState<Mode>("direct")
@@ -237,6 +251,36 @@ function App() {
   const [detail, setDetail] = useState<Detail | null>(null)
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
+  async function loadSale() {
+    if(salePending.current)return
+    salePending.current=true;setSaleBusy(true);setSaleRows([]);setSaleError("")
+    const place=stationQuery.trim(),day=saleDate
+    setSaleLabel(place+" · "+day)
+    try {setSaleRows(await queryStationSale(day,place))}
+    catch(e){setSaleError(message(e))}
+    finally{salePending.current=false;setSaleBusy(false)}
+  }
+  async function loadService() {
+    if(servicePending.current)return
+    servicePending.current=true;setServiceBusy(true);setServiceText("")
+    const code=trainCode.trim().toUpperCase(), station=serviceStation.trim(), day=trainDate, mode=serviceMode
+    try {
+      const r=mode==="检票口"?await queryGate(day,code,station):await queryDelay(code,station,serviceDirection==="出发")
+      setServiceText([code,station,mode==="检票口"?day:"当日 "+serviceDirection,r.text].join(" · "))
+    }catch(e){setServiceText(message(e))}
+    finally{servicePending.current=false;setServiceBusy(false)}
+  }
+  async function loadFare() {
+    if(!detail||farePending.current)return
+    const snapshot=detail
+    farePending.current=true;setFareBusy(true);setFareError("")
+    try {
+      const seats=await queryFallbackFare(snapshot.train,snapshot.date)
+      if(!seats.some((s,i)=>s.price!==undefined&&snapshot.train.seats[i]?.price===undefined))setFareError("暂无新增票价")
+      setDetail(old=>old&&old.train.trainNo===snapshot.train.trainNo&&old.train.fromCode===snapshot.train.fromCode&&old.train.toCode===snapshot.train.toCode&&old.date===snapshot.date?{...old,train:{...old.train,seats}}:old)
+    }catch(e){setFareError(message(e))}
+    finally{farePending.current=false;setFareBusy(false)}
+  }
   async function loadDirectory() {
     if(stationPending.current || directory.length) return
     stationPending.current=true;setStationLoading(true);setStationError("")
@@ -282,7 +326,7 @@ function App() {
       setFormError(error); setScreen("home"); return
     }
     pending.current = true; setBusy(true); setFormError("")
-    const initial: Result = { query: snapshot, loading: true, directError: "", transferError: "", trains: [], connections: [], partial: false, rejected: 0 }
+    const initial: Result = { query: snapshot, loading: true, directError: "", transferError: "", trains: [], connections: [], partial: false, rejected: 0, suggestedStations: [] }
     setResult(initial); setMode("direct"); setScreen("results")
     let next = initial
     try {
@@ -293,16 +337,16 @@ function App() {
       setResult(next)
       try {
         const transfers = await searchTransfers(snapshot.date, snapshot.from, snapshot.to, snapshot.via)
-        next = { ...next, connections: transfers.journeys, partial: transfers.partial, rejected: transfers.rejected }
+        next = { ...next, connections: transfers.journeys, partial: transfers.partial, rejected: transfers.rejected, suggestedStations:transfers.suggestedStations }
       } catch (e) { next = { ...next, transferError: message(e) } }
       setResult({ ...next, loading: false })
     } finally { pending.current = false; setBusy(false) }
   }
   async function openStops(train: Train, travelDate: string) {
-    if (pending.current) return
+    if (pending.current || farePending.current) return
     pending.current = true; setBusy(true)
     const initial: Detail = { train, date: travelDate, loading: true, error: "", stops: [] }
-    setDetail(initial); setScreen("stops")
+    setFareError("");setDetail(initial); setScreen("stops")
     try {
       const stops = await trainStops(train, travelDate)
       setDetail({ ...initial, loading: false, stops })
@@ -361,13 +405,21 @@ function App() {
         <ScrollView scrollIndicator="hidden" frame={{maxHeight:"infinity"}}>
           <VStack alignment="leading" spacing={14} padding={16} frame={{maxWidth:660}}>
             <Card>
-              <StationField title="车次号" value={trainCode} change={v=>{if(routePending.current)return;setTrainCode(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
-              <Divider/><DateControl date={trainDate} change={v=>{if(routePending.current)return;setTrainDate(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
+              <StationField title="车次号" value={trainCode} change={v=>{if(routePending.current||servicePending.current)return;setServiceText("");setTrainCode(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
+              <Divider/><DateControl date={trainDate} change={v=>{if(routePending.current||servicePending.current)return;setServiceText("");setTrainDate(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
               <Action title="查询完整时刻表" loading={trainBusy} disabled={!trainCode.trim()} action={()=>void searchCode()}/>
             </Card>
             {trainError ? <Status icon="exclamationmark.triangle" title="查询失败" detail={trainError} retry={()=>void searchCode()}/> : null}
             {trainSearched&&!trainMatches.length&&!trainBusy ? <Status icon="tram" title="未找到该车次"/> : null}
             {trainMatches.length>1 ? <Card>{trainMatches.map(t=><Button key={t.no} disabled={trainBusy} action={()=>void loadRoute(t,trainDate)} buttonStyle="plain"><HStack frame={{minHeight:44}}><Text fontWeight="semibold">{t.code}</Text><Spacer/><Text font="caption">{t.from+" → "+t.to}</Text><Icon name="chevron.right"/></HStack></Button>)}</Card> : null}
+            <Card>
+              <SectionTitle title="乘车信息"/><ChoiceBar values={["检票口","正晚点"]} value={serviceMode} change={v=>{if(servicePending.current)return;setServiceMode(v);setServiceText("")}}/>
+              <StationField title="具体乘车站" value={serviceStation} change={v=>{if(!servicePending.current){setServiceStation(v);setServiceText("")}}}/>
+              {serviceMode==="正晚点"?<ChoiceBar values={["出发","到达"]} value={serviceDirection} change={v=>{if(!servicePending.current){setServiceDirection(v);setServiceText("")}}}/>:null}
+              <Action title={"查询"+serviceMode} disabled={!trainCode.trim()||!serviceStation.trim()} loading={serviceBusy} action={()=>void loadService()}/>
+              {serviceText?<Text font="subheadline" frame={wide}>{serviceText}</Text>:null}
+              <Text font="caption" foregroundStyle={muted}>正晚点仅查询当日；检票口使用上方乘车日期。若官网要求验证码，请在铁路12306查询。</Text>
+            </Card>
             {route ? <Card>
               <Text font="title2" fontWeight="bold">{route.train.code}</Text><Text foregroundStyle={muted}>{route.date+" · "+route.train.from+" → "+route.train.to}</Text>
               <Divider/>
@@ -381,7 +433,13 @@ function App() {
       <Tab title="车站" systemImage="building.2" value="station">
         <ScrollView scrollIndicator="hidden" frame={{maxHeight:"infinity"}}>
           <LazyVStack spacing={10} padding={16} frame={{maxWidth:660}}>
-            <Card><StationField title="城市、车站、拼音或代码" value={stationQuery} change={v=>{setStationQuery(v);void loadDirectory()}}/><Text font="caption" foregroundStyle={muted}>{directory.length ? "已加载 "+directory.length+" 个车站" : "查询 12306 车站目录"}</Text></Card>
+            <Card><StationField title="城市、车站、拼音或代码" value={stationQuery} change={v=>{if(salePending.current)return;setSaleRows([]);setSaleLabel("");setSaleError("");setStationQuery(v);void loadDirectory()}}/><Text font="caption" foregroundStyle={muted}>{directory.length ? "已加载 "+directory.length+" 个车站" : "查询 12306 车站目录"}</Text></Card>
+            <Card><SectionTitle title="车站起售时间"/><DateControl date={saleDate} change={v=>{if(!salePending.current){setSaleDate(v);setSaleRows([]);setSaleError("")}}}/><Action title="查询起售时间" disabled={!stationQuery.trim()} loading={saleBusy} action={()=>void loadSale()}/>
+              {saleLabel&&saleRows.length?<Text font="caption" foregroundStyle={muted}>{saleLabel}</Text>:null}
+              {saleError?<Text foregroundStyle="systemRed" font="caption">{saleError}</Text>:null}
+              {saleRows.map(s=><HStack key={s.code} frame={{minHeight:32}}><Text>{s.name}</Text><Spacer/><Text fontWeight="semibold" foregroundStyle={s.time?accent:muted}>{s.time??"暂无"}</Text></HStack>)}
+              {saleLabel&&!saleBusy&&!saleError&&!saleRows.length?<Text font="caption" foregroundStyle={muted}>暂无起售时间数据</Text>:null}
+            </Card>
             {stationLoading?<Status icon="clock" title="正在加载车站" loading/>:null}
             {stationError?<Status icon="exclamationmark.triangle" title="加载失败" detail={stationError} retry={()=>void loadDirectory()}/>:null}
             {suggestions.slice(0,80).map(s=><Card key={s.code}><HStack><VStack alignment="leading" spacing={5} frame={wide}><Text font="headline">{s.name}</Text><Text font="caption" foregroundStyle={muted}>{[s.city,s.pinyin,s.code].filter(Boolean).join(" · ")}</Text></VStack><Button title="出发" action={()=>{setFrom(s.name+"站");setHomeTab("tickets")}}/><Button title="到达" action={()=>{setTo(s.name+"站");setHomeTab("tickets")}}/></HStack></Card>)}
@@ -415,6 +473,7 @@ function App() {
         </VStack>
         <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
           <LazyVStack spacing={10} padding={{ horizontal: 16, bottom: 24 }} frame={{ maxWidth: 660 }}>
+            {mode==="transfer"&&result.suggestedStations.length?<Card><Text font="subheadline" fontWeight="semibold">12306 推荐中转地</Text><Text font="caption" foregroundStyle={muted}>选择后按指定中转地重新查询</Text>{result.suggestedStations.slice(0,12).map(s=><Button key={s} disabled={busy} buttonStyle="plain" action={()=>{setVia(s);void query({...q,via:s})}}><HStack frame={{minHeight:36}}><Text>{s}</Text><Spacer/><Icon name="chevron.right"/></HStack></Button>)}</Card>:null}
             {result.loading ? <Status icon="clock" title="正在查询" detail="正在连接 12306，请稍候。" loading /> : null}
             {resultError ? <Status icon="exclamationmark.triangle" title="查询失败" detail={resultError} retry={busy ? undefined : () => { void query(q) }} /> : null}
             {!result.loading && !resultError && (mode === "direct" ? trains.length === 0 : connections.length === 0) ?
@@ -427,6 +486,7 @@ function App() {
       </VStack> : null}
       {screen === "stops" && detail ? <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
         <VStack alignment="leading" spacing={12} padding={{ horizontal: 16, bottom: 24 }} frame={{ maxWidth: 660 }}>
+          {detail.train.seats.length?<Card><SectionTitle title="席别与票价"/><SeatGrid train={detail.train}/>{detail.train.seats.some(s=>s.price===undefined)?<Action title="补查票价" loading={fareBusy} disabled={busy||!detail.train.fromNo||!detail.train.toNo||!detail.train.seatTypes} action={()=>void loadFare()}/>:null}{fareError?<Text font="caption" foregroundStyle={muted}>{fareError}</Text>:null}</Card>:null}
           {detail.loading ? <Status icon="clock" title="正在获取经停站" loading /> : detail.error ?
             <Status icon="exclamationmark.triangle" title="经停站查询失败" detail={detail.error} retry={busy ? undefined : () => { void openStops(detail.train, detail.date) }} /> :
             detail.stops.length ? <StopsCard detail={detail} /> : <Status icon="tram" title="暂无经停站数据" />}

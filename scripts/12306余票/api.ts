@@ -1,8 +1,9 @@
 import { fetch } from "scripting"
+import { parseSaleRows, parseCityStations, checkChallenge, parseGate, parseDelay, mergeFallbackPrices, type SaleRow, type ServiceResult } from "./services"
 import { decodeSeats, seatFields, trainFeatures, saleTime, parseTrainSearch, parseRoute, type Seat, type TrainMatch } from "./details"
 import { parseStationDirectory, resolvePlace, parseTransferPath, parseTransferPage, type Station, type TransferResult } from "./interline"
 
-export type Train = { trainNo: string; fromCode?: string; toCode?: string; startCode: string; endCode: string; code: string; from: string; to: string; depart: string; arrive: string; duration: string; seats: Seat[]; canBuy?: boolean; saleTime?: string; saleStatus?: string; waitlist?: boolean; features?: string[] }
+export type Train = { trainNo: string; fromCode?: string; toCode?: string; startCode: string; endCode: string; code: string; from: string; to: string; depart: string; arrive: string; duration: string; seats: Seat[]; fromNo?: string; toNo?: string; seatTypes?: string; canBuy?: boolean; saleTime?: string; saleStatus?: string; waitlist?: boolean; features?: string[] }
 const BASE = "https://kyfw.12306.cn"
 const HEADERS = { "Accept": "application/json,text/html,*/*", "Referer": BASE + "/otn/leftTicket/init" }
 let sessionCookie = ""
@@ -50,8 +51,9 @@ export function parseTickets(raw: unknown, stations: Record<string,string>): Tra
       trainNo: f[2], fromCode: f[6], toCode: f[7], startCode: f[4], endCode: f[5], code: f[3], from: map[f[6]] || reverse[f[6]] || f[6],
       to: map[f[7]] || reverse[f[7]] || f[7],
       depart: f[8], arrive: f[9], duration: f[10],
-      seats: decodeSeats(Object.fromEntries(seatFields.map(([,index,key])=>[key,f[index]])), f[12], f[54]),
-      canBuy: f[11] === "Y" ? true : f[11] === "N" ? false : undefined,
+      seats: decodeSeats(Object.fromEntries(seatFields.map(([,index,key])=>[key,f[index]])), f[39], f[54]),
+      fromNo:f[16], toNo:f[17], seatTypes:f[35],
+      canBuy: f[11] === "Y" ? true : f[11] === "N" || f[11] === "IS_TIME_NOT_BUY" ? false : undefined,
       saleStatus: f[1] && f[1] !== "预订" ? f[1] : undefined, saleTime: saleTime(f[55]),
       waitlist: f[37] === "1" ? true : f[37] === "0" ? false : undefined, features: trainFeatures(f[46])
     } as Train
@@ -121,7 +123,7 @@ export async function searchTransfers(date: string, from: string, to: string, mi
   await get(BASE + "/otn/leftTicket/init")
   const init = await get(BASE + "/otn/lcQuery/init", { "Accept-Language": "zh-CN,zh;q=0.9" })
   const path = parseTransferPath(init)
-  const result: TransferResult = { journeys: [], partial: false, rejected: 0 }
+  const result: TransferResult = { journeys: [], partial: false, rejected: 0, suggestedStations: [] }
   let cursor: string | null = "0"
   const visited = new Set<string>(), keys = new Set<string>()
   for (let page = 0; cursor !== null && page < 4; page++) {
@@ -139,6 +141,7 @@ export async function searchTransfers(date: string, from: string, to: string, mi
         if (!keys.has(key)) { keys.add(key); result.journeys.push(j) }
       }
       result.rejected += parsed.rejected
+      result.suggestedStations = [...new Set([...result.suggestedStations,...parsed.suggestedStations])].slice(0,40)
       cursor = parsed.next
     } catch (e) {
       if (!result.journeys.length) throw e
@@ -161,4 +164,62 @@ export async function queryFullRoute(date:string, trainNo:string):Promise<Stop[]
   await get(BASE+"/otn/leftTicket/init")
   const response=await get(BASE+"/otn/queryTrainInfo/query?leftTicketDTO.train_no="+encodeURIComponent(trainNo)+"&leftTicketDTO.train_date="+encodeURIComponent(date)+"&rand_code=")
   return parseRoute(JSON.parse(response))
+}
+
+const WEBSITE = "https://www.12306.cn/index/"
+const WEB_API = WEBSITE+"otn/"
+async function postJson(url:string, params:Record<string,string>, referer:string, origin:string):Promise<any> {
+  const response=await fetch(url,{method:"POST",headers:{
+    "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded; charset=UTF-8",
+    "Referer":referer,"Origin":origin,"X-Requested-With":"XMLHttpRequest",...(origin===BASE&&sessionCookie?{Cookie:sessionCookie}:{})
+  },body:Object.entries(params).map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&")})
+  if(!response.ok)throw Error("12306 HTTP "+response.status)
+  const text=await response.text()
+  if(/^\s*</.test(text))throw Error("12306 返回验证页面，请使用官网查询")
+  return JSON.parse(text)
+}
+let saleCache:{at:number;raw:any}|null=null
+export async function queryStationSale(date:string,input:string):Promise<SaleRow[]> {
+  validateDate(date)
+  const directory=await getStations(),place=resolvePlace(directory,input)
+  let names:SaleRow[]
+  if(place.codes.length===1)names=[{code:place.code,name:directory.find(x=>x.code===place.code)?.name??place.name}]
+  else names=parseCityStations(await postJson(WEB_API+"index12306/queryScSname",{station_telecode:place.code},WEBSITE,"https://www.12306.cn"))
+  if(!saleCache||Date.now()-saleCache.at>3600000) {
+    const raw=await postJson(WEB_API+"index12306/queryAllCacheSaleTime",{},WEBSITE,"https://www.12306.cn")
+    if(raw?.status!==true||!Array.isArray(raw.data))throw Error("12306 起售时间返回异常")
+    saleCache={at:Date.now(),raw}
+  }
+  return parseSaleRows(saleCache.raw,names,date)
+}
+function validCode(code:string):string {
+  const v=code.trim().toUpperCase()
+  if(!/^[A-Z]?\d{1,5}$/.test(v))throw Error("请输入完整车次号，例如 G1234")
+  return v
+}
+async function exactStation(input:string):Promise<Station> {
+  const stations=await getStations(),name=input.trim().replace(/站$/,"").replace(/\s+/g,"")
+  const found=stations.find(s=>s.code===name.toUpperCase()||s.name.replace(/\s+/g,"")===name)
+  if(!found)throw Error("请输入具体乘车站，不是城市名称")
+  return found
+}
+export async function queryGate(date:string,code:string,input:string):Promise<ServiceResult> {
+  validateDate(date)
+  const station=await exactStation(input), train=validCode(code), ref=WEBSITE+"view/infos/ticket_check.html"
+  checkChallenge(await postJson(WEB_API+"slide/checkSlide",{},ref,"https://www.12306.cn"))
+  return parseGate(await postJson(WEB_API+"index12306/queryTicketCheck",{trainDate:date,station_train_code:train,from_station_telecode:station.code},ref,"https://www.12306.cn"))
+}
+export async function queryDelay(code:string,input:string,departure:boolean):Promise<ServiceResult> {
+  const station=await exactStation(input), train=validCode(code), ref=BASE+"/otn/zwdch/init"
+  await get(ref)
+  checkChallenge(await postJson(BASE+"/otn/slide/checkSlide",{},ref,BASE))
+  return parseDelay(await postJson(BASE+"/otn/zwdch/query",{cxlx:departure?"1":"0",cz:station.name,cc:train,czEn:encodeURIComponent(station.name).replace(/%/g,"-"),randCode:""},ref,BASE))
+}
+export async function queryFallbackFare(train:Train,date:string):Promise<Seat[]> {
+  validateDate(date)
+  if(!train.fromNo||!train.toNo||!train.seatTypes)throw Error("该车次未返回完整票价查询参数")
+  await get(BASE+"/otn/leftTicket/init")
+  const params={train_no:train.trainNo,from_station_no:train.fromNo,to_station_no:train.toNo,seat_types:train.seatTypes,train_date:date}
+  const text=await get(BASE+"/otn/leftTicket/queryTicketPrice?"+Object.entries(params).map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&"))
+  return mergeFallbackPrices(train,JSON.parse(text))
 }
