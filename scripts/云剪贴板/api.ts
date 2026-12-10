@@ -1,7 +1,8 @@
 export type Profile={base:string;key:string;room:string};
 export type Clip={id:number;type:"text"|"file";room?:string;timestamp?:number;content?:string;name?:string;size?:number;cache?:string;expire?:number};
 export type Favorite={id:string;type:string;content:string;createTime:number;data:Clip};
-export type Room={name:string;messageCount:number;deviceCount:number};
+export type Space={id:string;name:string;pinned:boolean;order:number};
+export type SpaceList={spaces:Space[];canManage:boolean};
 export const DEFAULT="", enc=encodeURIComponent;
 export const scope=(s:string)=>s||"default";
 export const baseOf=(s:string)=>{const v=s.trim().replace(/\/+$/,"");if(!/^https?:\/\/[a-zA-Z0-9.\-:\[\]]+(?:\/[a-zA-Z0-9._~-]+)*$/.test(v)||v.includes(".."))throw Error("请输入有效 HTTP 或 HTTPS 服务地址");return v;};
@@ -14,11 +15,27 @@ export async function req(p:Profile,path:string,method="GET",body?:string|FormDa
  if(!p.base)throw Error("请先配置服务地址");
  const headers:Record<string,string>={"Accept":"application/json"};if(p.key)headers.Authorization="Bearer "+p.key;if(contentType)headers["Content-Type"]=contentType;
  let r;try{r=await fetch(p.base+path,{method,headers,body,timeout,allowInsecureRequest:p.base.startsWith("http:"),shouldAllowRedirect:async()=>false});}catch{throw Error("网络请求失败，请检查服务地址与局域网连接");}
- if(r.status===401||r.status===403)throw new AuthError("认证失败或没有房间权限（HTTP "+r.status+"）");if(!r.ok)throw new HttpError(r.status);return r;
+ if(r.status===401||r.status===403)throw new AuthError("认证失败或没有空间权限（HTTP "+r.status+"）");if(!r.ok)throw new HttpError(r.status);return r;
 }
 export const roomQuery=(room:string)=>"?room="+enc(scope(room));
 export async function discover(p:Profile){const j=await(await req(p,"/server"+roomQuery(p.room)+"&batch=1")).json();if(j?.auth&&!p.key)throw new AuthError("服务器要求密码，请在设置中输入");const expected=p.base.replace(/^http/,"ws")+"/push";if(typeof j?.server!=="string"||j.server.split("?")[0]!==expected)throw Error("服务器返回了不同的 WebSocket 地址；请检查反向代理配置");return {url:expected+"?batch=1&room="+enc(scope(p.room))+(p.key?"&auth="+enc(p.key):""),roomList:j?.config?.server?.roomList!==false};}
-export async function verifyProfile(p:Profile){const info=await discover(p);await req(p,"/favorites"+roomQuery(p.room));return info;}
+export async function listSpaces(p:Profile):Promise<SpaceList>{
+ const j=await(await req(p,"/spaces")).json();
+ if(!Array.isArray(j?.spaces)||typeof j.canManage!=="boolean")throw Error("空间列表格式异常，请使用 Cloud Clip v1.2.4 或兼容服务");
+ const seen=new Set<string>(),spaces:Space[]=[];
+ for(const raw of j.spaces){if(!raw||typeof raw.id!=="string"||!raw.id||typeof raw.name!=="string"||!raw.name||seen.has(raw.id))throw Error("空间标识无效");seen.add(raw.id);spaces.push({id:raw.id,name:raw.name,pinned:raw.pinned===true,order:Number.isSafeInteger(raw.order)?raw.order:0});}
+ return {spaces,canManage:j.canManage};
+}
+export function spaceName(spaces:Space[],id:string){return spaces.find(s=>s.id===scope(id))?.name||(scope(id)==="default"?"默认空间":"原空间不可用");}
+export class MissingSpaceError extends Error{constructor(){super("当前空间已删除或不可访问，请选择可用空间");}}
+export async function verifyProfile(p:Profile){const catalog=await listSpaces(p);if(!catalog.spaces.some(s=>s.id===scope(p.room)))throw new MissingSpaceError();const info=await discover(p);await req(p,"/favorites"+roomQuery(p.room));return {...info,...catalog};}
+async function spaceMutation(p:Profile,path:string,method:string,body?:object){const result=await(await req(p,path,method,body===undefined?undefined:JSON.stringify(body),body===undefined?undefined:"application/json")).json();if(result?.status!=="success")throw Error("未确认空间操作完成，请刷新核对");return result;}
+export function createSpace(p:Profile,name:string){const value=name.trim();if(!value||Array.from(value).length>80)throw Error("请输入 1 至 80 个字符的空间名称");return spaceMutation(p,"/spaces","POST",{name:value});}
+export function updateSpace(p:Profile,id:string,change:{name?:string;pinned?:boolean;order?:number}){if(!id||id==="default")throw Error("默认空间受保护");if(change.name!==undefined&&(!change.name.trim()||Array.from(change.name.trim()).length>80))throw Error("空间名称无效");if(change.order!==undefined&&(!Number.isInteger(change.order)||change.order<0||change.order>1000000))throw Error("排序必须是 0 至 1000000 的整数");return spaceMutation(p,"/spaces","PATCH",{id,...change,...(change.name!==undefined?{name:change.name.trim()}:{})});}
+export function deleteSpace(p:Profile,id:string){if(!id||id==="default")throw Error("默认空间不可删除");return spaceMutation(p,"/spaces?id="+enc(id),"DELETE");}
+export function moveClip(p:Profile,c:Clip,to:string){const from=scope(c.room||p.room);if(!Number.isSafeInteger(c.id)||c.id<=0||!to||from===to)throw Error("移动目标无效");return spaceMutation(p,"/spaces/move","POST",{id:c.id,from,to});}
+export function mergeFiles(rows:Clip[],favorites:Favorite[]){return merge(rows.filter(c=>c.type==="file"),favorites.filter(f=>f.data.type==="file").map(f=>f.data));}
+
 export function clip(v:any):Clip|null{if(!v||!Number.isSafeInteger(v.id)||!["text","file"].includes(v.type))return null;if(typeof v.room!=="string"||!Number.isFinite(v.timestamp)||v.timestamp<0)return null;if(v.type==="text"&&v.content!==undefined&&typeof v.content!=="string")return null;if(v.type==="file"&&(typeof v.name!=="string"||typeof v.cache!=="string"||!Number.isSafeInteger(v.size)||v.size<0))return null;return {id:v.id,type:v.type,room:scope(v.room),timestamp:v.timestamp,content:v.type==="text"?(v.content||""):undefined,name:v.type==="file"?v.name:undefined,cache:v.type==="file"?v.cache:undefined,size:v.type==="file"?v.size:undefined,expire:Number.isFinite(v.expire)?v.expire:undefined};}
 export function merge(old:Clip[],v:any[]){const m=new Map(old.map(x=>[x.id,x]));for(const x of v){const c=clip(x);if(c)m.set(c.id,c);}return Array.from(m.values()).sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)||b.id-a.id);}
 export function parseFavorite(v:any):Favorite|null{const c=clip(v?.data);if(!c||typeof v.id!=="string"||!v.id)return null;return {id:v.id,type:c.type,content:typeof v.content==="string"?v.content:"",createTime:Number.isFinite(v.createTime)?v.createTime:0,data:c};}

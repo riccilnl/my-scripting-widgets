@@ -1,8 +1,8 @@
 {
   "name": "云剪贴板",
-  "version": "0.5.2",
-  "description": "Cloud Clipboard 原生客户端 · 按需下载与本机存储清理",
-  "icon": "clipboard.fill",
+  "version": "0.6.0",
+  "description": "Cloud Clip v1.2.4 原生客户端 · 空间、收藏、文件与本机下载",
+  "icon": "cloud.fill",
   "color": "rgba(0, 122, 255, 1.00)",
   "runInApp": true,
   "intentInputTypes": [],
@@ -11,8 +11,8 @@
     "en": "Cloud Clipboard"
   },
   "localizedDescriptions": {
-    "zh": "实时剪贴板、文件传输、收藏与房间",
-    "en": "Realtime clipboard, files, favorites and rooms"
+    "zh": "空间管理、实时剪贴板、文件传输、收藏与本机下载",
+    "en": "Spaces, realtime clipboard, files, favorites and local downloads"
   },
   "entry": "index.tsx",
   "remoteResource": {

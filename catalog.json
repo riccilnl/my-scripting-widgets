@@ -260,14 +260,14 @@
     {
       "id": "云剪贴板",
       "file": "云剪贴板.scripting",
-      "sha": "356a8a0b001ef619969a0cbb61a4af15d2da2e81",
-      "size": 22841,
+      "sha": "eaa5e17a31bcb3b91001c7085b6a4c9d1ee6521f",
+      "size": 26157,
       "meta": {
         "name": "云剪贴板",
         "title": "云剪贴板",
-        "description": "实时剪贴板、文件传输、收藏与房间",
-        "version": "0.5.2",
-        "icon": "clipboard.fill",
+        "description": "空间管理、实时剪贴板、文件传输、收藏与本机下载",
+        "version": "0.6.0",
+        "icon": "cloud.fill",
         "changelog": "",
         "aliases": [
           "云剪贴板"
