@@ -5,7 +5,7 @@ const Module=require("node:module"),path=require("node:path")
 test("navigation remains callable during history synchronization and after history arrives",async()=>{
  const bundle=process.env.CLOUD_CLIP_UI_BUNDLE
  assert.ok(bundle,"Set CLOUD_CLIP_UI_BUNDLE to an esbuild CommonJS bundle of index.tsx")
- const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree
+ const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree,serviceAvailable=true,stallHealth=false
  const node=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children||[]}})
  global.React={createElement:node,Fragment:"Fragment"}
  global.FileManager={appGroupDocumentsDirectory:"/fixture",isLink:async()=>false,exists:async()=>false}
@@ -13,7 +13,11 @@ test("navigation remains callable during history synchronization and after histo
  global.Pasteboard={changeCount:Promise.resolve(0),getString:async()=>null,getURL:async()=>null}
  global.Dialog={confirm:async()=>false,alert:async()=>{}}
  const catalog={spaces:[{id:"default",name:"默认空间",pinned:false,order:0},{id:"s2",name:"开发",pinned:false,order:1}],canManage:true}
- global.fetch=async(url)=>({status:200,ok:true,json:async()=>new URL(url).pathname==="/spaces"?catalog:new URL(url).pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]})
+ global.fetch=async(url,options)=>{
+ const pathname=new URL(url).pathname;
+ if(stallHealth&&pathname==="/health")return new Promise(()=>{});
+ return {status:200,ok:true,json:async()=>pathname==="/health"?{status:serviceAvailable?"healthy":"unhealthy",upgradePending:false}:pathname==="/ready"?{status:"ready"}:pathname==="/spaces"?catalog:pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]}
+ }
  global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
  const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.1"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
   AppEvents:{scenePhase:{addListener(){},removeListener(){}}},
@@ -30,7 +34,14 @@ test("navigation remains callable during history synchronization and after histo
  function label(v){return (v.children||[]).flatMap(x=>typeof x==="object"?[label(x)]:[String(x)]).join("")}
  function btn(text){const b=all(tree,x=>x.type==="Button"&&(x.props.title===text||label(x)===text))[0];assert.ok(b,"missing button "+text);assert.notEqual(b.props.disabled,true);return b}
  function icon(name){const b=all(tree,x=>x.type==="Button"&&all(x.children,y=>y.type==="Image"&&y.props.systemName===name).length)[0];assert.ok(b,"missing icon "+name);assert.notEqual(b.props.disabled,true);return b}
- const wait=ms=>new Promise(r=>setTimeout(r,ms))
+ // Keep real event-loop yields, but expose multi-second deadlines to the test.
+ const realSetTimeout=global.setTimeout,realClearTimeout=global.clearTimeout,scheduled=new Map();
+ let timerId=-1;
+ global.setTimeout=(fn,ms,...args)=>{if(ms<1000)return realSetTimeout(fn,ms,...args);const id=timerId--;scheduled.set(id,{fn:()=>fn(...args),ms});return id};
+ global.clearTimeout=id=>{if(typeof id==="number"&&id<0)scheduled.delete(id);else realClearTimeout(id)};
+ function fire(ms){const entry=[...scheduled].find(([,v])=>v.ms===ms);assert.ok(entry,"missing deadline "+ms);scheduled.delete(entry[0]);entry[1].fn()}
+ function statusHas(text){return all(tree,x=>x.type==="Text"&&label(x).includes(text)).length>0}
+ const wait=ms=>new Promise(r=>realSetTimeout(r,ms))
  const emit=(s,event,data)=>s.onmessage(JSON.stringify({event,data}))
  try{
   require(path.resolve(bundle));assert.ok(app)
@@ -43,11 +54,12 @@ test("navigation remains callable during history synchronization and after histo
   }
   await icon("minus").props.action();assert.equal(native.minimize,1)
   // Refresh while handshake is pending, then prove stale old events do not populate the feed.
-  icon("arrow.clockwise").props.action();render();await wait(30);render();assert.equal(sockets.length,2);assert.equal(first.closed,true)
+  btn("停止连接").props.action();render();assert.ok(statusHas("已停止连接"));assert.equal(first.closed,true)
+  btn("重试连接").props.action();render();await wait(30);render();assert.equal(sockets.length,2)
   const current=sockets[1];current.onopen()
   emit(first,"receiveMulti",[{id:999,type:"text",room:"default",timestamp:1,content:"STALE"}]);emit(first,"config",{})
   const data=Array.from({length:70},(_,i)=>({id:i+1,type:"text",room:"default",timestamp:1700000000+i,content:"fixture-"+(i+1)}))
-  emit(current,"receiveMulti",data);emit(current,"config",{})
+  emit(current,"receiveMulti",data);current.onmessage({toRawString:()=>JSON.stringify({event:"config",data:{}})})
   // Native callback must not perform an immediate UI update.
   assert.equal(dirty,false)
   await wait(60);render()
@@ -59,9 +71,36 @@ test("navigation remains callable during history synchronization and after histo
   const message=all(tree,x=>x.type==="Button"&&label(x).includes("fixture-70"))[0];assert.ok(message);message.props.action();render()
   assert.ok(all(tree,x=>x.type==="Text"&&label(x)==="消息详情").length)
   icon("chevron.left").props.action();render();assert.ok(btn("剪贴板"))
+  // Failed readiness must not open another WebSocket; stop while retry is scheduled.
+  serviceAvailable=false;
+  icon("arrow.clockwise").props.action();render();await wait(20);render();
+  assert.equal(sockets.length,2);assert.ok(statusHas("连接失败"));
+  btn("停止连接").props.action();render();assert.ok(statusHas("已停止连接"));assert.equal(scheduled.size,0);
+  // A native request which never settles is bounded by the overall deadline.
+  serviceAvailable=true;stallHealth=true;
+  btn("重试连接").props.action();render();await wait(20);render();fire(8000);render();
+  assert.ok(statusHas("服务可用性检查超时"));assert.equal(sockets.length,2);
+  btn("停止连接").props.action();render();stallHealth=false;
+  // Connection that never fires onopen has its own five-second deadline.
+  btn("重试连接").props.action();render();await wait(20);render();
+  const unopened=sockets.at(-1);fire(5000);render();
+  assert.ok(statusHas("实时连接超时"));assert.equal(unopened.closed,true);
+  btn("停止连接").props.action();render();assert.equal(scheduled.size,0);
+  // Socket connects but the server never delivers config. Exhaust all retries.
+  btn("重试连接").props.action();render();await wait(20);render();
+  for(let i=0;i<3;i++){
+   const pending=sockets.at(-1);pending.onopen();await wait(10);render();
+   const sync=[...scheduled].find(([,v])=>v.ms>10000&&v.ms<=12000);
+   assert.ok(sync,"history deadline");scheduled.delete(sync[0]);sync[1].fn();render();
+   assert.ok(statusHas("历史同步超时"));assert.equal(pending.closed,true);
+   if(i<2){fire(1000*(2**i));await wait(20);render();}
+  }
+  assert.ok(statusHas("点击重试"));assert.equal(scheduled.size,0);
+  btn("下载").props.action();render();assert.ok(statusHas("下载"));
+  btn("设置").props.action();render();assert.ok(statusHas("设置"));
   icon("xmark").props.action();assert.equal(native.dismiss,1)
  }finally{
   for(const s of slots)s?.cleanup?.()
-  Module._load=load
+  Module._load=load;global.setTimeout=realSetTimeout;global.clearTimeout=realClearTimeout
  }
 })

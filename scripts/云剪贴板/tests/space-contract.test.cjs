@@ -2,8 +2,8 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const api=require(process.env.CLOUD_CLIP_API_BUNDLE)
 const p={base:'http://fixture.invalid',key:'',room:'default'}
-let calls=[],answer
-global.fetch=async (url,options)=>{calls.push({path:url.slice(p.base.length),method:options.method,body:options.body&&JSON.parse(options.body)});return new Response(JSON.stringify(answer),{status:200})}
+let calls=[],answer,health={status:"healthy",upgradePending:false},readiness={status:"ready"}
+global.fetch=async (url,options)=>{calls.push({path:url.slice(p.base.length),method:options.method,body:options.body&&JSON.parse(options.body)});return new Response(JSON.stringify(url.endsWith("/health")?health:url.endsWith("/ready")?readiness:answer),{status:200})}
 test('spaces use stable IDs and permissions, not display names',async()=>{
  answer={spaces:[{id:'default',name:'默认空间'},{id:'s-1',name:'开发',pinned:true,order:7}],canManage:true}
  const j=await api.listSpaces(p)
@@ -26,5 +26,19 @@ test('file filter merges favorite-only files and deduplicates history',()=>{
 })
 test('deleted space never verifies into a different space',async()=>{
  answer={spaces:[{id:'default',name:'默认空间'}],canManage:true}
- const n=calls.length;await assert.rejects(api.verifyProfile({...p,room:'deleted'}),api.MissingSpaceError);assert.equal(calls.length,n+1)
+ const n=calls.length;await assert.rejects(api.verifyProfile({...p,room:'deleted'}),api.MissingSpaceError);assert.equal(calls.length,n+3)
+})
+
+test("health and readiness must pass before authenticating or opening a socket",async()=>{
+ const n=calls.length;health={status:"healthy",upgradePending:true};
+ await assert.rejects(api.verifyProfile(p),/尚未就绪或正在升级/);
+ assert.deepEqual(calls.slice(n).map(x=>x.path).sort(),["/health","/ready"]);
+ health={status:"healthy",upgradePending:false};readiness={status:"not_ready"};
+ await assert.rejects(api.checkService(p),/尚未就绪/);
+ readiness={status:"ready"};
+})
+test("deadline bounds a stalled body, even if native request never resolves",async()=>{
+ let aborted=false;
+ await assert.rejects(api.bounded(()=>new Promise(()=>{}),10,"测试",()=>aborted=true),api.ConnectionTimeout);
+ assert.equal(aborted,true);
 })

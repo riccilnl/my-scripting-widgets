@@ -1,6 +1,6 @@
 import { AppEvents, List, Section, Navigation, NavigationStack, Script, Picker, VStack, HStack, Spacer, Text, Image, Button, ScrollView, TextField, SecureField, ProgressView, Divider, useState, useEffect, useRef } from "scripting";
 import { DownloadStore, LocalFile, Source, sameSource, DOWNLOAD_LIMIT } from "./downloads";
-import { Profile, Clip, Favorite, Space, DEFAULT, enc, scope, baseOf, readProfile, save, errorMessage, req, roomQuery, discover, verifyProfile, clip, merge, parseFavorite, favoriteMatches, updateExisting, expired, fileProtected, filterClips, fileIcon, AuthError, MissingSpaceError, listSpaces, spaceName, createSpace, updateSpace, deleteSpace, moveClip, mergeFiles } from "./api";
+import { Profile, Clip, Favorite, Space, DEFAULT, enc, scope, baseOf, readProfile, save, errorMessage, req, roomQuery, discover, verifyProfile, getJSON, clip, merge, parseFavorite, favoriteMatches, updateExisting, expired, fileProtected, filterClips, fileIcon, AuthError, MissingSpaceError, listSpaces, spaceName, createSpace, updateSpace, deleteSpace, moveClip, mergeFiles } from "./api";
 type Tab="history"|"favorites"|"downloads"|"settings";
 type Kind="all"|"text"|"link"|"file";
 const downloads=new DownloadStore(),LIMIT=DOWNLOAD_LIMIT;
@@ -14,8 +14,9 @@ function App(){
  const [p,setP]=useState<Profile>(()=>readProfile()),[tab,setTab]=useState<Tab>(p.base?"history":"settings");
  const [base,setBase]=useState(p.base),[key,setKey]=useState(""),[room,setRoom]=useState(p.room);
  const [rows,setRows]=useState<Clip[]>([]),[favorites,setFavorites]=useState<Favorite[]>([]),[rooms,setRooms]=useState<Space[]>([]);
- const [status,setStatus]=useState(p.base?"未连接":"未配置"),[online,setOnline]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [status,setStatus]=useState(p.base?"未连接":"未配置"),[paused,setPaused]=useState(false),[connecting,setConnecting]=useState(false),[online,setOnline]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [detail,setDetail]=useState<{id:number;favoriteId?:string}|null>(null),[draft,setDraft]=useState(""),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[epoch,setEpoch]=useState(0),[showCount,setShowCount]=useState(20);
+ const stopConnection=useRef<(()=>void)|null>(null);
  const active=useRef(false),lock=useRef(false),generation=useRef(0),favRequest=useRef(0),localRequest=useRef(0),context=useRef(""),connected=useRef(false),draftVersion=useRef(0);
  const [kind,setKind]=useState<Kind>("all"),[roomPicker,setRoomPicker]=useState(false),[selecting,setSelecting]=useState(false),[selection,setSelection]=useState<string[]>([]);
  const [canManage,setCanManage]=useState(false),[spaceEditing,setSpaceEditing]=useState(false),[spaceForm,setSpaceForm]=useState<{id:string;name:string;order:string}|null>(null);
@@ -44,7 +45,7 @@ function App(){
  const sourceFor=(c:Clip):Source=>({base:p.base,room:scope(c.room||p.room),cache:c.cache||"",name:c.name||"",size:c.size});
  const cached=(c:Clip)=>localFiles.find(x=>!x.incomplete&&sameSource(x.source,sourceFor(c)));
  async function refreshLocal(){const seq=++localRequest.current;try{const list=await downloads.list();const pending=await downloads.pendingStages();const locked=await downloads.locked();if(active.current&&seq===localRequest.current){setLocalFiles(list);setSelection(old=>old.filter(id=>list.some(x=>x.id===id)));setPendingCount(pending);setStorageLocked(locked);setLocalError("");}}catch(e){if(active.current&&seq===localRequest.current)setLocalError("本机下载目录读取失败："+errorMessage(e));}}
- async function loadFavorites(profile:Profile,g:number){const seq=++favRequest.current;const valid=()=>g===generation.current&&active.current&&seq===favRequest.current;try{const j=await(await req(profile,"/favorites"+roomQuery(profile.room))).json();if(!Array.isArray(j))throw Error("收藏格式异常");const list:Favorite[]=[];for(const raw of j){const f=parseFavorite(raw);if(f&&scope(f.data.room||"")===scope(profile.room))list.push(f);}if(valid())setFavorites(list.sort((a,b)=>(b.data.timestamp||0)-(a.data.timestamp||0)||b.data.id-a.data.id));}catch(e){if(valid())setError("收藏读取失败："+errorMessage(e));}}
+ async function loadFavorites(profile:Profile,g:number){const seq=++favRequest.current;const valid=()=>g===generation.current&&active.current&&seq===favRequest.current;try{const j=await getJSON(profile,"/favorites"+roomQuery(profile.room));if(!Array.isArray(j))throw Error("收藏格式异常");const list:Favorite[]=[];for(const raw of j){const f=parseFavorite(raw);if(f&&scope(f.data.room||"")===scope(profile.room))list.push(f);}if(valid())setFavorites(list.sort((a,b)=>(b.data.timestamp||0)-(a.data.timestamp||0)||b.data.id-a.data.id));}catch(e){if(valid())setError("收藏读取失败："+errorMessage(e));}}
  async function loadRooms(profile:Profile,g:number){
   const seq=++spacesRequest.current;const valid=()=>active.current&&g===generation.current&&seq===spacesRequest.current;
   try{const j=await listSpaces(profile);if(!valid())return;spacesRef.current=j.spaces;setRooms(j.spaces);setCanManage(j.canManage);
@@ -59,47 +60,84 @@ function App(){
  useEffect(()=>{active.current=true;const timer=setTimeout(()=>{if(active.current)void refreshLocal();},0);return()=>{clearTimeout(timer);active.current=false;generation.current++;};},[]);
  useEffect(()=>{historyVisible.current=tab==="history"&&!detail;if(!historyVisible.current)return;let background=false;const listener=(phase:"active"|"inactive"|"background")=>{if(phase==="background")background=true;else if(phase==="active"&&background){background=false;void importClipboard();if(p.base)void loadRooms(p,generation.current);}};const timer=setTimeout(()=>{void importClipboard();},0);try{AppEvents.scenePhase.addListener(listener);}catch{}return()=>{clearTimeout(timer);historyVisible.current=false;clipboardContext.current++;try{AppEvents.scenePhase.removeListener(listener);}catch{}};},[tab,detail!==null,p.base,p.room,p.key]);
  useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(""),1800);return()=>clearTimeout(timer);},[notice]);
+ function pauseConnection(){stopConnection.current?.();setPaused(true);connected.current=false;setOnline(false);setConnecting(false);setStatus("已停止连接");setError("");}
+ function reconnect(){stopConnection.current?.();setPaused(false);setEpoch(v=>v+1);}
  useEffect(()=>{
-  if(!p.base){connected.current=false;setOnline(false);setStatus("未配置");return;}
-  const g=++generation.current;let stopped=false,ws:WebSocket|undefined,timer:ReturnType<typeof setTimeout>|undefined,heartbeat:ReturnType<typeof setInterval>|undefined,deadline:ReturnType<typeof setTimeout>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined;let retries=0,buffer:Clip[]=[],discardSocketEvents:(()=>void)|undefined;
-  const valid=()=>!stopped&&active.current&&g===generation.current;
-  function offline(){connected.current=false;setOnline(false);}
-  function authRequired(){stopped=true;generation.current++;offline();clear();buffer=[];snapshot.clear();favRequest.current++;const old=ws;ws=undefined;if(old)try{old.close(1000);}catch{}setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setDetail(null);setSpaceEditing(false);setSpaceForm(null);setMoving(null);setStatus("需要认证");setError("访问权限已失效，请重新输入密码");setTab(t=>t==="downloads"?t:"settings");}
-  const snapshot=new HistorySnapshot();
-  const clear=()=>{discardSocketEvents?.();discardSocketEvents=undefined;if(timer!==undefined)clearTimeout(timer);if(deadline!==undefined)clearTimeout(deadline);if(heartbeat!==undefined)clearInterval(heartbeat);if(flushTimer!==undefined)clearTimeout(flushTimer);timer=deadline=flushTimer=undefined;heartbeat=undefined;};
-  const flush=()=>{if(flushTimer!==undefined)clearTimeout(flushTimer);flushTimer=undefined;if(valid()&&buffer.length){const b=buffer;buffer=[];setRows(old=>merge(old,b));}};
-  const retry=()=>{if(!valid()||timer!==undefined)return;offline();setStatus("连接中断 · 自动重连");const delay=Math.min(30000,1000*Math.pow(2,Math.min(retries++,5)));timer=setTimeout(()=>{timer=undefined;void connect();},delay);};
-  async function connect(){
-   if(!valid())return;clear();buffer=[];if(ws){try{ws.close(1000);}catch{}ws=undefined;}
-   setStatus("正在连接");offline();setError("");snapshot.clear();
-   try{
-    const info=await verifyProfile(p);if(!valid())return;spacesRequest.current++;spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);const socket=new WebSocket(info.url);ws=socket;
-    const current=()=>valid()&&ws===socket;let ready=false;
-    const events:string[]=[];let eventTimer:ReturnType<typeof setTimeout>|undefined;
-    const discardEvents=()=>{events.length=0;if(eventTimer!==undefined){clearTimeout(eventTimer);eventTimer=undefined;}};
-    discardSocketEvents=discardEvents;
-    const failed=()=>{if(!current())return;ws=undefined;discardEvents();favRequest.current++;clear();buffer=[];snapshot.clear();try{socket.close(1000);}catch{}retry();};
-    deadline=setTimeout(()=>{if(current()){setError("连接超时，请检查密码或网络");failed();}},15000);
-    socket.onopen=()=>{setTimeout(()=>{if(!current()||ready)return;setStatus("正在同步历史");heartbeat=setInterval(()=>{if(current())try{socket.send("");}catch{failed();}},25000);},0);};
-    function handleMessage(raw:string){if(!current())return;try{const {event,data}=JSON.parse(raw);
-      if(event==="forbidden"){authRequired();return;}
-      if(event==="receive"||event==="receiveMulti"){const messages=incoming(data,event==="receiveMulti",p.room);if(!ready){snapshot.receive(messages);}else{buffer.push(...messages);if(flushTimer===undefined)flushTimer=setTimeout(flush,75);}}
-      else if(event==="config"){const first=!ready;const initial=first?snapshot.finish():null;snapshot.clear();ready=true;if(deadline!==undefined)clearTimeout(deadline);deadline=undefined;retries=0;connected.current=true;setOnline(true);setStatus("已连接");setError("");if(initial)setRows(initial);if(heartbeat===undefined)heartbeat=setInterval(()=>{if(current())try{socket.send("");}catch{failed();}},25000);if(first){void loadFavorites(p,g);void loadRooms(p,g);}}
-      else if(event==="revoke"){const id=Number(data?.id);if(!ready)snapshot.revoke(id);else{flush();setRows(old=>old.filter(x=>x.id!==id));}}
-      else if(event==="clearAll"){buffer=[];snapshot.clear();if(ready)setRows([]);}
-      else if(event==="update"){if(!ready)snapshot.update(data);else{flush();setRows(old=>updateExisting(old,data));}}
-      else if(event==="favoritesChanged"&&ready){void loadFavorites(p,g);}
-      else if(event==="spacesChanged"){void loadRooms(p,g);}
-      else if(event==="spaceDeleted"){buffer=[];snapshot.clear();offline();setRows([]);setFavorites([]);setDetail(null);setRoomPicker(true);void loadRooms(p,g);}
-    }catch{if(current())setError("收到无法解析的同步消息");}}
-    function drainEvents(){eventTimer=undefined;if(!current()){discardEvents();return;}for(let n=0;n<8&&events.length&&current();n++){const raw=events.shift();if(raw!==undefined)handleMessage(raw);}if(events.length&&current())eventTimer=setTimeout(drainEvents,0);}
-    socket.onmessage=raw=>{if(!current()||typeof raw!=="string")return;if(events.length>=512){setTimeout(failed,0);return;}events.push(raw);if(eventTimer===undefined)eventTimer=setTimeout(drainEvents,0);};
-    socket.onerror=()=>{setTimeout(()=>{if(current()){setError(ready?"实时连接中断":"实时连接失败，请检查密码");failed();}},0);};socket.onclose=()=>{setTimeout(()=>{if(current())failed();},0);};
-   }catch(e){if(!valid())return;setError(errorMessage(e));setStatus("连接失败");if(e instanceof AuthError){authRequired();return;}if(e instanceof MissingSpaceError){setRoomPicker(true);void loadRooms(p,g);return;}retry();}
+  if(!p.base||paused){connected.current=false;setOnline(false);setConnecting(false);setStatus(p.base?"已停止连接":"未配置");return;}
+  const g=++generation.current;let stopped=false,retries=0,attempt=0;
+  let ws:WebSocket|undefined,controller:AbortController|undefined,retryTimer:ReturnType<typeof setTimeout>|undefined,deadline:ReturnType<typeof setTimeout>|undefined,heartbeat:ReturnType<typeof setInterval>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined,eventTimer:ReturnType<typeof setTimeout>|undefined;
+  let buffer:Clip[]=[],events:(string|Data)[]=[];
+  const snapshot=new HistorySnapshot(),valid=()=>!stopped&&active.current&&g===generation.current;
+  function clearAttempt(){
+   attempt++;controller?.abort();controller=undefined;
+   if(deadline!==undefined)clearTimeout(deadline);
+   if(heartbeat!==undefined)clearInterval(heartbeat);
+   if(flushTimer!==undefined)clearTimeout(flushTimer);
+   if(eventTimer!==undefined)clearTimeout(eventTimer);
+   deadline=flushTimer=eventTimer=undefined;heartbeat=undefined;events=[];buffer=[];snapshot.clear();
+   const old=ws;ws=undefined;if(old)try{old.close(1000);}catch{}
   }
-  const nextContext=JSON.stringify([p.base,p.key,p.room]);if(context.current!==nextContext){context.current=nextContext;setRows([]);setFavorites([]);setDetail(null);setShowCount(20);setNotice("");}const startTimer=setTimeout(()=>{void connect();},0);
-  return()=>{clearTimeout(startTimer);stopped=true;connected.current=false;clear();buffer=[];snapshot.clear();const old=ws;ws=undefined;if(old)try{old.close(1000);}catch{}};
- },[p.base,p.key,p.room,epoch]);
+  function stop(){if(stopped)return;stopped=true;if(generation.current===g){generation.current++;connected.current=false;}clearAttempt();if(retryTimer!==undefined)clearTimeout(retryTimer);retryTimer=undefined;}
+  stopConnection.current=stop;
+  function offline(){connected.current=false;setOnline(false);}
+  function authRequired(){stop();offline();setConnecting(false);favRequest.current++;spacesRequest.current++;setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setDetail(null);setSpaceEditing(false);setSpaceForm(null);setMoving(null);setStatus("需要认证");setError("访问权限已失效，请重新输入密码");setTab(t=>t==="downloads"?t:"settings");}
+  function fail(reason:string){
+   if(!valid())return;clearAttempt();favRequest.current++;spacesRequest.current++;offline();setError(reason);
+   if(retries>=2){setConnecting(false);setStatus("连接失败 · 点击重试");return;}
+   const delay=1000*Math.pow(2,retries++);setConnecting(true);setStatus("连接失败 · "+delay/1000+" 秒后重试");
+   retryTimer=setTimeout(()=>{retryTimer=undefined;void connect();},delay);
+  }
+  async function connect(){
+   if(!valid())return;clearAttempt();const id=attempt;const current=()=>valid()&&id===attempt;
+   const ctl=new AbortController();controller=ctl;
+   const started=Date.now();let phase="服务可用性检查",ready=false,received=0;
+   offline();setConnecting(true);setStatus("正在检查服务");setError("");
+   function arm(ms:number){if(deadline!==undefined)clearTimeout(deadline);deadline=setTimeout(()=>{if(current())fail(phase+"超时"+(phase==="历史同步"?"（已收到 "+received+" 条，未收到同步完成事件）":""));},Math.max(1,Math.min(ms,20000-(Date.now()-started))));}
+   // The deadline exists before any HTTP request, including body parsing.
+   arm(8000);
+   try{
+    const info=await verifyProfile(p,ctl.signal);if(!current())return;spacesRequest.current++;spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);
+    phase="实时连接";setStatus("正在连接");arm(5000);
+    const socket=new WebSocket(info.url);ws=socket;
+    const owns=()=>current()&&ws===socket;
+    function flush(){flushTimer=undefined;if(owns()&&buffer.length){const b=buffer;buffer=[];setRows(old=>merge(old,b));}}
+    socket.onopen=()=>{setTimeout(()=>{if(!owns()||ready||phase==="历史同步")return;phase="历史同步";setStatus("正在同步历史");arm(12000);},0);};
+    function handleMessage(raw:string){
+     if(!owns())return;
+     const {event,data}=JSON.parse(raw);
+     if(event==="forbidden"){authRequired();return;}
+     if(event==="receive"||event==="receiveMulti"){
+      const messages=incoming(data,event==="receiveMulti",p.room);
+      if(!ready){received+=messages.length;snapshot.receive(messages);}else{buffer.push(...messages);if(flushTimer===undefined)flushTimer=setTimeout(flush,75);}
+     }else if(event==="config"&&!ready){
+      const initial=snapshot.finish();snapshot.clear();ready=true;if(deadline!==undefined)clearTimeout(deadline);deadline=undefined;retries=0;connected.current=true;
+      setRows(initial);setOnline(true);setConnecting(false);setStatus("已连接");setError("");
+      heartbeat=setInterval(()=>{if(owns())try{socket.send("");}catch{fail("实时连接中断");}},25000);
+      void loadFavorites(p,g);void loadRooms(p,g);
+     }else if(event==="revoke"){const id=Number(data?.id);if(!ready)snapshot.revoke(id);else{if(flushTimer!==undefined)clearTimeout(flushTimer);flush();setRows(old=>old.filter(x=>x.id!==id));}}
+     else if(event==="clearAll"){buffer=[];snapshot.clear();if(ready)setRows([]);}
+     else if(event==="update"){if(!ready)snapshot.update(data);else{if(flushTimer!==undefined)clearTimeout(flushTimer);flush();setRows(old=>updateExisting(old,data));}}
+     else if(event==="favoritesChanged"&&ready){void loadFavorites(p,g);}
+     else if(event==="spacesChanged"&&ready){void loadRooms(p,g);}
+     else if(event==="spaceDeleted"){clearAttempt();offline();setConnecting(false);setRows([]);setFavorites([]);setDetail(null);setRoomPicker(true);setStatus("空间不可用");void loadRooms(p,g);}
+    }
+    function drainEvents(){eventTimer=undefined;if(!owns())return;try{
+      for(let n=0;n<8&&events.length&&owns();n++){const raw=events.shift();if(raw===undefined)continue;const text=typeof raw==="string"?raw:raw.toRawString();if(typeof text!=="string")throw Error("无效事件");handleMessage(text);}
+     }catch{if(owns())fail("历史或实时消息解析失败");return;}
+     if(events.length&&owns())eventTimer=setTimeout(drainEvents,0);
+    }
+    socket.onmessage=raw=>{if(!owns())return;if(events.length>=512){setTimeout(()=>{if(owns())fail("同步消息队列过载");},0);return;}events.push(raw);if(eventTimer===undefined)eventTimer=setTimeout(drainEvents,0);};
+    socket.onerror=()=>{setTimeout(()=>{if(owns())fail(ready?"实时连接中断":phase+"失败");},0);};
+    socket.onclose=()=>{setTimeout(()=>{if(owns())fail(ready?"实时连接已关闭":phase+"时连接关闭");},0);};
+   }catch(e){if(!current())return;if(e instanceof AuthError){authRequired();return;}
+    if(e instanceof MissingSpaceError){clearAttempt();offline();setConnecting(false);setStatus("空间不可用");setError(errorMessage(e));setRoomPicker(true);void loadRooms(p,g);return;}
+    fail(phase+"失败："+errorMessage(e));
+   }
+  }
+  const nextContext=JSON.stringify([p.base,p.key,p.room]);if(context.current!==nextContext){context.current=nextContext;setRows([]);setFavorites([]);setDetail(null);setShowCount(20);setNotice("");}
+  const startTimer=setTimeout(()=>{void connect();},0);
+  return()=>{clearTimeout(startTimer);stop();if(stopConnection.current===stop)stopConnection.current=null;};
+ },[p.base,p.key,p.room,epoch,paused]);
  async function operation(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(active.current)setError(errorMessage(e));}finally{lock.current=false;if(active.current){setBusy(false);if(tab==="downloads")void refreshLocal();}}}
  async function admitProfile(next:Profile){
   const accountChanged=next.base!==p.base||next.key!==p.key,changed=accountChanged||next.room!==p.room;
@@ -113,9 +151,9 @@ function App(){
  }
  async function updateSettings(){await operation(async()=>{const b=baseOf(base),k=key||(b===p.base?p.key:"");if(b.startsWith("http:")&&!(await Dialog.confirm({title:"未加密的内网连接",message:"HTTP 和 WebSocket 会明文传输密码及剪贴板内容，仅在可信局域网使用。",confirmLabel:"连接",cancelLabel:"取消"})))return;
   const next={base:b,key:k,room:b===p.base?scope(room):"default"};const catalog=await listSpaces(next);if(!catalog.spaces.some(x=>x.id===next.room)){if(!catalog.spaces.length)throw Error("没有可访问的空间");next.room=catalog.spaces.find(x=>x.id==="default")?.id||catalog.spaces[0].id;}
-  if(!await admitProfile(next))return;setRoom(next.room);setKey("");setTab("history");setEpoch(v=>v+1);
+  if(!await admitProfile(next))return;setRoom(next.room);setKey("");setTab("history");reconnect();
  });}
- async function switchRoom(value:string){await operation(async()=>{const next={...p,room:scope(value)};if(!await admitProfile(next))return;setRoom(next.room);setBase(next.base);setKey("");setRoomPicker(false);setSpaceEditing(false);setSpaceForm(null);if(next.room===p.room&&!connected.current)setEpoch(v=>v+1);setTab("history");});}
+ async function switchRoom(value:string){await operation(async()=>{const next={...p,room:scope(value)};if(!await admitProfile(next))return;setRoom(next.room);setBase(next.base);setKey("");setRoomPicker(false);setSpaceEditing(false);setSpaceForm(null);if(!connected.current||paused)reconnect();setTab("history");});}
  async function sendText(){await operation(async()=>{
   if(!connected.current)throw Error("连接尚未就绪");if(!draftValue.current.trim()&&!attachmentsRef.current.length)throw Error("请输入文本或添加文件");
   const dest=targetRef.current,rev=draftVersion.current,g=generation.current,value=draftValue.current,files=[...attachmentsRef.current],profile={...p,room:dest};let done=0,textConfirmed=false;
@@ -203,12 +241,13 @@ function App(){
  {error?<Group><HStack spacing={8} padding={12}><Image systemName="exclamationmark.circle" foregroundStyle="systemRed"/><Text font="footnote" foregroundStyle="systemRed">{error}</Text><Spacer/>{tab!=="settings"&&tab!=="downloads"?<Button title="设置" action={()=>{setTab("settings");setDetail(null);}}/>:null}</HStack></Group>:null}
  {notice?<HStack spacing={7} padding={{leading:4,trailing:4}}><Image systemName="checkmark.circle.fill" foregroundStyle="systemGreen"/><Text font="footnote" foregroundStyle="secondaryLabel">{notice}</Text><Spacer/><Button buttonStyle="plain" action={()=>setNotice("")}><Image systemName="xmark" font="caption" foregroundStyle="secondaryLabel"/></Button></HStack>:null}
  {busy?<HStack spacing={8}><ProgressView progressViewStyle="circular"/>{caption("正在处理")}</HStack>:null}
+ {(tab==="history"||tab==="favorites"||tab==="settings")&&p.base&&!online?<Group><HStack spacing={9} padding={12}><VStack alignment="leading" spacing={4} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="subheadline" fontWeight="medium">{status}</Text>{caption(connecting?"可继续使用本机功能，或停止连接。":"可检查服务地址及网络后重试。")}</VStack><Button title={connecting?"停止连接":"重试连接"} action={connecting?pauseConnection:reconnect}/></HStack></Group>:null}
  {roomPicker&&(tab==="history"||tab==="favorites")?spacePanel:null}
  {tab==="history"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>
  {composePanel}
  {search}{filters}{feed(visible.slice(0,showCount).map(c=>({c})))}
  {visible.length===0?<Empty icon="clipboard" title={query||kind!=="all"?"没有搜索结果":online?"暂无剪贴板":status} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"新建文本或发送文件。":"可随时切换页面或重新连接。"} />:null}</VStack>:null}
- {tab==="favorites"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>{search}{filters}{feed(favVisible.slice(0,showCount).map(f=>({c:f.data,f})))}{favVisible.length===0?<Empty icon="star" title={query||kind!=="all"?"没有搜索结果":online?"暂无收藏":"等待连接"} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"在消息详情中添加收藏。":"连接后同步收藏。"}/>:null}</VStack>:null}
+ {tab==="favorites"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>{search}{filters}{feed(favVisible.slice(0,showCount).map(f=>({c:f.data,f})))}{favVisible.length===0?<Empty icon="star" title={query||kind!=="all"?"没有搜索结果":online?"暂无收藏":status} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"在消息详情中添加收藏。":"连接后同步收藏。"}/>:null}</VStack>:null}
  {(tab==="history"||tab==="favorites")&&count>showCount?<Button title="加载更多" action={()=>setShowCount(v=>v+20)}/>:null}
  {tab==="settings"?<VStack alignment="leading" spacing={18} frame={{maxWidth:"infinity",alignment:"leading"}}>
  <SectionTitle title="连接"/><Group><Field label="服务地址"><TextField title="HTTP / HTTPS 地址" value={base} onChanged={v=>{setBase(v);setKey("");}}/></Field><Divider padding={{leading:14}}/><Field label="密码"><SecureField title="密码" value={key} onChanged={setKey} prompt={status==="需要认证"?"重新输入密码":p.key&&base===p.base?"已保存":"输入服务器密码"}/></Field><VStack padding={13}><Action icon="link" title="保存并连接" tone="primary" disabled={busy} action={updateSettings}/></VStack></Group>
@@ -220,9 +259,9 @@ function App(){
  const page=<VStack spacing={0} background="systemGroupedBackground" navigationBarVisibility="hidden" frame={{maxWidth:"infinity",maxHeight:"infinity"}}>
  <HStack spacing={8} padding={{leading:16,trailing:16,top:6,bottom:8}}>
  {detail?<Round icon="chevron.left" action={()=>{setDetail(null);setMoving(null);}}/>:null}<VStack alignment="leading" spacing={3} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="title2" fontWeight="bold">{detail?"消息详情":title}</Text>{!detail&&(tab==="history"||tab==="favorites")?<Button buttonStyle="borderless" action={()=>setRoomPicker(v=>!v)}><HStack spacing={5}><Image systemName="circle.fill" font="caption2" foregroundStyle={online?"systemGreen":"secondaryLabel"}/><Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1}>{spaceName(rooms,p.room)+(online?"":" · "+status)}</Text><Image systemName="chevron.down" font="caption2" foregroundStyle="secondaryLabel"/></HStack></Button>:null}</VStack>
- <Round icon="arrow.clockwise" action={()=>{if(tab==="downloads")void refreshLocal();else setEpoch(v=>v+1);}}/>
+ <Round icon={connecting&&tab!=="downloads"?"xmark.circle":"arrow.clockwise"} action={()=>{if(tab==="downloads")void refreshLocal();else if(connecting)pauseConnection();else reconnect();}}/>
  {typeof Script.supportsMinimization==="function"&&Script.supportsMinimization()?<Round icon="minus" action={async()=>{if(!await Script.minimize())setNotice("当前环境无法最小化");}}/>:null}
- <Round icon="xmark" action={()=>dismiss()}/></HStack>
+ <Round icon="xmark" action={()=>{stopConnection.current?.();dismiss();}}/></HStack>
  {detail?detailPage:tab==="downloads"?downloadList:<ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}>{content}</ScrollView>}
  {!detail?feedback:null}
  {!detail?<VStack padding={{top:6,bottom:8}} frame={{maxWidth:"infinity"}}><HStack spacing={0} padding={4} background="secondarySystemGroupedBackground" clipShape="capsule">{tabButton("history","clipboard","剪贴板")}{tabButton("favorites","star","收藏")}{tabButton("downloads","arrow.down.circle","下载")}{tabButton("settings","gearshape","设置")}</HStack></VStack>:null}
