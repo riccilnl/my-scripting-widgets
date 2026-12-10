@@ -32,7 +32,7 @@ export function hasSeat(train: Train): boolean {
 }
 export function matches(train: Train, type: string): boolean {
   const code = train.code.toUpperCase()
-  return type === "全部" || type === "高铁" && /^G/.test(code) ||
+  return type === "全部" || type === "高铁动车" && /^[GCD]/.test(code) || type === "高铁" && /^G/.test(code) ||
     type === "动车" && /^D/.test(code) || type === "城际" && /^C/.test(code) ||
     type === "普速" && !/^[GCD]/.test(code)
 }
