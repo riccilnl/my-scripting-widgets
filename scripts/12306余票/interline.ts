@@ -1,6 +1,6 @@
 import type { Train } from "./api"
 import { shiftDate } from "./model"
-import { transferSuggestions } from "./services"
+import { transferSuggestions, type TransferSuggestion } from "./services"
 import { decodeSeats, seatFields, trainFeatures } from "./details"
 
 export type Station = { name: string; code: string; city: string; pinyin?: string; short?: string }
@@ -10,8 +10,8 @@ export type Journey = {
   firstDate: string; secondDate: string; arrivalDate: string;
   transferKind: "sameStation" | "differentStation" | "sameTrain"
 }
-export type TransferPage = { journeys: Journey[]; next: string | null; rejected: number; suggestedStations:string[] }
-export type TransferResult = { journeys: Journey[]; partial: boolean; rejected: number; suggestedStations:string[] }
+export type TransferPage = { journeys: Journey[]; next: string | null; rejected: number; suggestedStations:TransferSuggestion[] }
+export type TransferResult = { journeys: Journey[]; partial: boolean; rejected: number; suggestedStations:TransferSuggestion[] }
 export function parseStationDirectory(text: string): Station[] {
   return text.split("@").flatMap(item => {
     const f = item.split("|")
@@ -25,7 +25,9 @@ export function resolvePlace(stations: Station[], input: string): Place {
   if (byCode) return { code: byCode.code, name: byCode.name, codes: [byCode.code] }
   const explicitStation = raw.endsWith("站")
   const name = raw.replace(/站$/, "")
-  const exact = stations.find(s => s.name.replace(/\s+/g, "") === name)
+  const exactMatches = stations.filter(s => s.name.replace(/\s+/g, "") === name)
+  if (exactMatches.length > 1) throw new Error("车站名称存在重名，请使用车站代码："+exactMatches.map(s=>s.name+" "+s.code).join("、"))
+  const exact = exactMatches[0]
   const city = stations.filter(s => s.city.replace(/\s+/g, "") === name)
   if (!explicitStation && city.length && exact) return { code: exact.code, name, codes: [...new Set([exact.code, ...city.map(s => s.code)])] }
   if (exact) return { code: exact.code, name, codes: [exact.code] }
@@ -56,7 +58,7 @@ function leg(raw: any): Train | null {
   if (!raw || typeof raw !== "object") return null
   const required = ["train_no","station_train_code","from_station_name","to_station_name","from_station_telecode","to_station_telecode","start_time","arrive_time","lishi"]
   if (required.some(k => typeof raw[k] !== "string" || !raw[k])) return null
-  const seats = decodeSeats(Object.fromEntries(seatFields.map(([, ,key])=>[key,raw[key+"_num"]])), raw.yp_info_new ?? raw.yp_info, raw.seat_discount_info)
+  const seats = decodeSeats(Object.fromEntries(seatFields.map(([, ,key])=>[key,raw[key+"_num"]])), raw.yp_info_new || raw.yp_info, raw.seat_discount_info)
   return { trainNo: raw.train_no, startCode: raw.start_station_telecode || raw.from_station_telecode,
     endCode: raw.end_station_telecode || raw.to_station_telecode, fromCode: raw.from_station_telecode, toCode: raw.to_station_telecode,
     code: raw.station_train_code, from: raw.from_station_name, to: raw.to_station_name,

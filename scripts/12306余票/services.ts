@@ -58,7 +58,15 @@ export function mergeFallbackPrices(train:Train,raw:any):Seat[] {
     return s
   })
 }
-export function transferSuggestions(raw:unknown):string[] {
+export type TransferSuggestion={code:string;name:string}
+export function transferSuggestions(raw:unknown):TransferSuggestion[] {
   if(!Array.isArray(raw))return []
-  return [...new Set(raw.filter((x):x is string=>typeof x==="string"&&x.trim().length>0).map(x=>x.trim()))].slice(0,40)
+  const out:TransferSuggestion[]=[], seen=new Set<string>()
+  for(const value of raw) {
+    if(typeof value!=="string")continue
+    const m=/^([A-Z]{3})#(.+)$/.exec(value.trim())
+    if(!m||!m[2].trim()||seen.has(m[1]))continue
+    seen.add(m[1]);out.push({code:m[1],name:m[2].trim()})
+  }
+  return out
 }

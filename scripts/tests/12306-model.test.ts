@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { todayChina, shiftDate, pickerDate, pickerDay, seatStatus, hasSeat, arrivalDay, combineTransfers, matches } from "../12306余票/model"
+import { todayChina, shiftDate, pickerDate, pickerDay, seatStatus, hasSeat, arrivalDay, matches } from "../12306余票/model"
 import type { Train } from "../12306余票/api"
 const train = (overrides: Partial<Train> = {}): Train => ({
   trainNo: "a", startCode: "AAA", endCode: "BBB", code: "G1", from: "广州南", to: "深圳北",
@@ -17,13 +17,6 @@ assert.equal(matches(train({ code: "K12" }), "普速"), true)
 assert.equal(arrivalDay(train()), 0)
 assert.equal(arrivalDay(train({ depart: "23:00", arrive: "01:00", duration: "02:00" })), 1)
 assert.equal(arrivalDay(train({ duration: "bad" })), null)
-const next = train({ trainNo: "b", from: "深圳北", to: "香港西九龙", depart: "09:30", arrive: "10:00", duration: "00:30" })
-assert.equal(combineTransfers([train()], [next]).length, 1)
-assert.equal(combineTransfers([train()], [{ ...next, depart: "09:29", arrive: "09:59" }]).length, 0)
-assert.equal(combineTransfers([train()], [{ ...next, from: "深圳" }]).length, 0)
-assert.equal(combineTransfers([train()], [{ ...next, trainNo: "a" }]).length, 0)
-assert.equal(combineTransfers([train({ depart: "23:00", arrive: "01:00", duration: "02:00" })], [next]).length, 0)
-assert.equal(combineTransfers([train()], [{ ...next, arrive: "09:30", duration: "24:00" }]).length, 0)
 console.log("12306 model regression checks passed")
 
 import { parseStationDirectory, resolvePlace, parseTransferPath, parseTransferPage, parseJourney, sortJourneys } from "../12306余票/interline"
@@ -50,7 +43,7 @@ assert.equal(matches(j.second,"高铁动车"),true)
 console.log("12306 automatic transfer regression checks passed")
 
 import { decodeSeats, trainFeatures, saleTime, minimumFare, stationMatches, parseTrainSearch, parseRoute } from "../12306余票/details"
-const priced=decodeSeats({ze:"有",zy:"无",yw:"2"},"O012340001M023450000","O0800")
+const priced=decodeSeats({ze:"有",zy:"无",yw:"2"},"O012340001M023450000","O0080")
 assert.equal(priced.find(x=>x.name==="二等座")?.price,123.4)
 assert.equal(priced.find(x=>x.name==="二等座")?.discount,8)
 assert.equal(priced.find(x=>x.name==="硬卧")?.count,"2")
@@ -84,6 +77,22 @@ assert.equal(parseDelay({status:true,data:{flag:false,message:"查询失败！"}
 assert.equal(parseDelay({status:true,data:{flag:true,data:"正点"}}).text,"正点")
 assert.equal(mergeFallbackPrices(train({seats:[{name:"硬卧",count:"有"}]}),{status:true,data:{A3:"¥67.5"}})[0].price,67.5)
 assert.equal(mergeFallbackPrices(train({seats:[{name:"硬卧",count:"有"}]}),{status:true,data:{A3:"675"}})[0].price,undefined)
-assert.deepEqual(transferSuggestions(["贵阳","贵阳","长沙",null]),["贵阳","长沙"])
+assert.deepEqual(transferSuggestions(["GIW#贵阳","GIW#贵阳","CSQ#长沙",null]),[{code:"GIW",name:"贵阳"},{code:"CSQ",name:"长沙"}])
 assert.equal(saleTime("202611271145"),"11:45")
 console.log("12306 service regression checks passed")
+
+import { saleDateTime, cityMatches } from "../12306余票/details"
+// Values retained from the live 12306 response, 2026-12-11 Guangzhou -> Chongqing.
+const observed=decodeSeats({swz:"8",zy:"15",ze:"有",wz:"无"},"9148000008M077700015O050800021O050803030","90077M0085O0089W0089")
+assert.equal(observed.find(s=>s.name==="二等座")?.price,508)
+assert.equal(observed.find(s=>s.name==="二等座")?.discount,8.9)
+assert.equal(observed.find(s=>s.name==="一等座")?.discount,8.5)
+assert.equal(saleDateTime("202611271015"),"2026-11-27 10:15")
+assert.equal(saleDateTime("202602301015"),undefined)
+assert.deepEqual(cityMatches(stations,"广州"),["广州"])
+assert.deepEqual(cityMatches(stations,"广州南"),[])
+const observedSuggestions=transferSuggestions(["CSQ#长沙","ZAZ#钟山西","SWZ#三江南","KEW#贵阳东","FAQ#怀集","CWQ#长沙南","KQW#贵阳北","KAQ#怀化南","CXW#重庆西","FOQ#佛山西","KJW#都匀东","FCQ#肇庆东","HXZ#贺州","GEZ#桂林西","FVW#龙洞堡","GBA#广州白云","IZQ#广州南","ZYE#遵义","YCZ#阳朔"])
+assert.equal(observedSuggestions.length,19)
+assert.deepEqual(observedSuggestions[0],{code:"CSQ",name:"长沙"})
+assert.equal(resolvePlace(stations,observedSuggestions[6].code).name,"贵阳北")
+console.log("12306 observed response regression checks passed")

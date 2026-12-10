@@ -1,6 +1,6 @@
 {
   "name": "12306余票",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "12306 余票、中转、票价、时刻表与乘车信息",
   "icon": "tram.fill",
   "color": "rgba(28,112,190,1)",

@@ -15,7 +15,7 @@ export function decodeSeats(values: Record<string,unknown>, encoded: unknown, di
   const ds = typeof discount === "string" ? discount : ""
   if (ds.length % 5 === 0) for (let i=0;i<ds.length;i+=5) {
     const s=ds.slice(i,i+5)
-    if (/^\d{4}$/.test(s.slice(1))) { const n=Number(s.slice(1)); if(n>0&&n<=1000) discounts.set(s[0],n/100) }
+    if (/^\d{4}$/.test(s.slice(1))) { const n=Number(s.slice(1)); if(n>0&&n<=100) discounts.set(s[0],n/10) }
   }
   const p = typeof encoded === "string" ? encoded : ""
   if(p.length%10===0) for(let i=0;i<p.length;i+=10) {
@@ -47,8 +47,14 @@ export function saleTime(raw: unknown): string|undefined {
   const s=/^\d{12}$/.test(value)?value.slice(8):value
   return /^\d{4}$/.test(s)&&Number(s.slice(0,2))<24&&Number(s.slice(2))<60?s.slice(0,2)+":"+s.slice(2):undefined
 }
-export function purchasable(train: Train): boolean {
-  return train.canBuy !== false && train.seats.some(s=>s.count==="有" || /^\d+$/.test(s.count)&&Number(s.count)>0)
+export function saleDateTime(raw:unknown):string|undefined {
+  const value=String(raw??""), time=saleTime(value)
+  if(!time)return undefined
+  if(!/^\d{12}$/.test(value))return time
+  const date=value.slice(0,4)+"-"+value.slice(4,6)+"-"+value.slice(6,8)
+  const t=Date.parse(date+"T12:00:00Z")
+  if(!Number.isFinite(t)||new Date(t).toISOString().slice(0,10)!==date)return undefined
+  return date+" "+time
 }
 export function minimumFare(train: Train): number|undefined {
   const prices=train.seats.filter(s=>s.price!==undefined&&s.name!=="无座"&&(s.count==="有"||/^\d+$/.test(s.count)&&Number(s.count)>0)).map(s=>s.price!)
@@ -88,4 +94,15 @@ export function parseRoute(raw:any):Stop[] {
     day:String(s.arrive_day_str??""),dayOffset:/^\d+$/.test(String(s.arrive_day_diff??""))?Number(s.arrive_day_diff):undefined,
     stationNo:String(s.station_no??""),running:String(s.running_time??"")
   }))
+}
+
+export function cityMatches(stations:Station[],input:string):string[] {
+  const q=input.trim().toLowerCase().replace(/\s+/g,"")
+  if(!q||q.endsWith("站"))return []
+  const hits=stationMatches(stations,input), names=new Set<string>()
+  for(const s of hits) {
+    const city=s.city.trim()
+    if(city&&s.name.replace(/\s+/g,"")===city.replace(/\s+/g,"")&&stations.some(t=>t.city===city&&t.code!==s.code))names.add(city)
+  }
+  return [...names].slice(0,5)
 }

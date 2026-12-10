@@ -1,34 +1,48 @@
 import { fetch } from "scripting"
 import { parseSaleRows, parseCityStations, checkChallenge, parseGate, parseDelay, mergeFallbackPrices, type SaleRow, type ServiceResult } from "./services"
-import { decodeSeats, seatFields, trainFeatures, saleTime, parseTrainSearch, parseRoute, type Seat, type TrainMatch } from "./details"
+import { decodeSeats, seatFields, trainFeatures, saleDateTime, parseTrainSearch, parseRoute, type Seat, type TrainMatch } from "./details"
 import { parseStationDirectory, resolvePlace, parseTransferPath, parseTransferPage, type Station, type TransferResult } from "./interline"
 
 export type Train = { trainNo: string; fromCode?: string; toCode?: string; startCode: string; endCode: string; code: string; from: string; to: string; depart: string; arrive: string; duration: string; seats: Seat[]; fromNo?: string; toNo?: string; seatTypes?: string; canBuy?: boolean; saleTime?: string; saleStatus?: string; waitlist?: boolean; features?: string[] }
 const BASE = "https://kyfw.12306.cn"
 const HEADERS = { "Accept": "application/json,text/html,*/*", "Referer": BASE + "/otn/leftTicket/init" }
-let sessionCookie = ""
-async function get(url: string, headers: Record<string,string> = {}): Promise<string> {
-  const response = await fetch(url, { headers: { ...HEADERS, ...(sessionCookie && url.startsWith(BASE) ? { Cookie: sessionCookie } : {}), ...headers } })
-  if (url.startsWith(BASE)) {
-    const setCookie = response.headers.get("set-cookie")
-    if (setCookie) {
-      const pieces = setCookie.split(/,(?=\s*[^;,=]+\s*=)/).map(x => x.split(";")[0].trim()).filter(x => /^[^=]+=[^;]+$/.test(x))
-      if (pieces.length) sessionCookie = pieces.join("; ")
+function createSession() {
+  const cookies=new Map<string,Map<string,string>>()
+  function cookieHeader(url:string):Record<string,string> {
+    const origin=new URL(url).origin, jar=cookies.get(origin)
+    return jar?.size?{Cookie:[...jar].map(([k,v])=>k+"="+v).join("; ")}:{}
+  }
+  function saveCookies(url:string,header:string|null|undefined) {
+    if(!header)return
+    const origin=new URL(url).origin, jar=cookies.get(origin)??new Map<string,string>()
+    for(const entry of header.split(/,(?=\s*[^;,=]+\s*=)/)) {
+      const pair=entry.split(";")[0].trim(), i=pair.indexOf("=")
+      if(i<=0)continue
+      const key=pair.slice(0,i), value=pair.slice(i+1)
+      if(value)jar.set(key,value);else jar.delete(key)
     }
+    cookies.set(origin,jar)
   }
-  const text = await response.text()
-  if (!response.ok) throw new Error("12306 HTTP " + response.status)
-  if (!text.trim()) throw new Error("12306 返回空响应")
-  return text
-}
-export function parseStations(text: string): Record<string,string> {
-  const result: Record<string,string> = {}
-  const items = text.split("@")
-  for (const item of items) {
-    const fields = item.split("|")
-    if (fields.length >= 3 && /^[A-Z]{3}$/.test(fields[2])) result[fields[1]] = fields[2]
+  async function get(url:string,headers:Record<string,string>={}):Promise<string> {
+    const response=await fetch(url,{timeout:15,headers:{...HEADERS,...cookieHeader(url),...headers}})
+    saveCookies(url,response.headers.get("set-cookie"))
+    if(!response.ok)throw Error("12306 HTTP "+response.status)
+    const text=await response.text()
+    if(!text.trim())throw Error("12306 返回空响应")
+    return text
   }
-  return result
+  async function postJson(url:string,params:Record<string,string>,referer:string,origin:string):Promise<any> {
+    const response=await fetch(url,{timeout:15,method:"POST",headers:{
+      "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded; charset=UTF-8",
+      "Referer":referer,"Origin":origin,"X-Requested-With":"XMLHttpRequest",...cookieHeader(url)
+    },body:Object.entries(params).map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&")})
+    saveCookies(url,response.headers.get("set-cookie"))
+    if(!response.ok)throw Error("12306 HTTP "+response.status)
+    const text=await response.text()
+    if(/^\s*</.test(text))throw Error("12306 返回验证页面，请使用官网查询")
+    return JSON.parse(text)
+  }
+  return {get,postJson}
 }
 export function parseTicketPath(html: string): string {
   const match = html.match(/(?:var\s+)?CLeftTicketUrl\s*=\s*['"]([^'"]+)['"]/)
@@ -39,7 +53,7 @@ export function parseTicketPath(html: string): string {
 }
 export function parseTickets(raw: unknown, stations: Record<string,string>): Train[] {
   const data = raw && typeof raw === "object" ? (raw as any).data : null
-  if (!data || !Array.isArray(data.result)) throw new Error("12306 数据格式变化或被风控拦截")
+  if ((raw as any)?.status === false || !data || !Array.isArray(data.result)) throw new Error("12306 数据格式变化或被风控拦截")
   const map: Record<string,string> = data.map && typeof data.map === "object" ? data.map : {}
   const reverse: Record<string,string> = {}
   Object.keys(stations).forEach(name => { reverse[stations[name]] = name })
@@ -54,7 +68,7 @@ export function parseTickets(raw: unknown, stations: Record<string,string>): Tra
       seats: decodeSeats(Object.fromEntries(seatFields.map(([,index,key])=>[key,f[index]])), f[39], f[54]),
       fromNo:f[16], toNo:f[17], seatTypes:f[35],
       canBuy: f[11] === "Y" ? true : f[11] === "N" || f[11] === "IS_TIME_NOT_BUY" ? false : undefined,
-      saleStatus: f[1] && f[1] !== "预订" ? f[1] : undefined, saleTime: saleTime(f[55]),
+      saleStatus: f[1] && f[1] !== "预订" ? f[1] : undefined, saleTime: saleDateTime(f[55]),
       waitlist: f[37] === "1" ? true : f[37] === "0" ? false : undefined, features: trainFeatures(f[46])
     } as Train
   }).filter((t: Train | null): t is Train => !!t)
@@ -66,6 +80,7 @@ function validateDate(date: string): void {
 }
 let stationCache: { at: number; stations: Station[] } | null = null
 export async function getStations(): Promise<Station[]> {
+  const {get}=createSession()
   if (stationCache && Date.now() - stationCache.at < 3600000) return stationCache.stations
   let urls: string[] = []
   try {
@@ -85,6 +100,7 @@ export async function getStations(): Promise<Station[]> {
   throw new Error("12306 车站数据加载失败，请稍后重试")
 }
 export async function searchTickets(date: string, from: string, to: string): Promise<Train[]> {
+  const {get}=createSession()
   validateDate(date)
   const directory = await getStations()
   const origin = resolvePlace(directory, from), destination = resolvePlace(directory, to)
@@ -103,6 +119,8 @@ export async function searchTickets(date: string, from: string, to: string): Pro
 
 export type Stop = { station: string; arrive: string; depart: string; stay: string; day?: string; dayOffset?: number; stationNo?: string; running?: string }
 export async function trainStops(train: Train, date: string): Promise<Stop[]> {
+  const {get}=createSession()
+  await get(BASE+'/otn/leftTicket/init')
   const params = "train_no=" + encodeURIComponent(train.trainNo)
     + "&from_station_telecode=" + encodeURIComponent(train.startCode)
     + "&to_station_telecode=" + encodeURIComponent(train.endCode)
@@ -111,10 +129,9 @@ export async function trainStops(train: Train, date: string): Promise<Stop[]> {
   if (/^\s*</.test(text)) throw new Error("12306 返回验证页面")
   return parseRoute(JSON.parse(text))
 }
-export type Connection = { first: Train; second: Train; waitMinutes: number }
-export { combineTransfers } from "./model"
 
 export async function searchTransfers(date: string, from: string, to: string, middle = ""): Promise<TransferResult> {
+  const {get}=createSession()
   validateDate(date)
   const directory = await getStations()
   const origin = resolvePlace(directory, from), destination = resolvePlace(directory, to)
@@ -141,7 +158,7 @@ export async function searchTransfers(date: string, from: string, to: string, mi
         if (!keys.has(key)) { keys.add(key); result.journeys.push(j) }
       }
       result.rejected += parsed.rejected
-      result.suggestedStations = [...new Set([...result.suggestedStations,...parsed.suggestedStations])].slice(0,40)
+      result.suggestedStations = [...new Map([...result.suggestedStations,...parsed.suggestedStations].map(s=>[s.code,s])).values()]
       cursor = parsed.next
     } catch (e) {
       if (!result.journeys.length) throw e
@@ -153,6 +170,7 @@ export async function searchTransfers(date: string, from: string, to: string, mi
 }
 
 export async function searchTrainCode(date:string, code:string):Promise<TrainMatch[]> {
+  const {get}=createSession()
   validateDate(date)
   const keyword=code.trim().toUpperCase()
   if(!/^[A-Z]?\d{1,5}$/.test(keyword))throw Error("请输入完整车次号，例如 G1234")
@@ -160,6 +178,7 @@ export async function searchTrainCode(date:string, code:string):Promise<TrainMat
   return parseTrainSearch(JSON.parse(response),keyword).filter(t=>t.code.split("/").includes(keyword))
 }
 export async function queryFullRoute(date:string, trainNo:string):Promise<Stop[]> {
+  const {get}=createSession()
   validateDate(date)
   await get(BASE+"/otn/leftTicket/init")
   const response=await get(BASE+"/otn/queryTrainInfo/query?leftTicketDTO.train_no="+encodeURIComponent(trainNo)+"&leftTicketDTO.train_date="+encodeURIComponent(date)+"&rand_code=")
@@ -168,18 +187,9 @@ export async function queryFullRoute(date:string, trainNo:string):Promise<Stop[]
 
 const WEBSITE = "https://www.12306.cn/index/"
 const WEB_API = WEBSITE+"otn/"
-async function postJson(url:string, params:Record<string,string>, referer:string, origin:string):Promise<any> {
-  const response=await fetch(url,{method:"POST",headers:{
-    "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded; charset=UTF-8",
-    "Referer":referer,"Origin":origin,"X-Requested-With":"XMLHttpRequest",...(origin===BASE&&sessionCookie?{Cookie:sessionCookie}:{})
-  },body:Object.entries(params).map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&")})
-  if(!response.ok)throw Error("12306 HTTP "+response.status)
-  const text=await response.text()
-  if(/^\s*</.test(text))throw Error("12306 返回验证页面，请使用官网查询")
-  return JSON.parse(text)
-}
 let saleCache:{at:number;raw:any}|null=null
 export async function queryStationSale(date:string,input:string):Promise<SaleRow[]> {
+  const {postJson}=createSession()
   validateDate(date)
   const directory=await getStations(),place=resolvePlace(directory,input)
   let names:SaleRow[]
@@ -204,18 +214,22 @@ async function exactStation(input:string):Promise<Station> {
   return found
 }
 export async function queryGate(date:string,code:string,input:string):Promise<ServiceResult> {
+  const {get,postJson}=createSession()
   validateDate(date)
   const station=await exactStation(input), train=validCode(code), ref=WEBSITE+"view/infos/ticket_check.html"
+  await get(ref)
   checkChallenge(await postJson(WEB_API+"slide/checkSlide",{},ref,"https://www.12306.cn"))
   return parseGate(await postJson(WEB_API+"index12306/queryTicketCheck",{trainDate:date,station_train_code:train,from_station_telecode:station.code},ref,"https://www.12306.cn"))
 }
 export async function queryDelay(code:string,input:string,departure:boolean):Promise<ServiceResult> {
+  const {get,postJson}=createSession()
   const station=await exactStation(input), train=validCode(code), ref=BASE+"/otn/zwdch/init"
   await get(ref)
   checkChallenge(await postJson(BASE+"/otn/slide/checkSlide",{},ref,BASE))
   return parseDelay(await postJson(BASE+"/otn/zwdch/query",{cxlx:departure?"1":"0",cz:station.name,cc:train,czEn:encodeURIComponent(station.name).replace(/%/g,"-"),randCode:""},ref,BASE))
 }
 export async function queryFallbackFare(train:Train,date:string):Promise<Seat[]> {
+  const {get}=createSession()
   validateDate(date)
   if(!train.fromNo||!train.toNo||!train.seatTypes)throw Error("该车次未返回完整票价查询参数")
   await get(BASE+"/otn/leftTicket/init")

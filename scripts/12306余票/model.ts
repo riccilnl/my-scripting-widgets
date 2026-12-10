@@ -1,4 +1,4 @@
-import type { Train, Connection } from "./api"
+import type { Train } from "./api"
 
 export function todayChina(now = Date.now()): string {
   return new Date(now + 8 * 3600000).toISOString().slice(0, 10)
@@ -48,16 +48,4 @@ export function arrivalDay(t: Train): number | null {
   const departure = clock(t.depart), arrival = clock(t.arrive), length = duration(t.duration)
   if (![departure, arrival, length].every(Number.isFinite) || (departure + length) % 1440 !== arrival) return null
   return Math.floor((departure + length) / 1440)
-}
-export function combineTransfers(first: Train[], second: Train[], minWait = 30, maxWait = 360): Connection[] {
-  const result: Connection[] = []
-  for (const a of first) {
-    if (arrivalDay(a) !== 0) continue
-    for (const b of second) {
-      if (a.to !== b.from || a.trainNo === b.trainNo || arrivalDay(b) !== 0) continue
-      const wait = clock(b.depart) - clock(a.arrive)
-      if (Number.isFinite(wait) && wait >= minWait && wait <= maxWait) result.push({ first: a, second: b, waitMinutes: wait })
-    }
-  }
-  return result.sort((a, b) => a.waitMinutes - b.waitMinutes).slice(0, 100)
 }
