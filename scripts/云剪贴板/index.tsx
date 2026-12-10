@@ -7,7 +7,7 @@ const downloads=new DownloadStore(),LIMIT=DOWNLOAD_LIMIT;
 import { time, bytes, caption, Action, Round, Glyph, Group, SectionTitle, Empty, Field, shortTime, dayLabel } from "./theme";
 import { incoming, HistorySnapshot } from "./history";
 import { sendTextRequest, uploadData, downloadData } from "./transfer";
-import { canAutoImport, canApplyImport } from "./clipboard-draft";
+import { canAutoImport, canApplyImport, inputText, clipboardText } from "./clipboard-draft";
 function DetailScreen({content,error,busy,feedback}:{content:any;error:string;busy:boolean;feedback:any}){return <ScrollView frame={{maxWidth:"infinity",maxHeight:"infinity"}}><VStack alignment="leading" spacing={14} padding={16}>{error?<Text font="footnote" foregroundStyle="systemRed">{error}</Text>:null}{busy?<ProgressView progressViewStyle="circular"/>:null}{content}{feedback}</VStack></ScrollView>;}
 function App(){
  const dismiss=Navigation.useDismiss();
@@ -15,7 +15,8 @@ function App(){
  const [base,setBase]=useState(p.base),[key,setKey]=useState(""),[room,setRoom]=useState(p.room);
  const [rows,setRows]=useState<Clip[]>([]),[favorites,setFavorites]=useState<Favorite[]>([]),[rooms,setRooms]=useState<Space[]>([]);
  const [status,setStatus]=useState(p.base?"未连接":"未配置"),[paused,setPaused]=useState(false),[connecting,setConnecting]=useState(false),[online,setOnline]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
- const [detail,setDetail]=useState<{id:number;favoriteId?:string}|null>(null),[draft,setDraft]=useState(""),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[epoch,setEpoch]=useState(0),[showCount,setShowCount]=useState(20);
+ const [detail,setDetail]=useState<{id:number;favoriteId?:string}|null>(null),[rawDraft,setDraft]=useState(""),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[epoch,setEpoch]=useState(0),[showCount,setShowCount]=useState(20);
+ const draft=inputText(rawDraft);
  const stopConnection=useRef<(()=>void)|null>(null);
  const active=useRef(false),lock=useRef(false),generation=useRef(0),favRequest=useRef(0),localRequest=useRef(0),context=useRef(""),connected=useRef(false),draftVersion=useRef(0);
  const [kind,setKind]=useState<Kind>("all"),[roomPicker,setRoomPicker]=useState(false),[selecting,setSelecting]=useState(false),[selection,setSelection]=useState<string[]>([]);
@@ -26,16 +27,17 @@ function App(){
  function selectTarget(id:string,explicit=true){targetRef.current=id;targetChosen.current=explicit;setTarget(id);setTargetPicker(false);}
  function setPendingFiles(files:{path:string;name:string;size:number}[]){attachmentsRef.current=files;setAttachments(files);}
  const draftValue=useRef(""),importedValue=useRef<string|null>(null),clipboardCount=useRef<number|null>(null),importing=useRef(false),clipboardContext=useRef(0),historyVisible=useRef(false);
- const changeDraft=(v:string)=>{draftVersion.current++;draftValue.current=v;setDraft(v);};
+ const changeDraft=(v:unknown)=>{const text=inputText(v);draftVersion.current++;draftValue.current=text;setDraft(text);};
  const [clipboardUnavailable,setClipboardUnavailable]=useState(false);
  async function importClipboard(manual=false){
   if(importing.current||(!manual&&(lock.current||!historyVisible.current)))return;
   importing.current=true;const rev=draftVersion.current,ctx=clipboardContext.current;
   const valid=()=>canApplyImport(rev,draftVersion.current,ctx,clipboardContext.current,active.current&&historyVisible.current&&(manual||!lock.current));
   try{const count=await Pasteboard.changeCount;if(!valid())return;if(!manual&&!canAutoImport(draftValue.current,importedValue.current,clipboardCount.current,count))return;
-   const value=await Pasteboard.getString()||await Pasteboard.getURL();if(!valid())return;
+   const text=clipboardText(await Pasteboard.getString());if(!valid())return;
+   const value=text??clipboardText(await Pasteboard.getURL());if(!valid())return;
    const after=await Pasteboard.changeCount;if(!valid()||after!==count)return;
-   if(value===null||value===""){clipboardCount.current=count;if(manual)setNotice("系统剪贴板没有文本或链接");return;}
+   if(value===null){clipboardCount.current=count;if(manual)setNotice("系统剪贴板没有文本或链接");return;}
    if(manual&&draftValue.current&&draftValue.current!==importedValue.current&&draftValue.current!==value){if(!await Dialog.confirm({title:"替换已编辑内容？",message:"将使用系统剪贴板中的内容替换当前草稿。",confirmLabel:"替换",cancelLabel:"取消"}))return;}
    if(!valid())return;clipboardCount.current=count;importedValue.current=value;changeDraft(value);setClipboardUnavailable(false);
   }catch{if(valid()){setClipboardUnavailable(true);if(manual)setError("无法读取系统剪贴板，请检查 Scripting 的粘贴权限");}}
@@ -209,7 +211,7 @@ function App(){
  function tabButton(t:Tab,icon:string,label:string){return <Button key={t} buttonStyle="borderless" action={()=>{if(tab===t)return;setTab(t);setDetail(null);setMoving(null);setQuery("");setKind("all");setRoomPicker(false);setSelecting(false);setSelection([]);setShowCount(20);setNotice("");if(t==="favorites"&&connected.current)void loadFavorites(p,generation.current);if(t==="downloads")void refreshLocal();}}><VStack spacing={3} frame={{width:74,height:52}} background={tab===t?"tertiarySystemFill":"clear"} clipShape={{type:"rect",cornerRadius:24}}><Image systemName={icon} font="title3" foregroundStyle={tab===t?"systemBlue":"secondaryLabel"}/><Text font="caption2" fontWeight={tab===t?"semibold":"regular"} foregroundStyle={tab===t?"systemBlue":"secondaryLabel"}>{label}</Text></VStack></Button>;}
 
  const title=({history:"云剪贴板",favorites:"收藏",downloads:"下载",settings:"设置"} as Record<Tab,string>)[tab],localSize=localFiles.reduce((n,x)=>n+x.size,0),count=tab==="history"?visible.length:favVisible.length;
- const search=<HStack spacing={9} padding={{leading:13,trailing:10,top:10,bottom:10}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:13}}><Image systemName="magnifyingglass" foregroundStyle="secondaryLabel"/><TextField title="搜索" prompt="搜索当前空间" value={query} onChanged={v=>{setQuery(v);setShowCount(20);}}/>{query?<Button buttonStyle="plain" action={()=>setQuery("")}><Image systemName="xmark.circle.fill" foregroundStyle="secondaryLabel"/></Button>:null}</HStack>;
+ const search=<HStack spacing={9} padding={{leading:13,trailing:10,top:10,bottom:10}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:13}}><Image systemName="magnifyingglass" foregroundStyle="secondaryLabel"/><TextField title="搜索" prompt="搜索当前空间" value={query} onChanged={v=>{setQuery(inputText(v));setShowCount(20);}}/>{query?<Button buttonStyle="plain" action={()=>setQuery("")}><Image systemName="xmark.circle.fill" foregroundStyle="secondaryLabel"/></Button>:null}</HStack>;
  const filters=<Picker title="消息类型" pickerStyle="segmented" value={kind} onChanged={(value:Kind)=>{setKind(value);setShowCount(20);}}><Text tag="all">全部</Text><Text tag="text">文本</Text><Text tag="link">链接</Text><Text tag="file">文件</Text></Picker>;
 
  const spacePanel=<Group><VStack alignment="leading" spacing={8} padding={12}>
@@ -217,9 +219,9 @@ function App(){
   {rooms.map(s=><VStack key={s.id} alignment="leading" spacing={7}>
    <Divider/><HStack spacing={9}><Button buttonStyle="plain" disabled={busy||spaceEditing} action={()=>switchRoom(s.id)} frame={{maxWidth:"infinity",alignment:"leading"}}><HStack spacing={8}><Image systemName={s.id==="default"?"house":"folder"} foregroundStyle="secondaryLabel"/><Text lineLimit={2}>{s.name}</Text><Spacer/>{s.id===p.room?<Image systemName="checkmark" foregroundStyle="systemBlue"/>:null}</HStack></Button>
    {spaceEditing&&canManage&&s.id!=="default"?<HStack spacing={2}><Round icon={s.pinned?"star.fill":"star"} disabled={busy} action={()=>pinSpace(s)}/><Round icon="pencil" disabled={busy} action={()=>setSpaceForm({id:s.id,name:s.name,order:String(s.order)})}/><Round icon="trash" danger disabled={busy} action={()=>removeSpace(s)}/></HStack>:null}</HStack>
-   {spaceEditing&&spaceForm?.id===s.id?<VStack spacing={8}><TextField title="空间名称" value={spaceForm.name} onChanged={v=>setSpaceForm(old=>old?{...old,name:v}:null)} disabled={busy}/><TextField title="排序（数值越小越靠前）" value={spaceForm.order} onChanged={v=>setSpaceForm(old=>old?{...old,order:v}:null)} disabled={busy}/><HStack><Action icon="xmark" title="取消" disabled={busy} action={()=>setSpaceForm(null)}/><Action icon="checkmark" title="保存" tone="primary" disabled={busy||!spaceForm.name.trim()} action={saveSpaceForm}/></HStack></VStack>:null}
+   {spaceEditing&&spaceForm?.id===s.id?<VStack spacing={8}><TextField title="空间名称" value={spaceForm.name} onChanged={v=>setSpaceForm(old=>old?{...old,name:inputText(v)}:null)} disabled={busy}/><TextField title="排序（数值越小越靠前）" value={spaceForm.order} onChanged={v=>setSpaceForm(old=>old?{...old,order:inputText(v)}:null)} disabled={busy}/><HStack><Action icon="xmark" title="取消" disabled={busy} action={()=>setSpaceForm(null)}/><Action icon="checkmark" title="保存" tone="primary" disabled={busy||!spaceForm.name.trim()} action={saveSpaceForm}/></HStack></VStack>:null}
   </VStack>)}
-  {spaceEditing&&spaceForm&&spaceForm.id===""?<VStack spacing={8}><TextField title="新空间名称" value={spaceForm.name} onChanged={v=>setSpaceForm(old=>old?{...old,name:v}:null)} disabled={busy}/><HStack><Action icon="xmark" title="取消" disabled={busy} action={()=>setSpaceForm(null)}/><Action icon="plus" title="新建" tone="primary" disabled={busy||!spaceForm.name.trim()} action={saveSpaceForm}/></HStack></VStack>:null}
+  {spaceEditing&&spaceForm&&spaceForm.id===""?<VStack spacing={8}><TextField title="新空间名称" value={spaceForm.name} onChanged={v=>setSpaceForm(old=>old?{...old,name:inputText(v)}:null)} disabled={busy}/><HStack><Action icon="xmark" title="取消" disabled={busy} action={()=>setSpaceForm(null)}/><Action icon="plus" title="新建" tone="primary" disabled={busy||!spaceForm.name.trim()} action={saveSpaceForm}/></HStack></VStack>:null}
   {!rooms.length?caption("连接后显示可用空间"):null}
  </VStack></Group>;
  const composePanel=<Group><VStack spacing={8} padding={12}><VStack alignment="leading" padding={9} frame={{maxWidth:"infinity",minHeight:60,alignment:"topLeading"}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:12}}><TextField title="消息" prompt="输入或粘贴消息" value={draft} onChanged={changeDraft} disabled={busy} axis="vertical" lineLimit={{min:2,max:6}}/></VStack>
@@ -250,7 +252,7 @@ function App(){
  {tab==="favorites"?<VStack alignment="leading" spacing={12} frame={{maxWidth:"infinity",alignment:"leading"}}>{search}{filters}{feed(favVisible.slice(0,showCount).map(f=>({c:f.data,f})))}{favVisible.length===0?<Empty icon="star" title={query||kind!=="all"?"没有搜索结果":online?"暂无收藏":status} detail={query||kind!=="all"?"试试其他关键词或筛选。":online?"在消息详情中添加收藏。":"连接后同步收藏。"}/>:null}</VStack>:null}
  {(tab==="history"||tab==="favorites")&&count>showCount?<Button title="加载更多" action={()=>setShowCount(v=>v+20)}/>:null}
  {tab==="settings"?<VStack alignment="leading" spacing={18} frame={{maxWidth:"infinity",alignment:"leading"}}>
- <SectionTitle title="连接"/><Group><Field label="服务地址"><TextField title="HTTP / HTTPS 地址" value={base} onChanged={v=>{setBase(v);setKey("");}}/></Field><Divider padding={{leading:14}}/><Field label="密码"><SecureField title="密码" value={key} onChanged={setKey} prompt={status==="需要认证"?"重新输入密码":p.key&&base===p.base?"已保存":"输入服务器密码"}/></Field><VStack padding={13}><Action icon="link" title="保存并连接" tone="primary" disabled={busy} action={updateSettings}/></VStack></Group>
+ <SectionTitle title="连接"/><Group><Field label="服务地址"><TextField title="HTTP / HTTPS 地址" value={base} onChanged={v=>{setBase(inputText(v));setKey("");}}/></Field><Divider padding={{leading:14}}/><Field label="密码"><SecureField title="密码" value={key} onChanged={v=>setKey(inputText(v))} prompt={status==="需要认证"?"重新输入密码":p.key&&base===p.base?"已保存":"输入服务器密码"}/></Field><VStack padding={13}><Action icon="link" title="保存并连接" tone="primary" disabled={busy} action={updateSettings}/></VStack></Group>
  {spacePanel}
  <SectionTitle title="维护"/><Group><Button buttonStyle="plain" disabled={busy} action={()=>operation(async()=>{if(await Dialog.confirm({title:"清除连接",message:"清除本机凭据和未发送草稿，不影响服务器数据。"})){if(!Keychain.remove("cloud-clip.profile")){setError("钥匙串清除失败");return;}const next={base:DEFAULT,key:"",room:"default"};connected.current=false;generation.current++;setOnline(false);setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setSpaceEditing(false);setSpaceForm(null);setDetail(null);clipboardContext.current++;importedValue.current=null;changeDraft("");setPendingFiles([]);selectTarget("default",false);setP(next);setEpoch(v=>v+1);setBase(next.base);setRoom(next.room);setKey("");}})}><HStack padding={14}><Text foregroundStyle="systemRed">清除连接凭据</Text><Spacer/></HStack></Button></Group><Text font="caption2" foregroundStyle="secondaryLabel" frame={{maxWidth:"infinity"}}>{"版本 "+Script.metadata.version}</Text></VStack>:null}
  </VStack>;

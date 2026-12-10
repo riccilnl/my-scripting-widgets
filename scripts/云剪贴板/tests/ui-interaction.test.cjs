@@ -10,7 +10,7 @@ test("navigation remains callable during history synchronization and after histo
  global.React={createElement:node,Fragment:"Fragment"}
  global.FileManager={appGroupDocumentsDirectory:"/fixture",isLink:async()=>false,exists:async()=>false}
  global.Keychain={get:()=>JSON.stringify({base:"http://fixture.invalid",key:"",room:"default"}),set:()=>true}
- global.Pasteboard={changeCount:Promise.resolve(0),getString:async()=>null,getURL:async()=>null}
+ global.Pasteboard={changeCount:Promise.resolve(0),getString:async()=>undefined,getURL:async()=>undefined}
  global.Dialog={confirm:async()=>false,alert:async()=>{}}
  const catalog={spaces:[{id:"default",name:"默认空间",pinned:false,order:0},{id:"s2",name:"开发",pinned:false,order:1}],canManage:true}
  global.fetch=async(url,options)=>{
@@ -19,7 +19,7 @@ test("navigation remains callable during history synchronization and after histo
  return {status:200,ok:true,json:async()=>pathname==="/health"?{status:serviceAvailable?"healthy":"unhealthy",upgradePending:false}:pathname==="/ready"?{status:"ready"}:pathname==="/spaces"?catalog:pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]}
  }
  global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
- const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.1"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
+ const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.3"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
   AppEvents:{scenePhase:{addListener(){},removeListener(){}}},
   useState(initial){const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==="function"?initial():initial};return [slots[i].value,v=>{const next=typeof v==="function"?v(slots[i].value):v;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true}}]},
   useRef(initial){const i=cursor++;return slots[i]||(slots[i]={current:initial})},
@@ -46,9 +46,23 @@ test("navigation remains callable during history synchronization and after histo
  try{
   require(path.resolve(bundle));assert.ok(app)
   render();await wait(30);render();assert.equal(sockets.length,1)
+  assert.equal(all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息")[0].props.value,"");
   const first=sockets[0];first.onopen();await wait(5);render()
   assert.ok(all(tree,x=>x.type==="Text"&&label(x).includes("正在同步历史")).length)
   assert.ok(all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息").length)
+  function draftField(){return all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息")[0]}
+  // Native input callbacks can also clear the text with undefined/null.
+  for(const value of [undefined,null,"",42,{}]){draftField().props.onChanged(value);render();assert.equal(draftField().props.value,"")}
+  draftField().props.onChanged("  typed text  ");render();assert.equal(draftField().props.value,"  typed text  ");
+  await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"  typed text  ");
+  draftField().props.onChanged(undefined);render();assert.equal(draftField().props.value,"");
+  // A URL is used when the text read is absent; the URL must be a string.
+  global.Pasteboard.getURL=async()=>"https://example.invalid/fixture";
+  await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"https://example.invalid/fixture");
+  draftField().props.onChanged("");render();
+  global.Pasteboard.getString=async()=>null;global.Pasteboard.getURL=async()=>undefined;
+  await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"");
+
   for(const [tab,title] of [["收藏","收藏"],["下载","下载"],["设置","设置"],["剪贴板","云剪贴板"]]){
    btn(tab).props.action();render();assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab)
   }
