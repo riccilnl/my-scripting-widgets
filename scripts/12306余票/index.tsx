@@ -1,243 +1,332 @@
-import { Navigation, NavigationStack, Image, DatePicker, ScrollView, VStack, HStack, Text, TextField, Button, Spacer, Divider, Script, useState } from "scripting"
-import { searchTickets, trainStops, combineTransfers, Train, Stop, Connection } from "./api"
+import {
+  Navigation, NavigationStack, Script, ScrollView, LazyVStack, VStack, HStack,
+  Text, TextField, Button, Image, Spacer, Divider, DatePicker, ProgressView,
+  useState, useRef, type Color, type VirtualNode
+} from "scripting"
+import { searchTickets, trainStops, combineTransfers, type Train, type Stop, type Connection } from "./api"
+import { todayChina, shiftDate, dateLabel, pickerDate, pickerDay, hasSeat, seatStatus, matches, arrivalDay } from "./model"
 
-const PURPLE = "rgba(78,54,218,1)"
-const DARK = "rgba(47,30,145,1)"
-const LIGHT = "rgba(246,246,252,1)"
-const INK = "rgba(23,28,51,1)"
-const MUTED = "rgba(103,109,135,1)"
-const GREEN = "rgba(30,160,112,1)"
-type Screen = "home" | "results" | "stops" | "transfer"
-function todayChina(): string { return new Date(Date.now()+8*3600000).toISOString().slice(0,10) }
-function dateLabel(d:string):string { const t=new Date(d+"T12:00:00+08:00"); return Number.isFinite(t.getTime()) ? d.slice(5)+" 周"+"日一二三四五六"[t.getUTCDay()] : d }
-function shiftDate(d:string,days:number):string { const t=new Date(d+"T12:00:00+08:00"); return Number.isFinite(t.getTime()) ? new Date(t.getTime()+days*86400000).toISOString().slice(0,10) : d }
-function Seat({name,count}:{name:string,count:string}) {
-  const available = count !== "--" && count !== "无" && count !== "0"
-  return <HStack spacing={4}><Text font="caption" foregroundStyle={INK}>{name}</Text><Text font="caption" fontWeight="semibold" foregroundStyle={available ? GREEN : MUTED}>{count === "--" ? "—" : available && !/^\d+$/.test(count) ? "有" : count}</Text></HStack>
+const accent: Color = "systemBlue"
+const surface: Color = "secondarySystemGroupedBackground"
+const background: Color = "systemGroupedBackground"
+const muted: Color = "secondaryLabel"
+const fill: Color = "tertiarySystemFill"
+type Mode = "direct" | "transfer"
+type Screen = "home" | "results" | "stops"
+type Query = { mode: Mode; from: string; to: string; via: string; date: string }
+type Result = { query: Query; loading: boolean; error: string; trains: Train[]; connections: Connection[] }
+type Detail = { train: Train; date: string; loading: boolean; error: string; stops: Stop[] }
+type Children = VirtualNode | (VirtualNode | null | undefined | (VirtualNode | null | undefined)[])[]
+const filters = ["全部", "高铁", "动车", "城际", "普速"]
+const message = (e: unknown) => e instanceof Error ? e.message : String(e)
+const wide = { maxWidth: "infinity" as const, alignment: "leading" as const }
+const rounded = { type: "rect" as const, cornerRadius: 16 }
+
+function Icon({ name, color = muted, size = 17 }: { name: string; color?: Color; size?: number }) {
+  return <Image systemName={name} resizable scaleToFit frame={{ width: size, height: size }} foregroundStyle={color} />
 }
-function Symbol({name,color=PURPLE,size=19}:{name:string,color?:string,size?:number}) {
-  return <Image systemName={name} resizable scaleToFit frame={{width:size,height:size}} foregroundStyle={color}/>
+function Card({ children }: { children: Children }) {
+  return <VStack alignment="leading" spacing={12} padding={16} frame={wide}
+    background={surface} clipShape={rounded}>{children}</VStack>
 }
-function Header({title,subtitle,back}:{title:string,subtitle?:string,back?:()=>void}) {
-  return <VStack spacing={9} padding={{horizontal:20,top:17,bottom:18}} background={DARK}>
-    <HStack spacing={10}>
-      {back ? <Button action={back} buttonStyle="plain"><Symbol name="chevron.left" color="white" size={19}/></Button> : <Symbol name="tram.fill" color="white" size={22}/>}
-      <Spacer/>
-      <Text font="headline" fontWeight="bold" foregroundStyle="white">{title}</Text>
-      <Spacer/>
-      {back ? <Symbol name="chevron.left" color={DARK} size={19}/> : <Symbol name="questionmark.circle.fill" color="white" size={21}/>}
-    </HStack>
-    {subtitle ? <Text font="caption" foregroundStyle="rgba(224,220,255,1)" multilineTextAlignment="center">{subtitle}</Text> : null}
-  </VStack>
+function IconButton({ icon, label, action, disabled = false }: { icon: string; label: string; action: () => void; disabled?: boolean }) {
+  return <Button action={action} disabled={disabled} buttonStyle="plain" accessibilityLabel={label}>
+    <VStack frame={{ width: 44, height: 44 }} background={fill} clipShape={{ type: "circle" }}>
+      <Icon name={icon} color={disabled ? muted : accent} />
+    </VStack>
+  </Button>
 }
-function Panel({children}:{children:any}) {
-  return <VStack spacing={12} padding={14} background="white" clipShape={{type:"rect",cornerRadius:16}}>{children}</VStack>
-}
-function Field({title,value,change}:{title:string,value:string,change:(s:string)=>void}) {
-  return <VStack alignment="leading" spacing={5} frame={{maxWidth:"infinity",alignment:"leading"}}>
-    <Text font="caption" foregroundStyle={MUTED}>{title}</Text>
-    <TextField title={title} value={value} onChanged={change} foregroundStyle={INK} background={LIGHT} padding={{horizontal:9,vertical:8}} clipShape={{type:"rect",cornerRadius:11}} frame={{maxWidth:"infinity"}}/>
-  </VStack>
-}
-function Stations({from,to,setFrom,setTo}:{from:string,to:string,setFrom:(v:string)=>void,setTo:(v:string)=>void}) {
-  return <HStack spacing={8} frame={{maxWidth:"infinity"}}>
-    <Field title="出发站" value={from} change={setFrom}/>
-    <Button action={()=>{setFrom(to);setTo(from)}} buttonStyle="plain">
-      <VStack padding={8} background="rgba(240,238,255,1)" clipShape={{type:"circle"}}>
-        <Symbol name="arrow.left.arrow.right" size={18}/>
-      </VStack>
-    </Button>
-    <Field title="到达站" value={to} change={setTo}/>
-  </HStack>
-}
-function DateRow({date,setDate}:{date:string,setDate:(v:string)=>void}) {
-  return <HStack spacing={10} frame={{maxWidth:"infinity"}}>
-    <Symbol name="calendar" color={MUTED} size={18}/>
-    <Text foregroundStyle={INK}>出发日期</Text>
-    <Spacer/>
-    <DatePicker title="" value={new Date(date+"T12:00:00+08:00").getTime()} onChanged={v=>setDate(new Date(v+8*3600000).toISOString().slice(0,10))} startDate={new Date(todayChina()+"T00:00:00+08:00").getTime()} displayedComponents={["date"]} datePickerStyle="compact" labelsHidden/>
-    <Symbol name="chevron.right" size={13}/>
-  </HStack>
-}
-function MainButton({title,action,disabled}:{title:string,action:()=>void,disabled?:boolean}) {
-  return <Button action={action} disabled={disabled} buttonStyle="plain">
-    <HStack padding={{vertical:15,horizontal:18}} frame={{maxWidth:"infinity"}} background={PURPLE} clipShape={{type:"rect",cornerRadius:13}}>
-      <Spacer/><Text font="headline" fontWeight="bold" foregroundStyle="white">{title}</Text><Spacer/>
+function Action({ title, action, disabled = false, loading = false }: { title: string; action: () => void; disabled?: boolean; loading?: boolean }) {
+  return <Button action={action} disabled={disabled || loading} buttonStyle="plain">
+    <HStack spacing={9} frame={{ maxWidth: "infinity", minHeight: 50 }}
+      background={disabled || loading ? fill : accent} clipShape={{ type: "rect", cornerRadius: 14 }}>
+      {loading ? <ProgressView progressViewStyle="circular" /> : null}
+      <Text font="headline" fontWeight="semibold" foregroundStyle={disabled || loading ? muted : "white"}>{title}</Text>
     </HStack>
   </Button>
 }
-const categories:[string,string][]=[["全部","tram.fill"],["高铁","train.side.front.car"],["城际","tram"],["动车","train.side.front.car"],["普速","train.side.front.car"]]
-function Filters({type,setType,compact=false}:{type:string,setType:(v:string)=>void,compact?:boolean}) {
-  return <HStack spacing={4} frame={{maxWidth:"infinity"}}>
-    {categories.map(([v,icon])=><Button key={v} action={()=>setType(v)} buttonStyle="plain">
-      <VStack spacing={compact?0:5} padding={{horizontal:compact?8:4,vertical:compact?8:10}} frame={{maxWidth:"infinity"}} background={type===v?"rgba(233,229,255,1)":"white"} clipShape={{type:"rect",cornerRadius:12}}>
-        {compact?null:<Symbol name={icon} color={type===v?PURPLE:INK} size={19}/>}
-        <Text font={compact?"caption":"subheadline"} fontWeight={type===v?"bold":"regular"} foregroundStyle={type===v?PURPLE:INK}>{v}</Text>
+function Header({ title, back, close, refresh, busy }: { title: string; back?: () => void; close: () => void; refresh?: () => void; busy: boolean }) {
+  return <HStack spacing={8} padding={{ horizontal: 16, vertical: 6 }} frame={{ maxWidth: "infinity", minHeight: 56 }}>
+    {back ? <IconButton icon="chevron.left" label="返回" action={back} /> : null}
+    <Text font={back ? "title2" : "largeTitle"} fontWeight="bold" lineLimit={1} frame={wide}>{title}</Text>
+    {refresh ? <IconButton icon="arrow.clockwise" label="刷新查询" action={refresh} disabled={busy} /> : null}
+    {!back ? <IconButton icon="xmark" label="关闭" action={close} /> : null}
+  </HStack>
+}
+function SectionTitle({ title }: { title: string }) {
+  return <Text font="headline" fontWeight="semibold" frame={wide}>{title}</Text>
+}
+function ChoiceBar({ values, value, change }: { values: string[]; value: string; change: (v: string) => void }) {
+  return <HStack spacing={4} padding={4} frame={{ maxWidth: "infinity" }} background={fill}
+    clipShape={{ type: "rect", cornerRadius: 13 }}>
+    {values.map(v => <Button key={v} action={() => change(v)} buttonStyle="plain">
+      <VStack frame={{ maxWidth: "infinity", minHeight: 40 }} background={v === value ? surface : "clear"}
+        clipShape={{ type: "rect", cornerRadius: 10 }}>
+        <Text font="subheadline" fontWeight={v === value ? "semibold" : "regular"}
+          foregroundStyle={v === value ? accent : muted} lineLimit={1}>{v}</Text>
       </VStack>
     </Button>)}
   </HStack>
 }
-function FeatureRow({icon,title,detail,action}:{icon:string,title:string,detail:string,action:()=>void}) {
-  return <Button action={action} buttonStyle="plain">
-    <HStack spacing={12} padding={{vertical:7}} frame={{maxWidth:"infinity"}}>
-      <VStack padding={11} background="rgba(237,234,255,1)" clipShape={{type:"rect",cornerRadius:10}}><Symbol name={icon} size={22}/></VStack>
-      <VStack alignment="leading" spacing={4}>
-        <Text font="headline" fontWeight="semibold" foregroundStyle={INK}>{title}</Text>
-        <Text font="caption" foregroundStyle={MUTED}>{detail}</Text>
-      </VStack>
-      <Spacer/><Symbol name="chevron.right" size={13}/>
-    </HStack>
-  </Button>
-}
-function matches(t:Train,type:string):boolean {
-  return type==="全部" || (type==="高铁" && /^G/.test(t.code)) || (type==="城际" && /^C/.test(t.code)) || (type==="动车" && /^D/.test(t.code)) || (type==="普速" && !/^[GCD]/.test(t.code))
-}
-function TrainCard({train,onPress}:{train:Train,onPress:()=>void}) {
-  const seats=train.seats.filter(s=>["二等座","一等座","商务座"].includes(s.name))
-  return <VStack spacing={12} padding={14} background="white" clipShape={{type:"rect",cornerRadius:15}}>
-    <HStack spacing={8}>
-      <Button title={train.code} action={onPress} tint={PURPLE}/>
-      <Spacer/>
-      <VStack spacing={3}><Text font="headline" fontWeight="bold" foregroundStyle={INK}>{train.depart}</Text><Text font="caption" foregroundStyle={MUTED}>{train.from}</Text></VStack>
-      <Text foregroundStyle="rgba(164,169,188,1)">→</Text>
-      <VStack spacing={3}><Text font="headline" fontWeight="bold" foregroundStyle={INK}>{train.arrive}</Text><Text font="caption" foregroundStyle={MUTED}>{train.to}</Text></VStack>
-      <Spacer/>
-      <Text font="caption" foregroundStyle={MUTED}>{train.duration}</Text>
-      <Button title="›" action={onPress} tint={PURPLE}/>
-    </HStack>
-    <Divider/>
-    <HStack><Spacer/>{seats.map(s=><Seat key={s.name} name={s.name} count={s.count}/>)}<Spacer/></HStack>
+function StationField({ title, value, change }: { title: string; value: string; change: (v: string) => void }) {
+  return <VStack alignment="leading" spacing={6} frame={wide}>
+    <Text font="caption" foregroundStyle={muted}>{title}</Text>
+    <TextField title="输入站名" value={value} onChanged={change} font="title2"
+      frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }} />
   </VStack>
 }
-function App() {
-  const dismiss=Navigation.useDismiss()
-  const [screen,setScreen]=useState<Screen>("home")
-  const [from,setFrom]=useState("广州南")
-  const [to,setTo]=useState("深圳北")
-  const [via,setVia]=useState("广州东")
-  const [date,setDate]=useState(todayChina())
-  const [type,setType]=useState("全部")
-  const [trains,setTrains]=useState<Train[]>([])
-  const [connections,setConnections]=useState<Connection[]>([])
-  const [stops,setStops]=useState<Stop[]>([])
-  const [selected,setSelected]=useState<Train|null>(null)
-  const [trainCode,setTrainCode]=useState("G6523")
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState("")
-  const [queried,setQueried]=useState(false)
-  const [stopsQueried,setStopsQueried]=useState(false)
-  const [transferQueried,setTransferQueried]=useState(false)
-  async function loadTickets(d=date) {
-    if(busy)return
-    setBusy(true);setError("");setQueried(false);setTrains([]);setScreen("results")
-    try {setTrains(await searchTickets(d,from,to));setQueried(true)}
-    catch(e){setError(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
-  }
-  async function loadStops(train?:Train) {
-    if(busy)return
-    const t=train||trains.find(t=>t.code.trim().toUpperCase()===trainCode.trim().toUpperCase())
-    setScreen("stops");setError("");setStops([]);setSelected(null);setStopsQueried(false)
-    if(!t){setError("当前接口需要车次内部编号。请先查询出发地和到达地的余票，再点击相应车次查看经停站。");return}
-    setSelected(t);setTrainCode(t.code);setBusy(true);setStopsQueried(false)
-    try {setStops(await trainStops(t,date));setStopsQueried(true)}
-    catch(e){setError(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
-  }
-  async function loadTransfers() {
-    if(busy)return
-    setScreen("transfer");setError("");setConnections([]);setTransferQueried(false)
-    if(!via.trim()||via.trim()===from.trim()||via.trim()===to.trim()){setError("中转站不能与出发站或到达站相同");return}
-    setBusy(true)
-    try {const first=await searchTickets(date,from,via);const second=await searchTickets(date,via,to);setConnections(combineTransfers(first,second));setTransferQueried(true)}
-    catch(e){setError(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
-  }
-  const filtered=trains.filter(t=>matches(t,type))
-  const errorView=error?<VStack padding={12} background="rgba(255,238,241,1)" clipShape={{type:"rect",cornerRadius:10}}><Text foregroundStyle="red">{error}</Text></VStack>:null
-  return <NavigationStack><VStack spacing={0} background={LIGHT}>
-    {screen==="home" ? <>
-      <Header title="12306 余票查询" subtitle="实时余票 · 经停信息 · 中转换乘"/>
-      <ScrollView><VStack spacing={12} padding={{horizontal:14,top:0,bottom:16}}>
-        <Panel>
-          <Stations from={from} to={to} setFrom={setFrom} setTo={setTo}/>
-          <Divider/>
-          <DateRow date={date} setDate={setDate}/>
-        </Panel>
-        <Panel><Filters type={type} setType={setType}/></Panel>
-        <MainButton title="查询余票" action={()=>void loadTickets()} disabled={busy}/>
-        <Panel>
-          <FeatureRow icon="tram.fill" title="经停站查询" detail="输入车次，查看途经站和时刻" action={()=>{setError("");setScreen("stops")}}/>
-          <Divider/>
-          <FeatureRow icon="point.3.connected.trianglepath.dotted" title="中转换乘" detail="查询指定中转站的换乘方案" action={()=>{setError("");setScreen("transfer")}}/>
-        </Panel>
-      </VStack></ScrollView>
-    </> : null}
-    {screen==="results" ? <>
-      <Header title="列车余票" subtitle={from+" → "+to+" · "+date} back={()=>setScreen("home")}/>
-      <ScrollView><VStack spacing={12} padding={12}>
-        <Panel><HStack>
-          <Button title="‹ 前一天" action={()=>{const d=shiftDate(date,-1);if(d>=todayChina()){setDate(d);void loadTickets(d)}}} disabled={busy} tint={PURPLE}/>
-          <Spacer/><Text foregroundStyle={INK}>{dateLabel(date)}</Text><Spacer/>
-          <Button title="后一天 ›" action={()=>{const d=shiftDate(date,1);setDate(d);void loadTickets(d)}} disabled={busy} tint={PURPLE}/>
-        </HStack></Panel>
-        <Filters type={type} setType={setType} compact/>
-        {errorView}
-        {busy?<Text foregroundStyle={MUTED}>正在查询实时余票…</Text>:null}
-        {filtered.map(t=><TrainCard key={t.code} train={t} onPress={()=>void loadStops(t)}/>)}
-        {!busy&&!error&&queried&&!filtered.length?<Text foregroundStyle={MUTED}>该日期暂无符合筛选条件的车次</Text>:null}
-      </VStack></ScrollView>
-    </> : null}
-    {screen==="stops" ? <>
-      <Header title="经停站查询" back={()=>setScreen("home")}/>
-      <ScrollView><VStack spacing={14} padding={14}>
-        <Panel><HStack><Text foregroundStyle={MUTED}>▣ 车次</Text><Spacer/><TextField title="如 G6523" value={trainCode} onChanged={setTrainCode}/></HStack><Text font="caption" foregroundStyle={MUTED}>当前需先查询对应线路，再选择车次查看经停站。</Text></Panel>
-        <MainButton title={busy?"查询中…":"查询经停站"} disabled={busy} action={()=>void loadStops()}/>
-        {errorView}
-        {selected&&stops.length?<Panel>
-          <HStack><Text font="title2" fontWeight="bold" foregroundStyle={PURPLE}>{selected.code}</Text><Spacer/><Text foregroundStyle={INK}>{selected.from+" → "+selected.to}</Text></HStack>
-          <Text font="caption" foregroundStyle={MUTED}>{"运行时长："+selected.duration}</Text>
-          <Divider/>
-          {stops.map((s,i)=><HStack key={i} spacing={10}>
-            <Text foregroundStyle={i===0?GREEN:i===stops.length-1?PURPLE:"rgba(188,192,208,1)"}>{i===0?"●":i===stops.length-1?"◉":"○"}</Text>
-            <Text fontWeight={i===0||i===stops.length-1?"bold":"regular"} foregroundStyle={INK}>{s.station}</Text>
-            <Spacer/>
-            <Text font="caption" foregroundStyle={MUTED}>{s.arrive+"  "+s.depart}</Text>
-          </HStack>)}
-        </Panel>:null}
-        {stopsQueried&&!stops.length?<Text foregroundStyle={MUTED}>该车次没有返回经停站数据</Text>:null}
-      </VStack></ScrollView>
-    </> : null}
-    {screen==="transfer" ? <>
-      <Header title="中转换乘" back={()=>setScreen("home")}/>
-      <ScrollView><VStack spacing={12} padding={14}>
-        <Panel>
-          <Stations from={from} to={to} setFrom={setFrom} setTo={setTo}/>
-          <Field title="中转站" value={via} change={setVia}/>
-          <DateRow date={date} setDate={setDate}/>
-        </Panel>
-        <MainButton title={busy?"查询中…":"查询换乘方案"} action={()=>void loadTransfers()} disabled={busy}/>
-        {errorView}
-        {connections.map((c,i)=><Panel key={i}>
-          <HStack><Text foregroundStyle={PURPLE} fontWeight="bold">{"方案 "+(i+1)}</Text><Spacer/><Text font="caption" foregroundStyle={MUTED}>{"换乘 "+c.waitMinutes+" 分钟"}</Text></HStack>
-          <HStack><Text foregroundStyle={PURPLE}>▣</Text><VStack alignment="leading"><Text fontWeight="bold">{c.first.code+"   "+c.first.from+" → "+c.first.to}</Text><Text font="caption">{c.first.depart+" – "+c.first.arrive+"  ·  "+c.first.duration}</Text></VStack><Spacer/><Button title="›" action={()=>void loadStops(c.first)}/></HStack>
-          <Text font="caption" foregroundStyle={MUTED}>{via+" · 换乘 "+c.waitMinutes+" 分钟"}</Text>
-          <HStack><Text foregroundStyle={PURPLE}>▣</Text><VStack alignment="leading"><Text fontWeight="bold">{c.second.code+"   "+c.second.from+" → "+c.second.to}</Text><Text font="caption">{c.second.depart+" – "+c.second.arrive+"  ·  "+c.second.duration}</Text></VStack><Spacer/><Button title="›" action={()=>void loadStops(c.second)}/></HStack>
-        </Panel>)}
-        {transferQueried&&!connections.length?<Text foregroundStyle={MUTED}>未找到符合换乘时间条件的当日方案</Text>:null}
-        <Text font="caption" foregroundStyle={MUTED}>仅提供当日时刻估算，不保证实际换乘可行；跨日换乘暂不支持。</Text>
-      </VStack></ScrollView>
-    </> : null}
-  <HStack spacing={0} padding={{vertical:10,horizontal:18}} background="white" frame={{maxWidth:"infinity"}}>
-    <Button action={()=>{setScreen("home");setError("")}} buttonStyle="plain">
-      <VStack spacing={4} frame={{maxWidth:"infinity"}}><Symbol name="house.fill" size={22}/><Text font="caption" foregroundStyle={PURPLE}>首页</Text></VStack>
-    </Button>
-    <Button action={dismiss} buttonStyle="plain">
-      <VStack spacing={4} frame={{maxWidth:"infinity"}}><Symbol name="power" color={INK} size={22}/><Text font="caption" foregroundStyle={INK}>退出</Text></VStack>
-    </Button>
+function DateControl({ date, change }: { date: string; change: (d: string) => void }) {
+  return <HStack spacing={10} frame={{ maxWidth: "infinity", minHeight: 44 }}>
+    <Icon name="calendar" color={accent} />
+    <VStack spacing={3} alignment="leading">
+      <Text font="caption" foregroundStyle={muted}>出发日期（中国时间）</Text>
+      <Text font="subheadline" fontWeight="semibold">{dateLabel(date)}</Text>
+    </VStack>
+    <Spacer />
+    <DatePicker title="出发日期" value={pickerDate(date)} onChanged={v => change(pickerDay(v))}
+      startDate={pickerDate(todayChina(), 0)} displayedComponents={["date"]} datePickerStyle="compact" labelsHidden />
   </HStack>
-  </VStack></NavigationStack>
 }
-function Root(){return <App/>}
-async function main(){try{await Navigation.present({element:<Root/>,modalPresentationStyle:"fullScreen"})}finally{Script.exit()}}
-main().catch(e=>console.error("12306: "+String(e)))
+function Status({ icon, title, detail, retry, loading = false }: { icon: string; title: string; detail?: string; retry?: () => void; loading?: boolean }) {
+  return <Card>
+    <VStack spacing={10} padding={{ vertical: 20 }} frame={{ maxWidth: "infinity" }}>
+      {loading ? <ProgressView progressViewStyle="circular" /> : <Icon name={icon} size={29} color={muted} />}
+      <Text font="headline" fontWeight="semibold">{title}</Text>
+      {detail ? <Text font="subheadline" foregroundStyle={muted} multilineTextAlignment="center">{detail}</Text> : null}
+      {retry ? <Button title="重新查询" action={retry} tint={accent} buttonStyle="bordered" /> : null}
+    </VStack>
+  </Card>
+}
+function SeatGrid({ train }: { train: Train }) {
+  const seats = train.seats.filter(s => s.count !== "--" && s.count.trim() !== "")
+  const rows = Array.from({ length: Math.ceil(seats.length / 3) }, (_, i) => seats.slice(i * 3, i * 3 + 3))
+  return <VStack alignment="leading" spacing={6} frame={wide}>
+    {rows.length ? rows.map((row, i) => <HStack key={i} spacing={6} frame={{ maxWidth: "infinity" }}>
+      {row.map(s => {
+        const status = seatStatus(s.count)
+        return <VStack key={s.name} spacing={4} padding={{ vertical: 8, horizontal: 3 }}
+          frame={{ maxWidth: "infinity" }} background={fill} clipShape={{ type: "rect", cornerRadius: 9 }}>
+          <Text font="caption" foregroundStyle={muted} lineLimit={1}>{s.name}</Text>
+          <Text font="subheadline" fontWeight="semibold" lineLimit={1}
+            foregroundStyle={status === "available" ? "systemGreen" : status === "waitlist" ? "systemOrange" : muted}>{s.count}</Text>
+        </VStack>
+      })}
+      {Array.from({ length: 3 - row.length }, (_, n) => <Spacer key={n} frame={{ maxWidth: "infinity" }} />)}
+    </HStack>) : <Text font="caption" foregroundStyle={muted}>暂无席位数据</Text>}
+  </VStack>
+}
+function TimeStation({ time, station, trailing = false, nextDay = 0 }: { time: string; station: string; trailing?: boolean; nextDay?: number }) {
+  return <VStack alignment={trailing ? "trailing" : "leading"} spacing={3}
+    frame={{ maxWidth: "infinity", alignment: trailing ? "trailing" : "leading" }}>
+    <HStack spacing={3}>
+      <Text font="title2" fontWeight="bold" lineLimit={1}>{time}</Text>
+      {nextDay > 0 ? <Text font="caption2" foregroundStyle="systemOrange">{"+" + nextDay}</Text> : null}
+    </HStack>
+    <Text font="subheadline" lineLimit={2}>{station}</Text>
+  </VStack>
+}
+function TrainBody({ train, open, busy }: { train: Train; open: () => void; busy: boolean }) {
+  return <VStack alignment="leading" spacing={10} frame={wide}>
+    <HStack spacing={8}>
+      <Text font="subheadline" fontWeight="semibold" foregroundStyle={accent}>{train.code}</Text>
+      <Spacer />
+      <Button action={open} disabled={busy} buttonStyle="plain" accessibilityLabel={train.code + " 经停站"}>
+        <HStack spacing={5} frame={{ minHeight: 44 }}>
+          <Text font="subheadline" foregroundStyle={accent}>经停站</Text><Icon name="chevron.right" color={accent} size={12} />
+        </HStack>
+      </Button>
+    </HStack>
+    <HStack alignment="top" spacing={6}>
+      <TimeStation time={train.depart} station={train.from} />
+      <VStack spacing={5} frame={{ minWidth: 62 }}>
+        <Text font="caption" foregroundStyle={muted}>{train.duration}</Text>
+        <Icon name="arrow.right" size={18} />
+      </VStack>
+      <TimeStation time={train.arrive} station={train.to} trailing nextDay={arrivalDay(train) ?? 0} />
+    </HStack>
+    <SeatGrid train={train} />
+  </VStack>
+}
+function TrainCard({ train, open, busy }: { train: Train; open: () => void; busy: boolean }) {
+  return <Card><TrainBody train={train} open={open} busy={busy} /></Card>
+}
+function TransferCard({ connection, number, open, busy }: { connection: Connection; number: number; open: (t: Train) => void; busy: boolean }) {
+  return <Card>
+    <HStack>
+      <Text font="headline" fontWeight="semibold">{"方案 " + number}</Text>
+      <Spacer /><Text font="caption" foregroundStyle={accent}>{"换乘 " + connection.waitMinutes + " 分钟"}</Text>
+    </HStack>
+    <TrainBody train={connection.first} open={() => open(connection.first)} busy={busy} />
+    <HStack spacing={8} padding={10} frame={wide} background={fill} clipShape={{ type: "rect", cornerRadius: 10 }}>
+      <Icon name="arrow.triangle.swap" color={accent} />
+      <Text font="subheadline" foregroundStyle={muted}>{connection.first.to + " · 同站换乘"}</Text>
+    </HStack>
+    <TrainBody train={connection.second} open={() => open(connection.second)} busy={busy} />
+  </Card>
+}
+function StopsCard({ detail }: { detail: Detail }) {
+  return <Card>
+    <HStack>
+      <Text font="title2" fontWeight="bold" foregroundStyle={accent}>{detail.train.code}</Text>
+      <Spacer /><Text font="subheadline" foregroundStyle={muted}>{dateLabel(detail.date)}</Text>
+    </HStack>
+    <Text font="headline" frame={wide}>{detail.train.from + " → " + detail.train.to}</Text>
+    <Divider />
+    <HStack>
+      <Text font="caption" foregroundStyle={muted} frame={wide}>车站</Text>
+      <Text font="caption" foregroundStyle={muted} frame={{ width: 55 }}>到达</Text>
+      <Text font="caption" foregroundStyle={muted} frame={{ width: 55 }}>出发</Text>
+      <Text font="caption" foregroundStyle={muted} frame={{ width: 40 }}>停留</Text>
+    </HStack>
+    {detail.stops.map((s, i) => <VStack key={i} spacing={9}>
+      <Divider />
+      <HStack spacing={5} frame={{ minHeight: 38 }}>
+        <Icon name={i === 0 || i === detail.stops.length - 1 ? "circle.fill" : "circle"} color={accent} size={10} />
+        <Text font="subheadline" fontWeight={s.station === detail.train.from || s.station === detail.train.to ? "bold" : "regular"} frame={wide}>{s.station}</Text>
+        <Text font="subheadline" frame={{ width: 55 }}>{s.arrive}</Text>
+        <Text font="subheadline" frame={{ width: 55 }}>{s.depart}</Text>
+        <Text font="caption" foregroundStyle={muted} frame={{ width: 40 }}>{s.stay}</Text>
+      </HStack>
+    </VStack>)}
+  </Card>
+}
+function App() {
+  const dismiss = Navigation.useDismiss()
+  const [screen, setScreen] = useState<Screen>("home")
+  const [mode, setMode] = useState<Mode>("direct")
+  const [from, setFrom] = useState("广州南")
+  const [to, setTo] = useState("深圳北")
+  const [via, setVia] = useState("广州东")
+  const [date, setDate] = useState(todayChina())
+  const [type, setType] = useState("全部")
+  const [availableOnly, setAvailableOnly] = useState(false)
+  const [formError, setFormError] = useState("")
+  const [result, setResult] = useState<Result | null>(null)
+  const [detail, setDetail] = useState<Detail | null>(null)
+  const [busy, setBusy] = useState(false)
+  const pending = useRef(false)
+  function changeField(setter: (v: string) => void, value: string) { setter(value); setFormError("") }
+  async function query(q: Query) {
+    if (pending.current) return
+    const snapshot = { ...q, from: q.from.trim(), to: q.to.trim(), via: q.via.trim() }
+    const error = !snapshot.from || !snapshot.to ? "请输入出发站和到达站"
+      : snapshot.from === snapshot.to ? "出发站与到达站不能相同"
+      : snapshot.date < todayChina() ? "请选择今天或之后的日期"
+      : snapshot.mode === "transfer" && (!snapshot.via || [snapshot.from, snapshot.to].includes(snapshot.via)) ? "请输入不同的中转站" : ""
+    if (error) {
+      setFormError(error); setScreen("home"); return
+    }
+    pending.current = true; setBusy(true); setFormError("")
+    const initial: Result = { query: snapshot, loading: true, error: "", trains: [], connections: [] }
+    setResult(initial); setScreen("results")
+    try {
+      if (snapshot.mode === "direct") {
+        const trains = await searchTickets(snapshot.date, snapshot.from, snapshot.to)
+        setResult({ ...initial, loading: false, trains })
+      } else {
+        const first = await searchTickets(snapshot.date, snapshot.from, snapshot.via)
+        const second = await searchTickets(snapshot.date, snapshot.via, snapshot.to)
+        setResult({ ...initial, loading: false, connections: combineTransfers(first, second) })
+      }
+    } catch (e) { setResult({ ...initial, loading: false, error: message(e) }) }
+    finally { pending.current = false; setBusy(false) }
+  }
+  async function openStops(train: Train, travelDate: string) {
+    if (pending.current) return
+    pending.current = true; setBusy(true)
+    const initial: Detail = { train, date: travelDate, loading: true, error: "", stops: [] }
+    setDetail(initial); setScreen("stops")
+    try {
+      const stops = await trainStops(train, travelDate)
+      setDetail({ ...initial, loading: false, stops })
+    } catch (e) { setDetail({ ...initial, loading: false, error: message(e) }) }
+    finally { pending.current = false; setBusy(false) }
+  }
+  function changeResultDay(offset: number) {
+    if (!result || pending.current) return
+    const next = shiftDate(result.query.date, offset)
+    if (next < todayChina()) return
+    setDate(next); void query({ ...result.query, date: next })
+  }
+  const q = result?.query
+  const trains = result?.trains.filter(t => matches(t, type) && (!availableOnly || hasSeat(t))) ?? []
+  const connections = result?.connections.filter(c => !availableOnly || (hasSeat(c.first) && hasSeat(c.second))) ?? []
+  const back = screen === "stops" ? () => setScreen("results") : screen === "results" ? () => setScreen("home") : undefined
+  return <NavigationStack>
+    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={background}
+      toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}>
+      <Header title={screen === "home" ? "12306余票" : screen === "stops" ? "经停站" : q?.mode === "transfer" ? "中转换乘" : "列车余票"}
+        back={back} close={dismiss} busy={busy}
+        refresh={screen === "results" && q ? () => { void query(q) } : screen === "stops" && detail ? () => { void openStops(detail.train, detail.date) } : undefined} />
+      {screen === "home" ? <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+        <VStack spacing={16} alignment="leading" padding={{ horizontal: 16, top: 8, bottom: 24 }} frame={{ maxWidth: 660 }}>
+          <ChoiceBar values={["直达余票", "中转换乘"]} value={mode === "direct" ? "直达余票" : "中转换乘"}
+            change={v => { setMode(v === "直达余票" ? "direct" : "transfer"); setFormError("") }} />
+          <Card>
+            <HStack spacing={10} alignment="center">
+              <StationField title="出发站" value={from} change={v => changeField(setFrom, v)} />
+              <IconButton icon="arrow.left.arrow.right" label="交换出发站和到达站" action={() => { setFrom(to); setTo(from); setFormError("") }} />
+              <StationField title="到达站" value={to} change={v => changeField(setTo, v)} />
+            </HStack>
+            {mode === "transfer" ? <VStack alignment="leading" spacing={10}><Divider /><StationField title="中转站（同站换乘）" value={via} change={v => changeField(setVia, v)} /></VStack> : null}
+            <Divider />
+            <DateControl date={date} change={v => changeField(setDate, v)} />
+          </Card>
+          {mode === "direct" ? <VStack alignment="leading" spacing={8} frame={wide}>
+            <SectionTitle title="车次类型" /><ChoiceBar values={filters} value={type} change={setType} />
+          </VStack> : null}
+          {formError ? <Text foregroundStyle="systemRed" font="subheadline" frame={wide}>{formError}</Text> : null}
+          <Action title={busy ? "查询中…" : mode === "direct" ? "查询余票" : "查询换乘"} disabled={busy} action={() => { void query({ mode, from, to, via, date }) }} />
+          <Card>
+            <HStack spacing={10}><Icon name="info.circle" color={accent} /><Text font="subheadline" fontWeight="semibold">查询说明</Text></HStack>
+            <Text font="subheadline" foregroundStyle={muted} frame={wide}>{mode === "direct" ? "输入准确车站名，查询 12306 实时余票。点击结果中的经停站查看列车时刻。" : "按指定中转站组合当日车次，仅提供同站换乘估算，不保证实际可购票或换乘成功。"}</Text>
+          </Card>
+        </VStack>
+      </ScrollView> : null}
+      {screen === "results" && result && q ? <VStack spacing={10} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+        <VStack alignment="leading" spacing={9} padding={{ horizontal: 16, bottom: 6 }}>
+          <Text font="headline" lineLimit={2} frame={wide}>{q.from + (q.mode === "transfer" ? " → " + q.via : "") + " → " + q.to}</Text>
+          <HStack spacing={8} padding={5} background={surface} clipShape={rounded}>
+            <IconButton icon="chevron.left" label="前一天" disabled={busy || q.date <= todayChina()} action={() => changeResultDay(-1)} />
+            <Text font="headline" frame={{ maxWidth: "infinity" }}>{dateLabel(q.date)}</Text>
+            <IconButton icon="chevron.right" label="后一天" disabled={busy} action={() => changeResultDay(1)} />
+          </HStack>
+          {q.mode === "direct" ? <ChoiceBar values={filters} value={type} change={setType} /> : null}
+          <HStack>
+            <Text font="subheadline" foregroundStyle={muted}>{result.loading ? "正在获取数据" : result.error ? "查询失败" : q.mode === "direct" ? trains.length + " 趟车次" : connections.length + " 个方案"}</Text>
+            <Spacer />
+            <Button action={() => setAvailableOnly(!availableOnly)} buttonStyle="plain" accessibilityLabel="仅显示有余票">
+              <HStack spacing={5} frame={{ minHeight: 44 }}>
+                <Icon name={availableOnly ? "checkmark.circle.fill" : "circle"} color={availableOnly ? accent : muted} />
+                <Text font="subheadline" foregroundStyle={availableOnly ? accent : muted}>仅有票</Text>
+              </HStack>
+            </Button>
+          </HStack>
+        </VStack>
+        <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+          <LazyVStack spacing={10} padding={{ horizontal: 16, bottom: 24 }} frame={{ maxWidth: 660 }}>
+            {result.loading ? <Status icon="clock" title="正在查询" detail="正在连接 12306，请稍候。" loading /> : null}
+            {result.error ? <Status icon="exclamationmark.triangle" title="查询失败" detail={result.error} retry={busy ? undefined : () => { void query(q) }} /> : null}
+            {!result.loading && !result.error && (q.mode === "direct" ? trains.length === 0 : connections.length === 0) ?
+              <Status icon="tram" title="暂无符合条件的结果" detail={availableOnly || (q.mode === "direct" && type !== "全部") ? "可调整筛选条件或切换日期。" : "可切换日期或修改车站后重新查询。"} /> : null}
+            {q.mode === "direct" ? trains.map(t => <TrainCard key={t.trainNo + ":" + t.code + ":" + t.from + ":" + t.to} train={t} busy={busy} open={() => { void openStops(t, q.date) }} />)
+              : connections.map((c, i) => <TransferCard key={c.first.trainNo + ":" + c.second.trainNo + ":" + i} connection={c} number={i + 1} busy={busy} open={t => { void openStops(t, q.date) }} />)}
+            {!result.loading && !result.error && q.mode === "transfer" ? <Text font="caption" foregroundStyle={muted} multilineTextAlignment="center">仅展示当日同站换乘，等待 30–360 分钟；余票以 12306 实际查询为准。</Text> : null}
+          </LazyVStack>
+        </ScrollView>
+      </VStack> : null}
+      {screen === "stops" && detail ? <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+        <VStack alignment="leading" spacing={12} padding={{ horizontal: 16, bottom: 24 }} frame={{ maxWidth: 660 }}>
+          {detail.loading ? <Status icon="clock" title="正在获取经停站" loading /> : detail.error ?
+            <Status icon="exclamationmark.triangle" title="经停站查询失败" detail={detail.error} retry={busy ? undefined : () => { void openStops(detail.train, detail.date) }} /> :
+            detail.stops.length ? <StopsCard detail={detail} /> : <Status icon="tram" title="暂无经停站数据" />}
+        </VStack>
+      </ScrollView> : null}
+    </VStack>
+  </NavigationStack>
+}
+async function main() {
+  try { await Navigation.present({ element: <App />, modalPresentationStyle: "fullScreen" }) }
+  finally { Script.exit() }
+}
+main().catch(e => console.error("12306: " + String(e)))

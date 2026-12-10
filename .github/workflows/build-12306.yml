@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/12306余票/**'
       - '.github/workflows/build-12306.yml'
+      - 'scripts/tests/12306-model.test.ts'
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,6 +27,12 @@ jobs:
         run: node --test scripts/update_links.test.js
       - name: Validate TypeScript/TSX syntax
         run: npx --yes esbuild@0.28.2 "scripts/12306余票/index.tsx" --bundle --platform=neutral --external:scripting --jsx=transform --jsx-factory=createElement --jsx-fragment=Fragment --outfile=/tmp/12306-check.js
+      - name: Model regression
+        run: |
+          npx --yes esbuild@0.28.2 scripts/tests/12306-model.test.ts --bundle --platform=node --outfile=/tmp/12306-model.test.cjs
+          TZ=Asia/Shanghai node /tmp/12306-model.test.cjs
+          TZ=Europe/Warsaw node /tmp/12306-model.test.cjs
+          TZ=Pacific/Honolulu node /tmp/12306-model.test.cjs
       - name: Build installer
         run: node scripts/update_links.js --project "12306余票"
       - name: Verify archive
@@ -34,9 +41,14 @@ jobs:
           import zipfile, json
           with zipfile.ZipFile('12306余票.scripting') as z:
               assert z.testzip() is None
-              assert json.loads(z.read('12306余票/script.json'))['version'] == '0.3.2'
-              assert 'title="12306 余票查询"'.encode() in z.read('12306余票/index.tsx')
-              assert 'title="中转换乘"'.encode() in z.read('12306余票/index.tsx')
+              from pathlib import Path
+              root = Path('scripts/12306余票')
+              for path in root.rglob('*'):
+                  if path.is_file():
+                      assert z.read('12306余票/' + str(path.relative_to(root))) == path.read_bytes()
+              manifest = json.loads(z.read('12306余票/script.json'))
+              assert manifest['version'] == json.loads((root / 'script.json').read_text())['version']
+              assert '12306余票/' + manifest['entry'] in z.namelist()
           PY
       - name: Publish verified installer
         run: |
@@ -45,15 +57,18 @@ jobs:
           cp '12306余票.scripting' "${RUNNER_TEMP}/12306.scripting"
           for attempt in 1 2 3; do
             git fetch origin main
-            if ! git diff --quiet "${GITHUB_SHA}" origin/main -- 'scripts/12306余票' '.github/workflows/build-12306.yml'; then
+            if ! git diff --quiet "${GITHUB_SHA}" origin/main -- 'scripts/12306余票' '.github/workflows/build-12306.yml' 'scripts/tests/12306-model.test.ts'; then
               echo 'Newer source exists; skipping stale build'
               exit 0
             fi
             git reset --hard origin/main
             cp "${RUNNER_TEMP}/12306.scripting" '12306余票.scripting'
-            git add -- '12306余票.scripting'
+            python3 scripts/catalog.py
+            python3 scripts/catalog.py --check
+            git add -- '12306余票.scripting' catalog.json
             if git diff --cached --quiet; then exit 0; fi
-            git commit -m 'build(12306): publish Scripting v0.3.2'
+            version=$(node -p "require('./scripts/12306余票/script.json').version")
+            git commit -m "build(12306): publish Scripting v${version}"
             if git push origin HEAD:main; then exit 0; fi
           done
           exit 1

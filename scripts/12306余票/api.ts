@@ -104,14 +104,4 @@ export async function trainStops(train: Train, date: string): Promise<Stop[]> {
   }))
 }
 export type Connection = { first: Train; second: Train; waitMinutes: number }
-export function combineTransfers(first: Train[], second: Train[], minWait = 30, maxWait = 360): Connection[] {
-  const minutes = (value: string) => { const m = /^(\d{1,2}):(\d{2})$/.exec(value); return m ? +m[1] * 60 + +m[2] : NaN }
-  const result: Connection[] = []
-  for (const a of first) for (const b of second) {
-    let wait = minutes(b.depart) - minutes(a.arrive)
-    if (!Number.isFinite(wait)) continue
-    if (wait < 0) continue // Cross-day connections require full calendar dates.
-    if (wait >= minWait && wait <= maxWait) result.push({first:a, second:b, waitMinutes:wait})
-  }
-  return result.sort((a,b) => a.waitMinutes - b.waitMinutes).slice(0,100)
-}
+export { combineTransfers } from "./model"
