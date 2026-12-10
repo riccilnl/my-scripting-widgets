@@ -1,6 +1,6 @@
 export type Profile={base:string;key:string;room:string};
 export type Clip={id:number;type:"text"|"file";room?:string;timestamp?:number;content?:string;name?:string;size?:number;cache?:string;expire?:number};
-export type Favorite={id:string;type:string;content:string;createTime:number;data:Clip};
+export type Favorite={id:string;data:Clip};
 export type Space={id:string;name:string;pinned:boolean;order:number};
 export type SpaceList={spaces:Space[];canManage:boolean};
 export const DEFAULT="", enc=encodeURIComponent;
@@ -46,7 +46,7 @@ export async function checkService(p:Profile,signal?:AbortSignal){
  if(health?.status!=="healthy"||health?.upgradePending===true||ready?.status!=="ready")throw Error("服务器尚未就绪或正在升级");
  return health.version;
 }
-export async function discover(p:Profile,signal?:AbortSignal){const j=await getJSON(p,"/server"+roomQuery(p.room)+"&batch=1",signal);if(j?.auth&&!p.key)throw new AuthError("服务器要求密码，请在设置中输入");const expected=p.base.replace(/^http/,"ws")+"/push";if(typeof j?.server!=="string"||j.server.split("?")[0]!==expected)throw Error("服务器返回了不同的 WebSocket 地址；请检查反向代理配置");return {url:expected+"?batch=1&room="+enc(scope(p.room))+(p.key?"&auth="+enc(p.key):""),roomList:j?.config?.server?.roomList!==false};}
+export async function discover(p:Profile,signal?:AbortSignal){const j=await getJSON(p,"/server"+roomQuery(p.room)+"&batch=1",signal);if(j?.auth&&!p.key)throw new AuthError("服务器要求密码，请在设置中输入");const expected=p.base.replace(/^http/,"ws")+"/push";if(typeof j?.server!=="string"||j.server.split("?")[0]!==expected)throw Error("服务器返回了不同的 WebSocket 地址；请检查反向代理配置");return {url:expected+"?batch=1&room="+enc(scope(p.room))+(p.key?"&auth="+enc(p.key):"")};}
 export async function listSpaces(p:Profile,signal?:AbortSignal):Promise<SpaceList>{
  const j=await getJSON(p,"/spaces",signal);
  if(!Array.isArray(j?.spaces)||typeof j.canManage!=="boolean")throw Error("空间列表格式异常，请使用 Cloud Clip v1.2.4 或兼容服务");
@@ -56,16 +56,21 @@ export async function listSpaces(p:Profile,signal?:AbortSignal):Promise<SpaceLis
 }
 export function spaceName(spaces:Space[],id:string){return spaces.find(s=>s.id===scope(id))?.name||(scope(id)==="default"?"默认空间":"原空间不可用");}
 export class MissingSpaceError extends Error{constructor(){super("当前空间已删除或不可访问，请选择可用空间");}}
-export async function verifyProfile(p:Profile,signal?:AbortSignal){
+export async function verifyProfile(p:Profile,signal?:AbortSignal,allowFallback=false){
  const controller=new AbortController(),cancel=()=>controller.abort();
  if(signal?.aborted)throw new ConnectionTimeout("连接已取消");
  signal?.addEventListener("abort",cancel,{once:true});
  try{return await bounded(async()=>{
   await checkService(p,controller.signal);
   const catalog=await listSpaces(p,controller.signal);
-  if(!catalog.spaces.some(s=>s.id===scope(p.room)))throw new MissingSpaceError();
-  const info=await discover(p,controller.signal);
-  return {...info,...catalog};
+  let profile=p;
+  if(!catalog.spaces.some(s=>s.id===scope(p.room))){
+   const fallback=allowFallback&&(catalog.spaces.find(s=>s.id==="default")||catalog.spaces[0]);
+   if(!fallback)throw new MissingSpaceError();
+   profile={...p,room:fallback.id};
+  }
+  const info=await discover(profile,controller.signal);
+  return {...info,...catalog,profile};
  },8000,"服务可用性检查",cancel,controller.signal);}
  finally{signal?.removeEventListener("abort",cancel);controller.abort();}
 }
@@ -77,12 +82,9 @@ export function moveClip(p:Profile,c:Clip,to:string){const from=scope(c.room||p.
 export function mergeFiles(rows:Clip[],favorites:Favorite[]){return merge(rows.filter(c=>c.type==="file"),favorites.filter(f=>f.data.type==="file").map(f=>f.data));}
 
 export function clip(v:any):Clip|null{if(!v||!Number.isSafeInteger(v.id)||!["text","file"].includes(v.type))return null;if(typeof v.room!=="string"||!Number.isFinite(v.timestamp)||v.timestamp<0)return null;if(v.type==="text"&&v.content!==undefined&&typeof v.content!=="string")return null;if(v.type==="file"&&(typeof v.name!=="string"||typeof v.cache!=="string"||!Number.isSafeInteger(v.size)||v.size<0))return null;return {id:v.id,type:v.type,room:scope(v.room),timestamp:v.timestamp,content:v.type==="text"?(v.content||""):undefined,name:v.type==="file"?v.name:undefined,cache:v.type==="file"?v.cache:undefined,size:v.type==="file"?v.size:undefined,expire:Number.isFinite(v.expire)?v.expire:undefined};}
-export function merge(old:Clip[],v:any[]){const m=new Map(old.map(x=>[x.id,x]));for(const x of v){const c=clip(x);if(c)m.set(c.id,c);}return Array.from(m.values()).sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)||b.id-a.id);}
-export function parseFavorite(v:any):Favorite|null{const c=clip(v?.data);if(!c||typeof v.id!=="string"||!v.id)return null;return {id:v.id,type:c.type,content:typeof v.content==="string"?v.content:"",createTime:Number.isFinite(v.createTime)?v.createTime:0,data:c};}
-export function favoriteMatches(f:Favorite,c:Clip){return scope(f.data.room||"")===scope(c.room||"")&&f.data.id===c.id;}
-export function updateExisting(old:Clip[],v:any){if(!v||!Number.isSafeInteger(v.id))return old;return old.map(c=>{if(c.id!==v.id||v.type!==undefined&&v.type!==c.type||v.room!==undefined&&(typeof v.room!=="string"||scope(v.room)!==scope(c.room||"")))return c;return clip({...c,...v})||c;});}
-export function fileProtected(favorites:Favorite[],c:Clip){return c.type==="file"&&!!c.cache&&favorites.some(f=>f.data.type==="file"&&f.data.cache===c.cache);}
+export function merge(old:Clip[],v:Clip[]){const m=new Map(old.map(x=>[x.id,x]));for(const c of v)m.set(c.id,c);return Array.from(m.values()).sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)||b.id-a.id);}
+export function parseFavorite(v:any):Favorite|null{const c=clip(v?.data);if(!c||typeof v.id!=="string"||!v.id)return null;return {id:v.id,data:c};}
+export function updateExisting(old:Clip[],v:any){if(!v||!Number.isSafeInteger(v.id))return old;const i=old.findIndex(c=>c.id===v.id);if(i<0)return old;const c=old[i];if(v.type!==undefined&&v.type!==c.type||v.room!==undefined&&(typeof v.room!=="string"||scope(v.room)!==scope(c.room||"")))return old;const next=clip({...c,...v});if(!next||Object.keys(next).every(k=>next[k as keyof Clip]===c[k as keyof Clip]))return old;const result=old.slice();result[i]=next;return result;}
 export function expired(c:Clip,protectedFile=false,now=Math.floor(Date.now()/1000)){return c.type==="file"&&!protectedFile&&typeof c.expire==="number"&&c.expire>0&&c.expire<=now;}
 export function classify(c:Clip):"text"|"link"|"file"{return c.type==="file"?"file":/^https?:\/\/\S+$/i.test((c.content||"").trim())?"link":"text";}
-export function filterClips(c:Clip,query:string,kind:"all"|"text"|"link"|"file"){return (kind==="all"||classify(c)===kind)&&(c.content||c.name||"").toLowerCase().includes(query.trim().toLowerCase());}
 export function fileIcon(c:Clip){if(c.type!=="file")return classify(c)==="link"?"link":"text.alignleft";const name=(c.name||"").toLowerCase();if(/\.(png|jpg|jpeg|gif|heic|webp|svg)$/.test(name))return "photo";if(/\.(zip|tar|gz|7z|rar)$/.test(name))return "archivebox";if(/\.(mp3|m4a|wav|flac|aac)$/.test(name))return "waveform";if(/\.(mp4|mov|mkv|avi)$/.test(name))return "film";if(/\.(pdf|txt|md|docx?|rtf)$/.test(name))return "doc.text";return "doc.fill";}

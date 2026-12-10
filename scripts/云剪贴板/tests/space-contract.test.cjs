@@ -2,8 +2,8 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const api=require(process.env.CLOUD_CLIP_API_BUNDLE)
 const p={base:'http://fixture.invalid',key:'',room:'default'}
-let calls=[],answer,health={status:"healthy",upgradePending:false},readiness={status:"ready"}
-global.fetch=async (url,options)=>{calls.push({path:url.slice(p.base.length),method:options.method,body:options.body&&JSON.parse(options.body)});return new Response(JSON.stringify(url.endsWith("/health")?health:url.endsWith("/ready")?readiness:answer),{status:200})}
+let calls=[],answer,discoverResult={server:"ws://fixture.invalid/push"},health={status:"healthy",upgradePending:false},readiness={status:"ready"}
+global.fetch=async (url,options)=>{calls.push({path:url.slice(p.base.length),method:options.method,body:options.body&&JSON.parse(options.body)});return new Response(JSON.stringify(url.endsWith("/health")?health:url.endsWith("/ready")?readiness:url.includes("/server?")?discoverResult:answer),{status:200})}
 test('spaces use stable IDs and permissions, not display names',async()=>{
  answer={spaces:[{id:'default',name:'默认空间'},{id:'s-1',name:'开发',pinned:true,order:7}],canManage:true}
  const j=await api.listSpaces(p)
@@ -41,4 +41,12 @@ test("deadline bounds a stalled body, even if native request never resolves",asy
  let aborted=false;
  await assert.rejects(api.bounded(()=>new Promise(()=>{}),10,"测试",()=>aborted=true),api.ConnectionTimeout);
  assert.equal(aborted,true);
+})
+
+test("explicit settings admission resolves a missing space without a duplicate catalog request",async()=>{
+ answer={spaces:[{id:"s2",name:"开发"}],canManage:true};
+ const n=calls.length,result=await api.verifyProfile({...p,room:"deleted"},undefined,true);
+ assert.equal(result.profile.room,"s2");
+ assert.equal(calls.slice(n).filter(x=>x.path==="/spaces").length,1);
+ assert.ok(calls.slice(n).some(x=>x.path==="/server?room=s2&batch=1"));
 })

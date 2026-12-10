@@ -1,11 +1,12 @@
-import { AppEvents, List, Section, Navigation, NavigationStack, TabView, Tab, Menu, useObservable, Script, Picker, VStack, HStack, Spacer, Text, Image, Button, ScrollView, TextField, SecureField, ProgressView, Divider, useState, useEffect, useRef } from "scripting";
-import { DownloadStore, LocalFile, Source, sameSource, DOWNLOAD_LIMIT } from "./downloads";
-import { Profile, Clip, Favorite, Space, DEFAULT, enc, scope, baseOf, readProfile, save, errorMessage, req, roomQuery, discover, verifyProfile, getJSON, clip, merge, parseFavorite, favoriteMatches, updateExisting, expired, fileProtected, filterClips, fileIcon, AuthError, MissingSpaceError, listSpaces, spaceName, createSpace, updateSpace, deleteSpace, moveClip, mergeFiles } from "./api";
+import { AppEvents, List, Section, Navigation, NavigationStack, TabView, Tab, Menu, useObservable, Script, Picker, VStack, HStack, Spacer, Text, Image, Button, ScrollView, TextField, SecureField, ProgressView, Divider, useState, useEffect, useRef, useMemo } from "scripting";
+import { DownloadStore, LocalFile, Source, DOWNLOAD_LIMIT } from "./downloads";
+import { Profile, Clip, Favorite, Space, DEFAULT, enc, scope, baseOf, readProfile, save, errorMessage, req, roomQuery, verifyProfile, getJSON, parseFavorite, listSpaces, spaceName, createSpace, updateSpace, deleteSpace, moveClip } from "./api";
 type TabKey="history"|"favorites"|"downloads"|"settings";
-type Kind="all"|"text"|"link"|"file";
+import { Kind, messageKey, favoriteIndex, downloadIndex, lookupDownload, filterMessages } from "./message-model";
+import { messageSections, RowActions } from "./message-list";
 const downloads=new DownloadStore(),LIMIT=DOWNLOAD_LIMIT;
-import { time, bytes, caption, Action, CompactAction, CompactActionLabel, Round, Glyph, Group, SectionTitle, Empty, Field, shortTime, dayLabel } from "./theme";
-import { incoming, HistorySnapshot } from "./history";
+import { time, bytes, caption, Action, CompactAction, CompactActionLabel, Round, Glyph, Group, SectionTitle, Empty, Field, shortTime } from "./theme";
+import { startConnection } from "./connection";
 import { sendTextRequest, uploadData, downloadData } from "./transfer";
 import { canApplyImport, inputText, clipboardText } from "./clipboard-draft";
 function DetailSheet({content,error,busy,feedback,close}:{content:any;error:string;busy:boolean;feedback:any;close:()=>void}){
@@ -58,8 +59,9 @@ function App(){
  }
  const [localFiles,setLocalFiles]=useState<LocalFile[]>([]),[localError,setLocalError]=useState(""),[pendingCount,setPendingCount]=useState(0),[storageLocked,setStorageLocked]=useState(false);
  const sourceFor=(c:Clip):Source=>({base:p.base,room:scope(c.room||p.room),cache:c.cache||"",name:c.name||"",size:c.size});
- const cached=(c:Clip)=>localFiles.find(x=>!x.incomplete&&sameSource(x.source,sourceFor(c)));
- async function refreshLocal(){const seq=++localRequest.current;try{const list=await downloads.list();const pending=await downloads.pendingStages();const locked=await downloads.locked();if(active.current&&seq===localRequest.current){setLocalFiles(list);setSelection(old=>old.filter(id=>list.some(x=>x.id===id)));setPendingCount(pending);setStorageLocked(locked);setLocalError("");}}catch(e){if(active.current&&seq===localRequest.current)setLocalError("本机下载目录读取失败："+errorMessage(e));}}
+ const localIndex=useMemo(()=>downloadIndex(localFiles),[localFiles]);
+ const cached=(c:Clip)=>lookupDownload(localIndex,sourceFor(c));
+ async function refreshLocal(){const seq=++localRequest.current;try{const {files:list,pending,locked}=await downloads.snapshot();if(active.current&&seq===localRequest.current){setLocalFiles(list);const ids=new Set(list.map(x=>x.id));setSelection(old=>old.every(id=>ids.has(id))?old:old.filter(id=>ids.has(id)));setPendingCount(pending);setStorageLocked(locked);setLocalError("");}}catch(e){if(active.current&&seq===localRequest.current)setLocalError("本机下载目录读取失败："+errorMessage(e));}}
  async function loadFavorites(profile:Profile,g:number){const seq=++favRequest.current;const valid=()=>g===generation.current&&active.current&&seq===favRequest.current;try{const j=await getJSON(profile,"/favorites"+roomQuery(profile.room));if(!Array.isArray(j))throw Error("收藏格式异常");const list:Favorite[]=[];for(const raw of j){const f=parseFavorite(raw);if(f&&scope(f.data.room||"")===scope(profile.room))list.push(f);}if(valid())setFavorites(list.sort((a,b)=>(b.data.timestamp||0)-(a.data.timestamp||0)||b.data.id-a.data.id));}catch(e){if(valid())setError("收藏读取失败："+errorMessage(e));}}
  async function loadRooms(profile:Profile,g:number){
   const seq=++spacesRequest.current;const valid=()=>active.current&&g===generation.current&&seq===spacesRequest.current;
@@ -69,7 +71,7 @@ function App(){
     if(draftValue.current.trim()||attachmentsRef.current.length||targetChosen.current){setError("原发送目标不可用，请重新选择空间");}
     else selectTarget(j.spaces.some(x=>x.id===scope(profile.room))?scope(profile.room):"",false);
    }
-   if(!j.spaces.some(x=>x.id===scope(profile.room))){connected.current=false;favRequest.current++;setOnline(false);setRows([]);setFavorites([]);setDetail(null);setRoomPicker(true);setStatus("空间不可用");setError("当前空间已删除或不可访问，请选择可用空间");}
+   if(!j.spaces.some(x=>x.id===scope(profile.room))){stopConnection.current?.();connected.current=false;favRequest.current++;setConnecting(false);setOnline(false);setRows([]);setFavorites([]);setDetail(null);setRoomPicker(true);setStatus("空间不可用");setError("当前空间已删除或不可访问，请选择可用空间");}
   }catch(e){if(valid()){setCanManage(false);setError("空间读取失败："+errorMessage(e));}}
  }
  useEffect(()=>{active.current=true;const timer=setTimeout(()=>{if(active.current)void refreshLocal();},0);return()=>{clearTimeout(timer);active.current=false;generation.current++;};},[]);
@@ -81,96 +83,44 @@ function App(){
  function reconnect(){stopConnection.current?.();setPaused(false);setEpoch(v=>v+1);}
  useEffect(()=>{
   if(!p.base||paused){connected.current=false;setOnline(false);setConnecting(false);setStatus(p.base?"已停止连接":"未配置");return;}
-  const g=++generation.current;let stopped=false,retries=0,attempt=0;
-  let ws:WebSocket|undefined,controller:AbortController|undefined,retryTimer:ReturnType<typeof setTimeout>|undefined,deadline:ReturnType<typeof setTimeout>|undefined,heartbeat:ReturnType<typeof setInterval>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined,eventTimer:ReturnType<typeof setTimeout>|undefined;
-  let buffer:Clip[]=[],events:(string|Data)[]=[];
-  const snapshot=new HistorySnapshot(),valid=()=>!stopped&&active.current&&g===generation.current;
-  function clearAttempt(){
-   attempt++;controller?.abort();controller=undefined;
-   if(deadline!==undefined)clearTimeout(deadline);
-   if(heartbeat!==undefined)clearInterval(heartbeat);
-   if(flushTimer!==undefined)clearTimeout(flushTimer);
-   if(eventTimer!==undefined)clearTimeout(eventTimer);
-   deadline=flushTimer=eventTimer=undefined;heartbeat=undefined;events=[];buffer=[];snapshot.clear();
-   const old=ws;ws=undefined;if(old)try{old.close(1000);}catch{}
-  }
-  function stop(){if(stopped)return;stopped=true;if(generation.current===g){generation.current++;connected.current=false;}clearAttempt();if(retryTimer!==undefined)clearTimeout(retryTimer);retryTimer=undefined;}
+  const g=++generation.current;
+  const nextContext=JSON.stringify([p.base,p.key,p.room]);
+  if(context.current!==nextContext){context.current=nextContext;setRows([]);setFavorites([]);setDetail(null);setShowCount(20);setNotice("");}
+  const stop=startConnection(p,{
+   isCurrent:()=>active.current&&g===generation.current,
+   stopped:()=>{if(generation.current===g){generation.current++;connected.current=false;}},
+   invalidateReads:()=>{favRequest.current++;spacesRequest.current++;},
+   offline:()=>{connected.current=false;setOnline(false);},
+   phase:(status,connecting,error)=>{setStatus(status);setConnecting(connecting);if(error!==undefined)setError(error);},
+   catalog:info=>{spacesRequest.current++;spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);},
+   ready:()=>{connected.current=true;setOnline(true);setConnecting(false);setStatus("已连接");setError("");},
+   rows:setRows,
+   favorites:()=>{void loadFavorites(p,g);},
+   spaces:()=>{void loadRooms(p,g);},
+   authRequired:()=>{connected.current=false;setOnline(false);setConnecting(false);favRequest.current++;spacesRequest.current++;setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setDetail(null);setSpaceEditing(false);setSpaceForm(null);setMoving(null);setStatus("需要认证");setError("访问权限已失效，请重新输入密码");setTab(t=>t==="downloads"?t:"settings");},
+   spaceUnavailable:reason=>{setConnecting(false);setRows([]);setFavorites([]);setDetail(null);setMoving(null);setRoomPicker(true);setStatus("空间不可用");setError(reason);void loadRooms(p,g);}
+  });
   stopConnection.current=stop;
-  function offline(){connected.current=false;setOnline(false);}
-  function authRequired(){stop();offline();setConnecting(false);favRequest.current++;spacesRequest.current++;setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setDetail(null);setSpaceEditing(false);setSpaceForm(null);setMoving(null);setStatus("需要认证");setError("访问权限已失效，请重新输入密码");setTab(t=>t==="downloads"?t:"settings");}
-  function fail(reason:string){
-   if(!valid())return;clearAttempt();favRequest.current++;spacesRequest.current++;offline();setError(reason);
-   if(retries>=2){setConnecting(false);setStatus("连接失败 · 点击重试");return;}
-   const delay=1000*Math.pow(2,retries++);setConnecting(true);setStatus("连接失败 · "+delay/1000+" 秒后重试");
-   retryTimer=setTimeout(()=>{retryTimer=undefined;void connect();},delay);
-  }
-  async function connect(){
-   if(!valid())return;clearAttempt();const id=attempt;const current=()=>valid()&&id===attempt;
-   const ctl=new AbortController();controller=ctl;
-   const started=Date.now();let phase="服务可用性检查",ready=false,received=0;
-   offline();setConnecting(true);setStatus("正在检查服务");setError("");
-   function arm(ms:number){if(deadline!==undefined)clearTimeout(deadline);deadline=setTimeout(()=>{if(current())fail(phase+"超时"+(phase==="历史同步"?"（已收到 "+received+" 条，未收到同步完成事件）":""));},Math.max(1,Math.min(ms,20000-(Date.now()-started))));}
-   // The deadline exists before any HTTP request, including body parsing.
-   arm(8000);
-   try{
-    const info=await verifyProfile(p,ctl.signal);if(!current())return;spacesRequest.current++;spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);
-    phase="实时连接";setStatus("正在连接");arm(5000);
-    const socket=new WebSocket(info.url);ws=socket;
-    const owns=()=>current()&&ws===socket;
-    function flush(){flushTimer=undefined;if(owns()&&buffer.length){const b=buffer;buffer=[];setRows(old=>merge(old,b));}}
-    socket.onopen=()=>{setTimeout(()=>{if(!owns()||ready||phase==="历史同步")return;phase="历史同步";setStatus("正在同步历史");arm(12000);},0);};
-    function handleMessage(raw:string){
-     if(!owns())return;
-     const {event,data}=JSON.parse(raw);
-     if(event==="forbidden"){authRequired();return;}
-     if(event==="receive"||event==="receiveMulti"){
-      const messages=incoming(data,event==="receiveMulti",p.room);
-      if(!ready){received+=messages.length;snapshot.receive(messages);}else{buffer.push(...messages);if(flushTimer===undefined)flushTimer=setTimeout(flush,75);}
-     }else if(event==="config"&&!ready){
-      const initial=snapshot.finish();snapshot.clear();ready=true;if(deadline!==undefined)clearTimeout(deadline);deadline=undefined;retries=0;connected.current=true;
-      setRows(initial);setOnline(true);setConnecting(false);setStatus("已连接");setError("");
-      heartbeat=setInterval(()=>{if(owns())try{socket.send("");}catch{fail("实时连接中断");}},25000);
-      void loadFavorites(p,g);void loadRooms(p,g);
-     }else if(event==="revoke"){const id=Number(data?.id);if(!ready)snapshot.revoke(id);else{if(flushTimer!==undefined)clearTimeout(flushTimer);flush();setRows(old=>old.filter(x=>x.id!==id));}}
-     else if(event==="clearAll"){buffer=[];snapshot.clear();if(ready)setRows([]);}
-     else if(event==="update"){if(!ready)snapshot.update(data);else{if(flushTimer!==undefined)clearTimeout(flushTimer);flush();setRows(old=>updateExisting(old,data));}}
-     else if(event==="favoritesChanged"&&ready){void loadFavorites(p,g);}
-     else if(event==="spacesChanged"&&ready){void loadRooms(p,g);}
-     else if(event==="spaceDeleted"){clearAttempt();offline();setConnecting(false);setRows([]);setFavorites([]);setDetail(null);setRoomPicker(true);setStatus("空间不可用");void loadRooms(p,g);}
-    }
-    function drainEvents(){eventTimer=undefined;if(!owns())return;try{
-      for(let n=0;n<8&&events.length&&owns();n++){const raw=events.shift();if(raw===undefined)continue;const text=typeof raw==="string"?raw:raw.toRawString();if(typeof text!=="string")throw Error("无效事件");handleMessage(text);}
-     }catch{if(owns())fail("历史或实时消息解析失败");return;}
-     if(events.length&&owns())eventTimer=setTimeout(drainEvents,0);
-    }
-    socket.onmessage=raw=>{if(!owns())return;if(events.length>=512){setTimeout(()=>{if(owns())fail("同步消息队列过载");},0);return;}events.push(raw);if(eventTimer===undefined)eventTimer=setTimeout(drainEvents,0);};
-    socket.onerror=()=>{setTimeout(()=>{if(owns())fail(ready?"实时连接中断":phase+"失败");},0);};
-    socket.onclose=()=>{setTimeout(()=>{if(owns())fail(ready?"实时连接已关闭":phase+"时连接关闭");},0);};
-   }catch(e){if(!current())return;if(e instanceof AuthError){authRequired();return;}
-    if(e instanceof MissingSpaceError){clearAttempt();offline();setConnecting(false);setStatus("空间不可用");setError(errorMessage(e));setRoomPicker(true);void loadRooms(p,g);return;}
-    fail(phase+"失败："+errorMessage(e));
-   }
-  }
-  const nextContext=JSON.stringify([p.base,p.key,p.room]);if(context.current!==nextContext){context.current=nextContext;setRows([]);setFavorites([]);setDetail(null);setShowCount(20);setNotice("");}
-  const startTimer=setTimeout(()=>{void connect();},0);
-  return()=>{clearTimeout(startTimer);stop();if(stopConnection.current===stop)stopConnection.current=null;};
+  return()=>{stop();if(stopConnection.current===stop)stopConnection.current=null;};
  },[p.base,p.key,p.room,epoch,paused]);
- async function operation(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(active.current)setError(errorMessage(e));}finally{lock.current=false;if(active.current){setBusy(false);if(tab==="downloads")void refreshLocal();}}}
- async function admitProfile(next:Profile){
-  const accountChanged=next.base!==p.base||next.key!==p.key,changed=accountChanged||next.room!==p.room;
+
+ async function operation(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(active.current)setError(errorMessage(e));}finally{lock.current=false;if(active.current){setBusy(false);}}}
+ async function admitProfile(requested:Profile,allowFallback=false){
+  const accountChanged=requested.base!==p.base||requested.key!==p.key;
   if(accountChanged&&(draftValue.current.trim()||attachmentsRef.current.length)&&!await Dialog.confirm({title:"切换连接",message:"当前草稿和待发送附件属于原连接，切换将清除它们。",confirmLabel:"切换",cancelLabel:"取消"}))return false;
-  const info=await verifyProfile(next);if(!active.current)return false;save(next);
+  const info=await verifyProfile(requested,undefined,allowFallback);if(!active.current)return false;const next=info.profile,changed=accountChanged||next.room!==p.room;save(next);
   if(changed){connected.current=false;generation.current++;spacesRequest.current++;setOnline(false);setRows([]);setFavorites([]);setDetail(null);clipboardContext.current++;setQuery("");setKind("all");
    if(accountChanged){changeDraft("");setPendingFiles([]);selectTarget(next.room,false);setSpaceEditing(false);setSpaceForm(null);}
    else if(!draftValue.current.trim()&&!attachmentsRef.current.length&&!targetChosen.current)selectTarget(next.room,false);
   }
-  spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);setP(next);return true;
+  spacesRef.current=info.spaces;setRooms(info.spaces);setCanManage(info.canManage);setP(next);return next;
  }
  async function updateSettings(){await operation(async()=>{const b=baseOf(base),k=key||(b===p.base?p.key:"");if(b.startsWith("http:")&&!(await Dialog.confirm({title:"未加密的内网连接",message:"HTTP 和 WebSocket 会明文传输密码及剪贴板内容，仅在可信局域网使用。",confirmLabel:"连接",cancelLabel:"取消"})))return;
-  const next={base:b,key:k,room:b===p.base?scope(room):"default"};const catalog=await listSpaces(next);if(!catalog.spaces.some(x=>x.id===next.room)){if(!catalog.spaces.length)throw Error("没有可访问的空间");next.room=catalog.spaces.find(x=>x.id==="default")?.id||catalog.spaces[0].id;}
-  if(!await admitProfile(next))return;setRoom(next.room);setKey("");setTab("history");reconnect();
+  const next=await admitProfile({base:b,key:k,room:b===p.base?scope(room):"default"},true);
+  if(!next)return;setRoom(next.room);setKey("");setTab("history");reconnect();
  });}
- async function switchRoom(value:string){await operation(async()=>{const next={...p,room:scope(value)};if(!await admitProfile(next))return;setRoom(next.room);setBase(next.base);setKey("");setRoomPicker(false);setSpaceEditing(false);setSpaceForm(null);if(!connected.current||paused)reconnect();setTab("history");});}
+ async function switchRoom(value:string){await operation(async()=>{if(value===p.room&&connected.current){setRoomPicker(false);setSpaceEditing(false);setSpaceForm(null);setTab("history");return;}const next=await admitProfile({...p,room:scope(value)});if(!next)return;setRoom(next.room);setBase(next.base);setKey("");setRoomPicker(false);setSpaceEditing(false);setSpaceForm(null);if(!connected.current||paused)reconnect();setTab("history");});}
+
  async function sendText(){await operation(async()=>{
   if(!connected.current)throw Error("连接尚未就绪");if(!draftValue.current.trim()&&!attachmentsRef.current.length)throw Error("请输入文本或添加文件");
   const dest=targetRef.current,rev=draftVersion.current,g=generation.current,value=draftValue.current,files=[...attachmentsRef.current],profile={...p,room:dest};let done=0,textConfirmed=false;
@@ -197,39 +147,32 @@ function App(){
  async function openLocal(f:LocalFile){await operation(async()=>{try{await downloads.withFile(f.id,async item=>{if(!item.path)throw Error("本机文件不存在");await QuickLook.previewURLs([item.path],true);});}finally{await refreshLocal();}});}
  async function deleteLocal(f:LocalFile){await operation(async()=>{if(!(await Dialog.confirm({title:"删除本机文件",message:"仅删除手机上的下载副本，云端文件及收藏不受影响。",confirmLabel:"删除本机副本",cancelLabel:"取消"})))return;try{await downloads.remove(f.id);setNotice("已删除本机副本");}finally{await refreshLocal();}});}
  async function clearPending(){await operation(async()=>{const ids=await downloads.stageIds();if(!ids.length){await refreshLocal();return;}if(!(await Dialog.confirm({title:"清理未完成下载",message:"仅删除 "+ids.length+" 个本机未完成写入目录。请确保没有其他正在下载的云剪贴板实例。云端不受影响。",confirmLabel:"清理",cancelLabel:"取消"})))return;try{const result=await downloads.discardStages(ids);setNotice("已清理 "+result.count+" 个未完成下载");if(result.failed)throw Error(result.failed+" 个异常目录未清理");}finally{await refreshLocal();}});}
- async function recoverLock(){await operation(async()=>{if(!(await Dialog.confirm({title:"恢复本机下载库",message:"仅在其他云剪贴板实例均已关闭且没有下载、预览或清理正在执行时继续。此操作只移除异常退出遗留的空锁目录，不删除文件。",confirmLabel:"确认恢复",cancelLabel:"取消"})))return;const reset=await downloads.resetLock();await refreshLocal();setNotice(reset?"已恢复本机下载库":"当前没有遗留锁");});}
+ async function recoverLock(){await operation(async()=>{if(!(await Dialog.confirm({title:"恢复本机下载库",message:"仅在其他云剪贴板实例均已关闭且没有下载、预览或清理正在执行时继续。此操作只移除异常退出遗留的空锁目录，不删除文件。",confirmLabel:"确认恢复",cancelLabel:"取消"})))return;try{const reset=await downloads.resetLock();setNotice(reset?"已恢复本机下载库":"当前没有遗留锁");}finally{await refreshLocal();}});}
  async function clearLocal(ids?:string[]){await operation(async()=>{const list=(await downloads.list()).filter(x=>!ids||ids.includes(x.id));if(!list.length){await refreshLocal();return;}if(!(await Dialog.confirm({title:ids?"清理所选文件":"清空本机下载",message:"仅清理 "+list.length+" 个本机下载项（文件内容 "+bytes(list.reduce((n,x)=>n+x.size,0))+"），不删除任何云端文件、历史或收藏。",confirmLabel:"清空本机",cancelLabel:"取消"})))return;try{const result=await downloads.clear(list);setSelection([]);setSelecting(false);setNotice("已清理 "+result.count+" 项，文件内容 "+bytes(result.freed));if(result.failed)throw Error(result.failed+" 项清理失败，未删除异常路径");}finally{await refreshLocal();}});}
  async function favorite(c:Clip){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");const g=generation.current;const response=await(await req(p,"/favorite"+roomQuery(p.room),"POST",JSON.stringify({id:c.id,room:scope(p.room)}),"application/json")).json();const f=parseFavorite(response?.data);if(!active.current||g!==generation.current)return;favRequest.current++;if(f&&scope(f.data.room||"")===scope(p.room))setFavorites(old=>[f,...old.filter(x=>x.id!==f.id)]);await loadFavorites(p,g);setNotice("已收藏");});}
- async function revoke(c:Clip){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");if(!(await Dialog.confirm({title:"撤销消息",message:"将从服务器当前空间移除此消息，可能影响云端文件。这不是本机下载清理。",confirmLabel:"撤销",cancelLabel:"取消"})))return;if(!connected.current)throw Error("连接已中断");await req(p,"/revoke/"+c.id+roomQuery(p.room),"DELETE");setRows(old=>old.filter(x=>x.id!==c.id));setDetail(null);setNotice("已撤销");});}
- async function unfavorite(f:Favorite){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");if(!(await Dialog.confirm({title:"取消收藏",message:"服务端可能将内容恢复至原空间历史。",confirmLabel:"取消收藏",cancelLabel:"返回"})))return;if(!connected.current)throw Error("连接已中断");await req(p,"/favorite?id="+enc(f.id)+"&room="+enc(scope(p.room)),"DELETE");favRequest.current++;setFavorites(old=>old.filter(x=>x.id!==f.id));setDetail(null);await loadFavorites(p,generation.current);setNotice("已取消收藏");});}
+ async function revoke(c:Clip){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");if(!(await Dialog.confirm({title:"撤销消息",message:"将从服务器当前空间移除此消息，可能影响云端文件。这不是本机下载清理。",confirmLabel:"撤销",cancelLabel:"取消"})))return;if(!connected.current)throw Error("连接已中断");const g=generation.current;await req(p,"/revoke/"+c.id+roomQuery(p.room),"DELETE");if(g!==generation.current)return;setRows(old=>old.filter(x=>x.id!==c.id));setDetail(null);setNotice("已撤销");});}
+ async function unfavorite(f:Favorite){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");if(!(await Dialog.confirm({title:"取消收藏",message:"服务端可能将内容恢复至原空间历史。",confirmLabel:"取消收藏",cancelLabel:"返回"})))return;if(!connected.current)throw Error("连接已中断");const g=generation.current;await req(p,"/favorite?id="+enc(f.id)+"&room="+enc(scope(p.room)),"DELETE");if(g!==generation.current)return;favRequest.current++;setFavorites(old=>old.filter(x=>x.id!==f.id));setDetail(null);await loadFavorites(p,generation.current);setNotice("已取消收藏");});}
  async function deleteFavorite(f:Favorite){await operation(async()=>{if(!connected.current)throw Error("连接尚未就绪");if(!await Dialog.confirm({title:"永久删除收藏",message:"将永久删除云端收藏及对应消息，不会恢复至历史。本机下载副本不受影响。",confirmLabel:"永久删除",cancelLabel:"取消"}))return;if(!connected.current)throw Error("连接已中断");const g=generation.current;await req(p,"/favorite?id="+enc(f.id)+"&permanent=true&room="+enc(scope(p.room)),"DELETE");if(g!==generation.current)return;favRequest.current++;setFavorites(old=>old.filter(x=>x.id!==f.id));setRows(old=>old.filter(x=>x.id!==f.data.id));setDetail(null);await loadFavorites(p,g);setNotice("已永久删除收藏");});}
- const visible=(kind==="file"?mergeFiles(rows,favorites):rows).filter(c=>filterClips(c,query,kind)),favVisible=favorites.filter(f=>filterClips(f.data,query,kind));
- const chosen=detail?(detail.favoriteId?favorites.find(f=>f.id===detail.favoriteId):undefined):undefined;
+ const {history:visible,favorites:favVisible}=useMemo(()=>filterMessages(rows,favorites,query,kind),[rows,favorites,query,kind]);
+ const favIndex=useMemo(()=>favoriteIndex(favorites),[favorites]);
+ const rowIds=useMemo(()=>new Set(rows.map(c=>c.id)),[rows]);
+ const chosen=detail?.favoriteId?favorites.find(f=>f.id===detail.favoriteId):undefined;
  const selected=detail?(detail.favoriteId?chosen?.data:rows.find(c=>c.id===detail.id)||favorites.find(f=>f.data.id===detail.id)?.data):undefined;
- const selectedFavorite=selected?favorites.find(f=>favoriteMatches(f,selected)):undefined;
- // Native List rows are required for platform swipe actions (same as 云邮管家).
- function row(c:Clip,f?:Favorite){
-  const isFile=c.type==="file",local=isFile?cached(c):undefined,unavailable=expired(c,!!f||fileProtected(favorites,c));
-  const label=isFile?c.name||"未命名文件":(c.content||"").trim()||"空文本";
-  const marked=f||favorites.find(x=>favoriteMatches(x,c));
-  const showDetail=()=>{setMoving(null);setDetail({id:c.id,favoriteId:f?.id||(!rows.some(x=>x.id===c.id)?marked?.id:undefined)});};
-  return <HStack key={f?.id||String(c.id)} spacing={0} listRowInsets={{top:0,bottom:0,leading:12,trailing:12}}
-    leadingSwipeActions={busy||!online?undefined:{allowsFullSwipe:false,actions:[<Button title={marked?"取消收藏":"收藏"} systemImage={marked?"star.slash":"star"} tint="systemOrange" action={()=>marked?unfavorite(marked):favorite(c)}/>]}}
-    trailingSwipeActions={busy||(isFile&&!local&&!online)?undefined:{allowsFullSwipe:false,actions:[<Button title={isFile?(local?"打开":"下载"):"复制"} systemImage={isFile?(local?"folder":"arrow.down"):"doc.on.doc"} tint="systemBlue" action={()=>isFile?download(c):copy(c)}/>]}}>
-   <Button buttonStyle="plain" action={showDetail} frame={{maxWidth:"infinity",alignment:"leading"}}>
-    <HStack alignment="top" spacing={10} padding={{vertical:12}} frame={{maxWidth:"infinity",alignment:"leading"}}>
-     {isFile?<Glyph icon={fileIcon(c)} size={36}/>:null}
-     <VStack alignment="leading" spacing={6} frame={{maxWidth:"infinity",alignment:"leading"}}>
-      <Text font="body" foregroundStyle="label" multilineTextAlignment="leading" lineLimit={isFile?2:3} frame={{maxWidth:"infinity",alignment:"leading"}}>{label}</Text>
-      <HStack spacing={6} frame={{maxWidth:"infinity",alignment:"leading"}}><Text font="caption" foregroundStyle="secondaryLabel" multilineTextAlignment="leading">{shortTime(c.timestamp)}{isFile?" · "+bytes(c.size):""}</Text>{isFile&&local?caption("已下载"):isFile&&unavailable?caption("可能已过期"):null}<Spacer minLength={0}/>{marked?<Image systemName="star.fill" font="caption2" foregroundStyle="systemOrange"/>:null}</HStack>
-     </VStack>
-     <Image systemName="chevron.right" font="caption" foregroundStyle="tertiaryLabel" padding={{top:4}}/>
-    </HStack>
-   </Button>
-  </HStack>;
- }
- function feed(items:{c:Clip;f?:Favorite}[]){const groups:{name:string;items:{c:Clip;f?:Favorite}[]}[]=[];for(const item of items){const label=dayLabel(item.c.timestamp);const last=groups[groups.length-1];if(last&&last.name===label)last.items.push(item);else groups.push({name:label,items:[item]});}
- return groups.map((g,i)=><Section key={g.name+"-"+i} header={<Text font="caption" multilineTextAlignment="leading">{g.name}</Text>}>{g.items.map(item=>row(item.c,item.f))}</Section>);}
+ const selectedFavorite=selected?favIndex.messages.get(messageKey(selected)):undefined;
+ const rowActions=useRef<RowActions>({profile:p,open:()=>{},favorite:()=>{},copyOrDownload:()=>{}});
+ rowActions.current={
+  profile:p,
+  open:(c,f)=>{setMoving(null);setDetail({id:c.id,favoriteId:tab==="favorites"||!rowIds.has(c.id)?f?.id:undefined});},
+  favorite:(c,f)=>{if(!connected.current)return;return f?unfavorite(f):favorite(c);},
+  copyOrDownload:c=>c.type==="file"?download(c):copy(c)
+ };
+ const rowSections=useMemo(()=>{
+  const props={profile:p,online,busy,favoriteFor:(c:Clip)=>favIndex.messages.get(messageKey(c)),cached,protectedFile:(c:Clip)=>!!c.cache&&favIndex.files.has(c.cache),actions:rowActions};
+  return {
+   history:messageSections({...props,items:visible.slice(0,showCount).map(c=>({c}))}),
+   favorites:messageSections({...props,items:favVisible.slice(0,showCount).map(f=>({c:f.data,f}))})
+  };
+ },[visible,favVisible,showCount,online,busy,favIndex,localIndex,p]);
  // Native tab selection is the single source of truth. This effect resets
  // transient controls only when the user actually changes tabs, not on sheet dismissal.
  useEffect(()=>{if(previousTab.current===tab)return;previousTab.current=tab;
@@ -238,7 +181,7 @@ function App(){
   if(tab==="downloads")void refreshLocal();
  },[tab]);
 
- const title=({history:"云剪贴板",favorites:"收藏",downloads:"下载",settings:"设置"} as Record<TabKey,string>)[tab],localSize=localFiles.reduce((n,x)=>n+x.size,0);
+ const title=({history:"云剪贴板",favorites:"收藏",downloads:"下载",settings:"设置"} as Record<TabKey,string>)[tab],localSize=useMemo(()=>localFiles.reduce((n,x)=>n+x.size,0),[localFiles]);
  const search=()=> <HStack spacing={9} padding={{leading:13,trailing:10,top:10,bottom:10}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:13}}><Image systemName="magnifyingglass" foregroundStyle="secondaryLabel"/><TextField title="搜索" prompt="搜索当前空间" frame={{maxWidth:"infinity",alignment:"leading"}} value={query} onChanged={v=>{setQuery(inputText(v));setShowCount(20);}}/>{query?<Button buttonStyle="plain" action={()=>setQuery("")}><Image systemName="xmark.circle.fill" foregroundStyle="secondaryLabel"/></Button>:null}</HStack>;
  const filters=()=> <Picker title="消息类型" pickerStyle="segmented" value={kind} onChanged={(value:Kind)=>{setKind(value);setShowCount(20);}}><Text tag="all">全部</Text><Text tag="text">文本</Text><Text tag="link">链接</Text><Text tag="file">文件</Text></Picker>;
 
@@ -262,7 +205,7 @@ function App(){
  const selectedLocal=selected?.type==="file"?cached(selected):undefined;
  const movePanel=moving?<Group><VStack alignment="leading" spacing={8} padding={13}><HStack><Text font="headline">移动到空间</Text><Spacer/><Button title="取消" disabled={busy} action={()=>setMoving(null)}/></HStack>{caption("时间、收藏和云端附件保持不变")}{rooms.filter(s=>s.id!==scope(moving.room||p.room)).map(s=><Button key={s.id} buttonStyle="plain" disabled={busy} action={()=>moveMessage(moving,s.id)}><HStack padding={8}><Image systemName="folder"/><Text>{s.name}</Text><Spacer/><Image systemName="chevron.right" font="caption"/></HStack></Button>)}</VStack></Group>:null;
  const detailActions=selected?(()=>{
-  const canMove=canManage&&rooms.length>1,canRevoke=!chosen&&rows.some(x=>x.id===selected.id);
+  const canMove=canManage&&rooms.length>1,canRevoke=!chosen&&rowIds.has(selected.id);
   const management=[...(canMove?[{title:"移动",icon:"folder",danger:false,action:()=>setMoving(selected)}]:[]),...(selectedFavorite?[{title:"永久删除",icon:"trash",danger:true,action:()=>deleteFavorite(selectedFavorite)}]:[]),...(canRevoke?[{title:"撤销",icon:"trash",danger:true,action:()=>revoke(selected)}]:[])];
   const third=management.length===1?<CompactAction icon={management[0].icon} title={management[0].title} tone={management[0].danger?"danger":"normal"} disabled={busy||!online} action={management[0].action}/>:<Menu disabled={busy||!online||management.length===0} frame={{maxWidth:"infinity"}} label={<CompactActionLabel icon="ellipsis.circle" title="更多" disabled={busy||!online||management.length===0}/>}>{management.map(m=><Button key={m.title} title={m.title==="移动"?"移动到空间":m.title==="撤销"?"撤销云端消息":"永久删除收藏"} systemImage={m.icon} role={m.danger?"destructive":undefined} action={m.action}/>)}</Menu>;
   return <HStack spacing={8} frame={{maxWidth:"infinity"}}><CompactAction icon={selected.type==="file"?(selectedLocal?"folder":"arrow.down"):"doc.on.doc"} title={selected.type==="file"?(selectedLocal?"打开":"下载"):"复制"} tone="primary" disabled={busy||(selected.type==="file"&&!selectedLocal&&!online)} action={()=>selected.type==="file"?download(selected):copy(selected)}/><CompactAction icon={selectedFavorite?"star.slash":"star"} title={selectedFavorite?"取消收藏":"收藏"} disabled={busy||!online} action={()=>selectedFavorite?unfavorite(selectedFavorite):favorite(selected)}/>{third}</HStack>;
@@ -289,11 +232,11 @@ function App(){
  <SectionTitle title="维护"/><Group><Button buttonStyle="plain" disabled={busy} action={()=>operation(async()=>{if(await Dialog.confirm({title:"清除连接",message:"清除本机凭据和未发送草稿，不影响服务器数据。"})){if(!Keychain.remove("cloud-clip.profile")){setError("钥匙串清除失败");return;}const next={base:DEFAULT,key:"",room:"default"};connected.current=false;generation.current++;setOnline(false);setRows([]);setFavorites([]);setRooms([]);spacesRef.current=[];setCanManage(false);setSpaceEditing(false);setSpaceForm(null);setDetail(null);clipboardContext.current++;changeDraft("");setPendingFiles([]);selectTarget("default",false);setP(next);setEpoch(v=>v+1);setBase(next.base);setRoom(next.room);setKey("");}})}><HStack padding={14}><Text foregroundStyle="systemRed">清除连接凭据</Text><Spacer/></HStack></Button></Group><Text font="caption2" foregroundStyle="secondaryLabel" frame={{maxWidth:"infinity"}}>{"版本 "+Script.metadata.version}</Text></VStack>:null}
  </VStack>;
  const messageList=(pageTab:"history"|"favorites")=>{
-  const items=pageTab==="history"?visible.map(c=>({c})):favVisible.map(f=>({c:f.data,f}));
+  const count=pageTab==="history"?visible.length:favVisible.length;
   return <List listStyle="insetGroup" listSectionSpacing="compact" frame={{maxWidth:"infinity",maxHeight:"infinity"}}>
    <Section><VStack listRowInsets={{top:0,bottom:0,leading:0,trailing:0}}>{tabContent(pageTab)}</VStack></Section>
-   {feed(items.slice(0,showCount))}
-   {items.length>showCount?<Section><Button title="加载更多" action={()=>setShowCount(v=>v+20)}/></Section>:null}
+   {rowSections[pageTab]}
+   {count>showCount?<Section><Button title="加载更多" action={()=>setShowCount(v=>v+20)}/></Section>:null}
   </List>;
  };
  const feedback=notice?<HStack spacing={8} padding={{leading:14,trailing:14,top:8,bottom:8}} frame={{maxWidth:"infinity"}} background="secondarySystemGroupedBackground"><Image systemName="checkmark.circle.fill" foregroundStyle="systemGreen"/><Text font="footnote" foregroundStyle="label" lineLimit={2}>{notice}</Text><Button buttonStyle="plain" action={()=>setNotice("")}><Image systemName="xmark" font="caption" foregroundStyle="secondaryLabel"/></Button></HStack>:null;

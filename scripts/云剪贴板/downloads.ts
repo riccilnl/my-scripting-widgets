@@ -20,7 +20,6 @@ export class DownloadStore{
   };
   const next=this.writes.then(run,run);this.writes=next.then(()=>undefined,()=>undefined);return next;
  }
- async locked(){if(!(await this.ensure(false)))return false;const lock=this.root+"/.mutation-lock";if(await FileManager.isLink(lock))throw Error("锁路径异常");return await FileManager.isDirectory(lock);}
  // 只在用户已结束其他实例后调用；不进行自动超时抢锁。
  async resetLock(){if(!(await this.ensure(false)))return false;const lock=this.root+"/.mutation-lock";if(await FileManager.isLink(lock))throw Error("锁路径异常");if(!(await FileManager.exists(lock)))return false;if(!(await FileManager.isDirectory(lock))||(await this.children(lock)).length!==0)throw Error("锁目录异常");await FileManager.remove(lock);return true;}
  async withFile<T>(id:string,work:(item:LocalFile)=>Promise<T>):Promise<T>{return this.exclusive(async()=>{const item=await this.get(id);if(!item?.path||item.incomplete)throw Error("本机文件不存在或不完整");return work(item);});}
@@ -46,7 +45,9 @@ export class DownloadStore{
    return {id,name:m.source.name,size,at:m.at,source:m.source,path,incomplete:false};
   }catch{return incomplete;}
  }
- async list():Promise<LocalFile[]>{if(!(await this.ensure(false)))return [];const results:LocalFile[]=[];for(const path of await this.children(this.root)){const id=path.slice(path.lastIndexOf("/")+1);if(!ID.test(id))continue;const entry=await this.inspect(id);if(entry)results.push(entry);}return results.sort((a,b)=>b.at-a.at);}
+ private async scan(paths:string[]):Promise<LocalFile[]>{const results:LocalFile[]=[];for(const path of paths){const id=path.slice(path.lastIndexOf("/")+1);if(!ID.test(id))continue;const entry=await this.inspect(id);if(entry)results.push(entry);}return results.sort((a,b)=>b.at-a.at);}
+ async list():Promise<LocalFile[]>{return await this.ensure(false)?this.scan(await this.children(this.root)):[];}
+ async snapshot(){if(!await this.ensure(false))return {files:[],pending:0,locked:false};const entries=await this.children(this.root);const lock=this.root+"/.mutation-lock";if(await FileManager.isLink(lock))throw Error("锁路径异常");return {files:await this.scan(entries),pending:entries.filter(p=>STAGE.test(p.slice(p.lastIndexOf("/")+1))).length,locked:await FileManager.isDirectory(lock)};}
  async get(id:string){if(!ID.test(id)||!(await this.ensure(false)))return null;return this.inspect(id);}
  async find(source:Source,preferredId?:string){if(preferredId){const item=await this.get(preferredId);if(item&&!item.incomplete&&sameSource(item.source,source))return item;}return (await this.list()).find(x=>!x.incomplete&&sameSource(x.source,source));}
  async put(source:Source,data:Data):Promise<LocalFile>{return this.exclusive(()=>this.putInternal(source,data));}
@@ -67,6 +68,5 @@ export class DownloadStore{
  }
  async clear(confirmed?:LocalFile[]){return this.exclusive(async()=>{const entries=confirmed||await this.list();let count=0,freed=0,failed=0;for(const x of entries){try{const current=await this.get(x.id);if(!current)continue;await this.removeInternal(x.id);count++;freed+=current.size;}catch{failed++;}}return {count,freed,failed};});}
  async stageIds(){if(!(await this.ensure(false)))return [];return (await this.children(this.root)).map(p=>p.slice(p.lastIndexOf("/")+1)).filter(id=>STAGE.test(id));}
- async pendingStages(){return (await this.stageIds()).length;}
  async discardStages(ids:string[]){return this.exclusive(async()=>{const current=await this.stageIds();let count=0,failed=0;for(const id of new Set(ids)){if(!STAGE.test(id)||!current.includes(id))continue;try{await this.removeFolder(this.root+"/"+id);count++;}catch{failed++;}}return {count,failed};});}
 }

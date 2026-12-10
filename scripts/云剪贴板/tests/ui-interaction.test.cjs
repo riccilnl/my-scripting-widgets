@@ -6,7 +6,8 @@ test("navigation remains callable during history synchronization and after histo
  const bundle=process.env.CLOUD_CLIP_UI_BUNDLE
  assert.ok(bundle,"Set CLOUD_CLIP_UI_BUNDLE to an esbuild CommonJS bundle of index.tsx")
  const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree,serviceAvailable=true,stallHealth=false,clipboardReads=0,clipboardWrites=[],favoriteWrites=[],fixtureFavorites=[],clipboardValue="should-never-auto-fill",clipboardURL;const sceneListeners=new Set()
- const node=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children||[]}})
+ let rowBuilds=0;
+ const node=(type,props,...children)=>{if(type==="HStack"&&props?.listRowInsets&&(props.leadingSwipeActions||props.trailingSwipeActions))rowBuilds++;return {type,props:{...props,children:children.length?children:props?.children||[]}}}
  global.React={createElement:node,Fragment:"Fragment"}
  global.FileManager={appGroupDocumentsDirectory:"/fixture",isLink:async()=>false,exists:async()=>false}
  global.Keychain={get:()=>JSON.stringify({base:"http://fixture.invalid",key:"",room:"default"}),set:()=>true}
@@ -21,10 +22,11 @@ test("navigation remains callable during history synchronization and after histo
  return {status:200,ok:true,json:async()=>pathname==="/health"?{status:serviceAvailable?"healthy":"unhealthy",upgradePending:false}:pathname==="/ready"?{status:"ready"}:pathname==="/spaces"?catalog:pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]}
  }
  global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
- const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.6"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
+ const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.7"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
   AppEvents:{scenePhase:{addListener(fn){sceneListeners.add(fn)},removeListener(fn){sceneListeners.delete(fn)}}},
   useState(initial){const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==="function"?initial():initial};return [slots[i].value,v=>{const next=typeof v==="function"?v(slots[i].value):v;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true}}]},
   useObservable(initial){const i=cursor++;if(!slots[i]){const observable={value:initial,setValue(v){if(!Object.is(this.value,v)){this.value=v;dirty=true}}};slots[i]={observable}}return slots[i].observable},
+  useMemo(fn,deps){const i=cursor++,old=slots[i];if(!old||old.deps.length!==deps.length||deps.some((v,j)=>!Object.is(v,old.deps[j]))){slots[i]={deps,value:fn()}}return slots[i].value},
   useRef(initial){const i=cursor++;return slots[i]||(slots[i]={current:initial})},
   useEffect(fn,deps){const i=cursor++,old=slots[i];if(!old||deps.some((x,j)=>!Object.is(x,old.deps[j]))||deps.length!==old.deps.length){effects.push(()=>{old?.cleanup?.();slots[i]={deps,cleanup:fn()}})}}
  }
@@ -113,6 +115,11 @@ test("navigation remains callable during history synchronization and after histo
     assert.equal(text.props.multilineTextAlignment,"leading");assert.equal(text.props.frame.alignment,"leading");
   }
   for(const sample of ["English first line","中文首行"]){assert.ok(all(tree,x=>x.type==="Text"&&label(x).includes(sample)&&x.props.multilineTextAlignment==="leading").length);}
+  const initialRowBuilds=rowBuilds;
+  for(let i=0;i<30;i++){draftField().props.onChanged("edit-"+i);render();}
+  draftField().props.onChanged("");render();
+  assert.equal(rowBuilds,initialRowBuilds,"draft edits must reuse message row nodes");
+  console.log("PERF_DRAFT_EDITS 31 additional_message_row_builds",rowBuilds-initialRowBuilds);
   const firstRow=swipeRows.find(x=>label(x).includes("fixture-70"));
   await firstRow.props.trailingSwipeActions.actions[0].props.action();render();assert.equal(clipboardWrites.at(-1),"fixture-70");
   await firstRow.props.leadingSwipeActions.actions[0].props.action();render();assert.equal(favoriteWrites.at(-1).id,70);
