@@ -142,11 +142,11 @@ test("image URL import checks empty body and keeps image request headers",async(
   }finally{globalThis.fetch=original}
 })
 
-test("editing uses native toolbar state and never registers native onDelete",()=>{
+test("editing uses native delete and reorder controls",()=>{
   const source=require("node:fs").readFileSync(path.join(__dirname,"../index.tsx"),"utf8")
   assert.match(source,/confirmationAction:\s*<EditButton\s*\/>/)
+  assert.match(source,/onDelete=\{canEdit\?deleteRows:undefined\}/)
   assert.match(source,/onMove=\{canEdit\?/)
-  assert.match(source,/EnvironmentValuesReader key=\{name\} keys=\{\["editMode"\]\}/)
-  assert.match(source,/trailingSwipeActions=\{canEdit&&env\.editMode\?\.isEditing\?/)
-  assert.doesNotMatch(source,/\bonDelete=|toggleEditing|useObservable\(\(\)=>EditMode/)
+  assert.match(source,/function deleteRows\(indices:number\[\]\)\s*\{\s*if\(!canEdit\)return\s*const \{next,removed\}=deleteSelectionIndices\(names,indices\)\s*if\(removed.length\)apply\(next\)/)
+  assert.doesNotMatch(source,/EnvironmentValuesReader|trailingSwipeActions|toggleEditing/)
 })

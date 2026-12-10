@@ -1,4 +1,4 @@
-import { Button, EditButton, EnvironmentValuesReader, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState } from "scripting"
+import { Button, EditButton, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState } from "scripting"
 import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, reorderNames, deleteSelectionIndices, syncProfiles, normalizeProfile, readItem, scanScripts, type Profile, type Scan, type WidgetScriptItem } from "./shared"
 import { ScriptIcon } from "./script-icon"
 import { IconEditor } from "./icon-editor"
@@ -286,20 +286,18 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
         {notice?<Text font="caption" foregroundStyle="systemOrange">{notice}</Text>:null}
       </Section>:null}
       <Section header={<Text>已选脚本</Text>}
-        footer={<Text foregroundStyle="secondaryLabel">点击图标更换图片；改名后点击关联；进入编辑模式后左滑删除或拖动排序。最后一个分组移除该脚本时，同时清理图片。小、中、大组件最多显示前 4、10、20 项。</Text>}>
+        footer={<Text foregroundStyle="secondaryLabel">点击图标更换图片；改名后点击关联；进入编辑模式后点击左侧减号删除，或拖动排序。最后一个分组移除该脚本时，同时清理图片。小、中、大组件最多显示前 4、10、20 项。</Text>}>
         {!names.length ? <VStack alignment="center" spacing={8} padding={20} frame={{maxWidth:"infinity"}}>
           <Image systemName="square.grid.2x2" font={30} foregroundStyle="secondaryLabel" />
           <Text font="headline">添加常用脚本</Text>
           <Text font="subheadline" foregroundStyle="secondaryLabel">将喜欢的脚本放在桌面上</Text>
           <Button title="添加脚本" buttonStyle="borderedProminent" disabled={!canEdit} action={openAdd} />
-        </VStack> : <ForEach count={names.length} onMove={canEdit?(indices,offset)=>{apply(reorderNames(names,indices,offset))}:undefined}
+        </VStack> : <ForEach count={names.length} onDelete={canEdit?deleteRows:undefined} onMove={canEdit?(indices,offset)=>{apply(reorderNames(names,indices,offset))}:undefined}
           itemBuilder={i=>{
             const name=names[i]
             const item=byName.get(name)
             const status=isControlScript(name)?"基础服务，不显示":!item?(scan.error||scan.skipped?"尚未核实":"名称未找到"):null
-            return <EnvironmentValuesReader key={name} keys={["editMode"]}>
-              {env=><HStack spacing={12} frame={{minHeight:40}}
-                trailingSwipeActions={canEdit&&env.editMode?.isEditing?{allowsFullSwipe:false,actions:[<Button title="删除" role="destructive" action={()=>deleteRows([names.indexOf(name)])} />]}:undefined}>
+            return <HStack key={name} spacing={12} frame={{minHeight:40}}>
               <Button buttonStyle="plain" disabled={!!pendingRename||!item||isControlScript(name)} action={()=>{if(item)setIconTarget(item)}}>
                 <VStack frame={{width:34,height:34}}>
                   <ScriptIcon key={name+":"+iconRevision} item={item??{name,icon:"exclamationmark",color:null}} size={34} />
@@ -314,8 +312,7 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
                 <Image systemName={hasCustomIcon(name)?"photo.fill":"photo"} font={16} foregroundStyle={hasCustomIcon(name)?"systemBlue":"secondaryLabel"} />
               </Button>}
               <Text font="caption" foregroundStyle="secondaryLabel">{String(i+1).padStart(2,"0")}</Text>
-              </HStack>}
-            </EnvironmentValuesReader>
+            </HStack>
           }} />}
         {names.length>0 ? <Button buttonStyle="plain" disabled={!canEdit||names.length>=MAX_WIDGET_ITEMS} action={openAdd}>
           <HStack spacing={12} padding={{vertical:4}}>
