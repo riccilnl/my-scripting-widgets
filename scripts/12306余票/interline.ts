@@ -1,7 +1,8 @@
 import type { Train } from "./api"
 import { shiftDate } from "./model"
+import { decodeSeats, seatFields, trainFeatures } from "./details"
 
-export type Station = { name: string; code: string; city: string }
+export type Station = { name: string; code: string; city: string; pinyin?: string; short?: string }
 export type Place = { code: string; name: string; codes: string[] }
 export type Journey = {
   first: Train; second: Train; waitMinutes: number; totalMinutes: number;
@@ -14,14 +15,18 @@ export function parseStationDirectory(text: string): Station[] {
   return text.split("@").flatMap(item => {
     const f = item.split("|")
     if (!/^[A-Z]{3}$/.test(f[2] ?? "") || !f[1]) return []
-    return [{ name: f[1].trim(), code: f[2], city: (f[7] ?? "").trim() }]
+    return [{ name: f[1].trim(), code: f[2], city: (f[7] ?? "").trim(), pinyin: (f[3] ?? "").trim(), short: (f[4] ?? "").trim() }]
   })
 }
 export function resolvePlace(stations: Station[], input: string): Place {
-  const name = input.trim().replace(/站$/, "").replace(/\s+/g, "")
+  const raw = input.trim().replace(/\s+/g, "")
+  const byCode = stations.find(s => s.code === raw.toUpperCase())
+  if (byCode) return { code: byCode.code, name: byCode.name, codes: [byCode.code] }
+  const explicitStation = raw.endsWith("站")
+  const name = raw.replace(/站$/, "")
   const exact = stations.find(s => s.name.replace(/\s+/g, "") === name)
   const city = stations.filter(s => s.city.replace(/\s+/g, "") === name)
-  if (city.length && exact) return { code: exact.code, name, codes: [...new Set([exact.code, ...city.map(s => s.code)])] }
+  if (!explicitStation && city.length && exact) return { code: exact.code, name, codes: [...new Set([exact.code, ...city.map(s => s.code)])] }
   if (exact) return { code: exact.code, name, codes: [exact.code] }
   if (city.length) throw new Error("该城市没有同名查询站，请输入具体车站（如 " + city.slice(0, 3).map(s => s.name).join("、") + "）")
   throw new Error("未找到车站或城市：" + input)
@@ -46,19 +51,15 @@ function dateValue(v: unknown): string {
   const s = String(v ?? "")
   return /^\d{8}$/.test(s) ? s.slice(0, 4) + "-" + s.slice(4, 6) + "-" + s.slice(6) : s
 }
-const seatFields = [["商务座","swz"],["特等座","tz"],["一等座","zy"],["二等座","ze"],["高级软卧","gr"],["软卧","rw"],["硬卧","yw"],["软座","rz"],["硬座","yz"],["无座","wz"],["其他","qt"]]
 function leg(raw: any): Train | null {
   if (!raw || typeof raw !== "object") return null
   const required = ["train_no","station_train_code","from_station_name","to_station_name","from_station_telecode","to_station_telecode","start_time","arrive_time","lishi"]
   if (required.some(k => typeof raw[k] !== "string" || !raw[k])) return null
-  const seats = seatFields.flatMap(([name,key]) => {
-    const v = raw[key + "_num"]
-    return v === undefined || v === null || String(v).trim() === "" || v === "--" ? [] : [{ name, count: String(v) }]
-  })
+  const seats = decodeSeats(Object.fromEntries(seatFields.map(([, ,key])=>[key,raw[key+"_num"]])), raw.yp_info, raw.seat_discount_info)
   return { trainNo: raw.train_no, startCode: raw.start_station_telecode || raw.from_station_telecode,
     endCode: raw.end_station_telecode || raw.to_station_telecode, fromCode: raw.from_station_telecode, toCode: raw.to_station_telecode,
     code: raw.station_train_code, from: raw.from_station_name, to: raw.to_station_name,
-    depart: raw.start_time, arrive: raw.arrive_time, duration: raw.lishi, seats }
+    depart: raw.start_time, arrive: raw.arrive_time, duration: raw.lishi, seats, features: trainFeatures(raw.dw_flag), canBuy: raw.canWebBuy === "N" ? false : raw.canWebBuy === "Y" ? true : undefined }
 }
 export function parseJourney(raw: any, date: string, from: Place, to: Place, via?: Place): Journey | null {
   if (!raw || !Array.isArray(raw.fullList) || raw.fullList.length !== 2) return null

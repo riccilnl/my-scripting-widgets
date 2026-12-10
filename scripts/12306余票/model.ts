@@ -28,7 +28,7 @@ export function seatStatus(count: string): "available" | "waitlist" | "unavailab
   return "unknown"
 }
 export function hasSeat(train: Train): boolean {
-  return train.seats.some(s => seatStatus(s.count) === "available")
+  return train.canBuy !== false && train.seats.some(s => seatStatus(s.count) === "available")
 }
 export function matches(train: Train, type: string): boolean {
   const code = train.code.toUpperCase()

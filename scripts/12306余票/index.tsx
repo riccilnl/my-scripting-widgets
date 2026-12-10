@@ -1,11 +1,12 @@
 import {
-  Navigation, NavigationStack, Script, ScrollView, LazyVStack, VStack, HStack,
+  Navigation, NavigationStack, TabView, Tab, Script, ScrollView, LazyVStack, VStack, HStack,
   Text, TextField, Button, Image, Spacer, Divider, DatePicker, ProgressView,
-  useState, useRef, type Color, type VirtualNode
+  useState, useRef, useObservable, useEffect, type Color, type VirtualNode
 } from "scripting"
-import { searchTickets, searchTransfers, trainStops, type Train, type Stop } from "./api"
+import { searchTickets, searchTransfers, trainStops, getStations, searchTrainCode, queryFullRoute, type Train, type Stop } from "./api"
 import { todayChina, shiftDate, dateLabel, pickerDate, pickerDay, hasSeat, seatStatus, matches, arrivalDay } from "./model"
-import { sortJourneys, durationLabel, type Journey, type Sort } from "./interline"
+import { sortJourneys, durationLabel, type Journey, type Sort, type Station } from "./interline"
+import { stationMatches, minimumFare, type TrainMatch } from "./details"
 
 const accent: Color = "systemBlue"
 const surface: Color = "secondarySystemGroupedBackground"
@@ -14,6 +15,7 @@ const muted: Color = "secondaryLabel"
 const fill: Color = "tertiarySystemFill"
 type Mode = "direct" | "transfer"
 type Screen = "home" | "results" | "stops"
+type HomeTab = "tickets" | "train" | "station"
 type Query = { from: string; to: string; via: string; date: string }
 type Result = { query: Query; loading: boolean; directError: string; transferError: string; trains: Train[]; connections: Journey[]; partial: boolean; rejected: number }
 type Detail = { train: Train; date: string; loading: boolean; error: string; stops: Stop[] }
@@ -110,6 +112,8 @@ function SeatGrid({ train }: { train: Train }) {
           <Text font="caption" foregroundStyle={muted} lineLimit={1}>{s.name}</Text>
           <Text font="subheadline" fontWeight="semibold" lineLimit={1}
             foregroundStyle={status === "available" ? "systemGreen" : status === "waitlist" ? "systemOrange" : muted}>{s.count}</Text>
+          {s.price !== undefined ? <Text font="caption" foregroundStyle={muted}>{"¥" + s.price.toFixed(1)}</Text> : null}
+          {s.discount !== undefined ? <Text font="caption2" foregroundStyle="systemOrange">{s.discount + "折"}</Text> : null}
         </VStack>
       })}
       {Array.from({ length: 3 - row.length }, (_, n) => <Spacer key={n} frame={{ maxWidth: "infinity" }} />)}
@@ -145,6 +149,8 @@ function TrainBody({ train, open, busy }: { train: Train; open: () => void; busy
       </VStack>
       <TimeStation time={train.arrive} station={train.to} trailing nextDay={arrivalDay(train) ?? 0} />
     </HStack>
+    {train.features?.length ? <Text font="caption" foregroundStyle={muted}>{train.features.join(" · ")}</Text> : null}
+    {train.canBuy === false || train.saleStatus || train.saleTime || train.waitlist ? <Text font="caption" foregroundStyle="systemOrange">{[train.canBuy === false ? "暂不可购" : "", train.saleStatus, train.saleTime ? train.saleTime + " 起售" : "", train.waitlist ? "支持候补" : ""].filter(Boolean).join(" · ")}</Text> : null}
     <SeatGrid train={train} />
   </VStack>
 }
@@ -155,7 +161,7 @@ function TransferCard({ connection, number, open, busy }: { connection: Journey;
   return <Card>
     <HStack>
       <Text font="headline" fontWeight="semibold">{"方案 " + number}</Text>
-      <Spacer /><Text font="caption" foregroundStyle={accent}>{durationLabel(connection.totalMinutes)}</Text>
+      <Spacer /><VStack alignment="trailing" spacing={2}><Text font="caption" foregroundStyle={accent}>{durationLabel(connection.totalMinutes)}</Text>{minimumFare(connection.first) !== undefined && minimumFare(connection.second) !== undefined ? <Text font="caption" foregroundStyle={muted}>{"¥" + (minimumFare(connection.first)! + minimumFare(connection.second)!).toFixed(1) + " 起（两段）"}</Text> : null}</VStack>
     </HStack>
     <Text font="caption" foregroundStyle={muted}>{connection.firstDate + " · 第一程"}</Text>
     <TrainBody train={connection.first} open={() => open(connection.first, connection.firstDate)} busy={busy} />
@@ -185,7 +191,7 @@ function StopsCard({ detail }: { detail: Detail }) {
       <Divider />
       <HStack spacing={5} frame={{ minHeight: 38 }}>
         <Icon name={i === 0 || i === detail.stops.length - 1 ? "circle.fill" : "circle"} color={accent} size={10} />
-        <Text font="subheadline" fontWeight={s.station === detail.train.from || s.station === detail.train.to ? "bold" : "regular"} frame={wide}>{s.station}</Text>
+        <Text font="subheadline" fontWeight={s.station === detail.train.from || s.station === detail.train.to ? "bold" : "regular"} frame={wide}>{s.station + (s.dayOffset && s.dayOffset > 0 ? " +" + s.dayOffset : "")}</Text>
         <Text font="subheadline" frame={{ width: 55 }}>{s.arrive}</Text>
         <Text font="subheadline" frame={{ width: 55 }}>{s.depart}</Text>
         <Text font="caption" foregroundStyle={muted} frame={{ width: 40 }}>{s.stay}</Text>
@@ -196,6 +202,28 @@ function StopsCard({ detail }: { detail: Detail }) {
 function App() {
   const dismiss = Navigation.useDismiss()
   const [screen, setScreen] = useState<Screen>("home")
+  const [homeTab, setHomeTabState] = useState<HomeTab>("tickets")
+  const tabSelection = useObservable<string>("tickets")
+  function setHomeTab(value:HomeTab) { tabSelection.setValue(value); setHomeTabState(value) }
+  useEffect(() => {
+    const listener = (v:string) => { if(v==="tickets"||v==="train"||v==="station"){setHomeTabState(v);setEditing(null)} }
+    tabSelection.subscribe(listener)
+    return () => { tabSelection.unsubscribe(listener) }
+  }, [])
+  const [directory, setDirectory] = useState<Station[]>([])
+  const [stationLoading, setStationLoading] = useState(false)
+  const [stationError, setStationError] = useState("")
+  const [stationQuery, setStationQuery] = useState("")
+  const [editing, setEditing] = useState<"from" | "to" | "via" | null>(null)
+  const [trainCode, setTrainCode] = useState("")
+  const [trainDate, setTrainDate] = useState(todayChina())
+  const [trainMatches, setTrainMatches] = useState<TrainMatch[]>([])
+  const [route, setRoute] = useState<{ train: TrainMatch; date: string; stops: Stop[] } | null>(null)
+  const [trainError, setTrainError] = useState("")
+  const [trainBusy, setTrainBusy] = useState(false)
+  const [trainSearched, setTrainSearched] = useState(false)
+  const stationPending = useRef(false)
+  const routePending = useRef(false)
   const [mode, setMode] = useState<Mode>("direct")
   const [from, setFrom] = useState("广州")
   const [to, setTo] = useState("重庆")
@@ -209,6 +237,39 @@ function App() {
   const [detail, setDetail] = useState<Detail | null>(null)
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
+  async function loadDirectory() {
+    if(stationPending.current || directory.length) return
+    stationPending.current=true;setStationLoading(true);setStationError("")
+    try { setDirectory(await getStations()) } catch(e) { setStationError(message(e)) }
+    finally { stationPending.current=false;setStationLoading(false) }
+  }
+  useEffect(() => { if(homeTab==="station") void loadDirectory() }, [homeTab])
+  function editStation(field:"from"|"to"|"via",value:string) {
+    setEditing(field);setStationQuery(value);setFormError("")
+    if(field==="from")setFrom(value);else if(field==="to")setTo(value);else setVia(value)
+    void loadDirectory()
+  }
+  function selectStation(value:string) {
+    if(editing==="from")setFrom(value);else if(editing==="to")setTo(value);else if(editing==="via")setVia(value)
+    setEditing(null);setFormError("")
+  }
+  async function loadRoute(train:TrainMatch,date:string) {
+    if(routePending.current)return
+    routePending.current=true;setTrainBusy(true);setTrainError("");setRoute(null)
+    try {setRoute({train,date,stops:await queryFullRoute(date,train.no)})}
+    catch(e){setTrainError(message(e))}
+    finally{routePending.current=false;setTrainBusy(false)}
+  }
+  async function searchCode() {
+    if(routePending.current)return
+    routePending.current=true;setTrainBusy(true);setTrainError("");setTrainMatches([]);setRoute(null);setTrainSearched(false)
+    const snapshot=trainDate
+    let list:TrainMatch[]=[]
+    try{list=await searchTrainCode(snapshot,trainCode);setTrainMatches(list);setTrainSearched(true)}
+    catch(e){setTrainError(message(e))}
+    finally{routePending.current=false;setTrainBusy(false)}
+    if(list.length===1)await loadRoute(list[0],snapshot)
+  }
   function changeField(setter: (v: string) => void, value: string) { setter(value); setFormError("") }
   async function query(q: Query) {
     if (pending.current) return
@@ -254,6 +315,7 @@ function App() {
     if (next < todayChina()) return
     setDate(next); void query({ ...result.query, date: next })
   }
+  const suggestions = stationMatches(directory, stationQuery)
   const q = result?.query
   const trains = result?.trains.filter(t => matches(t, type) && (!availableOnly || hasSeat(t))) ?? []
   const connections = sortJourneys(result?.connections.filter(c => matches(c.first, type) && matches(c.second, type) && (!availableOnly || (hasSeat(c.first) && hasSeat(c.second)))) ?? [], sort)
@@ -262,21 +324,28 @@ function App() {
   return <NavigationStack>
     <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={background}
       toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}>
-      <Header title={screen === "home" ? "12306余票" : screen === "stops" ? "经停站" : "出行方案"}
+      <Header title={screen === "home" ? homeTab === "train" ? "车次查询" : homeTab === "station" ? "车站查询" : "12306余票" : screen === "stops" ? "经停站" : "出行方案"}
         back={back} close={dismiss} busy={busy}
         refresh={screen === "results" && q ? () => { void query(q) } : screen === "stops" && detail ? () => { void openStops(detail.train, detail.date) } : undefined} />
-      {screen === "home" ? <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+      {screen === "home" ? <TabView selection={tabSelection} tint={accent} frame={{maxWidth:"infinity",maxHeight:"infinity"}}>
+      <Tab title="余票" systemImage="tram.fill" value="tickets"><ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
         <VStack spacing={16} alignment="leading" padding={{ horizontal: 16, top: 8, bottom: 24 }} frame={{ maxWidth: 660 }}>
           <Card>
             <HStack spacing={10} alignment="center">
-              <StationField title="出发城市 / 车站" value={from} change={v => changeField(setFrom, v)} />
+              <StationField title="出发城市 / 车站" value={from} change={v => editStation("from",v)} />
               <IconButton icon="arrow.left.arrow.right" label="交换出发站和到达站" action={() => { setFrom(to); setTo(from); setFormError("") }} />
-              <StationField title="到达城市 / 车站" value={to} change={v => changeField(setTo, v)} />
+              <StationField title="到达城市 / 车站" value={to} change={v => editStation("to",v)} />
             </HStack>
-            <VStack alignment="leading" spacing={10}><Divider /><StationField title="指定中转地（可选，留空自动推荐）" value={via} change={v => changeField(setVia, v)} /></VStack>
+            <VStack alignment="leading" spacing={10}><Divider /><StationField title="指定中转地（可选，留空自动推荐）" value={via} change={v => editStation("via",v)} /></VStack>
             <Divider />
             <DateControl date={date} change={v => changeField(setDate, v)} />
           </Card>
+          {editing ? <Card>
+            <HStack><Text font="headline">选择城市 / 车站</Text><Spacer/><Button title="收起" action={()=>setEditing(null)}/></HStack>
+            {stationLoading ? <ProgressView/> : null}
+            {stationError ? <Button title="加载失败，重试" action={()=>void loadDirectory()}/> : null}
+            {suggestions.slice(0,8).map(s=><Button key={s.code} action={()=>selectStation(s.name+"站")} buttonStyle="plain"><HStack frame={{minHeight:40}}><Text>{s.name}</Text><Spacer/><Text font="caption" foregroundStyle={muted}>{s.city}</Text></HStack></Button>)}
+          </Card> : null}
           <VStack alignment="leading" spacing={8} frame={wide}>
             <SectionTitle title="车次类型" /><ChoiceBar values={filters} value={type} change={setType} />
           </VStack>
@@ -287,7 +356,41 @@ function App() {
             <Text font="subheadline" foregroundStyle={muted} frame={wide}>输入城市或具体车站，同时查询直达和自动中转。留空中转地即可自动推荐；跨站换乘请预留交通时间。</Text>
           </Card>
         </VStack>
-      </ScrollView> : null}
+      </ScrollView></Tab>
+      <Tab title="车次" systemImage="list.bullet.rectangle" value="train">
+        <ScrollView scrollIndicator="hidden" frame={{maxHeight:"infinity"}}>
+          <VStack alignment="leading" spacing={14} padding={16} frame={{maxWidth:660}}>
+            <Card>
+              <StationField title="车次号" value={trainCode} change={v=>{if(routePending.current)return;setTrainCode(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
+              <Divider/><DateControl date={trainDate} change={v=>{if(routePending.current)return;setTrainDate(v);setTrainMatches([]);setRoute(null);setTrainSearched(false);setTrainError("")}}/>
+              <Action title="查询完整时刻表" loading={trainBusy} disabled={!trainCode.trim()} action={()=>void searchCode()}/>
+            </Card>
+            {trainError ? <Status icon="exclamationmark.triangle" title="查询失败" detail={trainError} retry={()=>void searchCode()}/> : null}
+            {trainSearched&&!trainMatches.length&&!trainBusy ? <Status icon="tram" title="未找到该车次"/> : null}
+            {trainMatches.length>1 ? <Card>{trainMatches.map(t=><Button key={t.no} disabled={trainBusy} action={()=>void loadRoute(t,trainDate)} buttonStyle="plain"><HStack frame={{minHeight:44}}><Text fontWeight="semibold">{t.code}</Text><Spacer/><Text font="caption">{t.from+" → "+t.to}</Text><Icon name="chevron.right"/></HStack></Button>)}</Card> : null}
+            {route ? <Card>
+              <Text font="title2" fontWeight="bold">{route.train.code}</Text><Text foregroundStyle={muted}>{route.date+" · "+route.train.from+" → "+route.train.to}</Text>
+              <Divider/>
+              <HStack><Text font="caption" foregroundStyle={muted} frame={wide}>车站</Text><Text font="caption" foregroundStyle={muted} frame={{width:60}}>到达</Text><Text font="caption" foregroundStyle={muted} frame={{width:60}}>出发</Text></HStack>
+              {route.stops.map((s,i)=><VStack key={i} spacing={8}><Divider/><HStack spacing={6} frame={{minHeight:36}}><Text font="caption" foregroundStyle={muted}>{s.stationNo||String(i+1)}</Text><VStack alignment="leading" frame={wide}><Text fontWeight="semibold">{s.station}</Text>{s.day||s.dayOffset ? <Text font="caption2" foregroundStyle={muted}>{s.day||"+"+s.dayOffset}</Text>:null}</VStack><Text frame={{width:60}}>{s.arrive}</Text><Text frame={{width:60}}>{s.depart}</Text></HStack></VStack>)}
+              {!route.stops.length?<Text foregroundStyle={muted}>暂无时刻表</Text>:null}
+            </Card>:null}
+          </VStack>
+        </ScrollView>
+      </Tab>
+      <Tab title="车站" systemImage="building.2" value="station">
+        <ScrollView scrollIndicator="hidden" frame={{maxHeight:"infinity"}}>
+          <LazyVStack spacing={10} padding={16} frame={{maxWidth:660}}>
+            <Card><StationField title="城市、车站、拼音或代码" value={stationQuery} change={v=>{setStationQuery(v);void loadDirectory()}}/><Text font="caption" foregroundStyle={muted}>{directory.length ? "已加载 "+directory.length+" 个车站" : "查询 12306 车站目录"}</Text></Card>
+            {stationLoading?<Status icon="clock" title="正在加载车站" loading/>:null}
+            {stationError?<Status icon="exclamationmark.triangle" title="加载失败" detail={stationError} retry={()=>void loadDirectory()}/>:null}
+            {suggestions.slice(0,80).map(s=><Card key={s.code}><HStack><VStack alignment="leading" spacing={5} frame={wide}><Text font="headline">{s.name}</Text><Text font="caption" foregroundStyle={muted}>{[s.city,s.pinyin,s.code].filter(Boolean).join(" · ")}</Text></VStack><Button title="出发" action={()=>{setFrom(s.name+"站");setHomeTab("tickets")}}/><Button title="到达" action={()=>{setTo(s.name+"站");setHomeTab("tickets")}}/></HStack></Card>)}
+            {stationQuery.trim()&&!stationLoading&&!stationError&&!suggestions.length?<Status icon="magnifyingglass" title="未找到匹配车站"/>:null}
+            {suggestions.length>80?<Text font="caption" foregroundStyle={muted}>显示前80项，请缩小搜索范围。</Text>:null}
+          </LazyVStack>
+        </ScrollView>
+      </Tab>
+      </TabView> : null}
       {screen === "results" && result && q ? <VStack spacing={10} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
         <VStack alignment="leading" spacing={9} padding={{ horizontal: 16, bottom: 6 }}>
           <Text font="headline" lineLimit={2} frame={wide}>{q.from + " → " + q.to}</Text>

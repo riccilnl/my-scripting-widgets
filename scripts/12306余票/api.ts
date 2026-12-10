@@ -1,7 +1,8 @@
 import { fetch } from "scripting"
+import { decodeSeats, seatFields, trainFeatures, saleTime, parseTrainSearch, parseRoute, type Seat, type TrainMatch } from "./details"
 import { parseStationDirectory, resolvePlace, parseTransferPath, parseTransferPage, type Station, type TransferResult } from "./interline"
 
-export type Train = { trainNo: string; fromCode?: string; toCode?: string; startCode: string; endCode: string; code: string; from: string; to: string; depart: string; arrive: string; duration: string; seats: { name: string; count: string }[] }
+export type Train = { trainNo: string; fromCode?: string; toCode?: string; startCode: string; endCode: string; code: string; from: string; to: string; depart: string; arrive: string; duration: string; seats: Seat[]; canBuy?: boolean; saleTime?: string; saleStatus?: string; waitlist?: boolean; features?: string[] }
 const BASE = "https://kyfw.12306.cn"
 const HEADERS = { "Accept": "application/json,text/html,*/*", "Referer": BASE + "/otn/leftTicket/init" }
 let sessionCookie = ""
@@ -41,7 +42,6 @@ export function parseTickets(raw: unknown, stations: Record<string,string>): Tra
   const map: Record<string,string> = data.map && typeof data.map === "object" ? data.map : {}
   const reverse: Record<string,string> = {}
   Object.keys(stations).forEach(name => { reverse[stations[name]] = name })
-  const seatFields: [string,number][] = [["商务座",32],["一等座",31],["二等座",30],["软卧",23],["硬卧",28],["硬座",29],["无座",26]]
   return data.result.map((line: unknown) => {
     if (typeof line !== "string") return null
     const f = line.split("|")
@@ -50,7 +50,10 @@ export function parseTickets(raw: unknown, stations: Record<string,string>): Tra
       trainNo: f[2], fromCode: f[6], toCode: f[7], startCode: f[4], endCode: f[5], code: f[3], from: map[f[6]] || reverse[f[6]] || f[6],
       to: map[f[7]] || reverse[f[7]] || f[7],
       depart: f[8], arrive: f[9], duration: f[10],
-      seats: seatFields.map(([name,index]) => ({name,count:f[index] || "--"}))
+      seats: decodeSeats(Object.fromEntries(seatFields.map(([,index,key])=>[key,f[index]])), f[12], f[54]),
+      canBuy: f[11] === "Y" ? true : f[11] === "N" ? false : undefined,
+      saleStatus: f[1] && f[1] !== "预订" ? f[1] : undefined, saleTime: saleTime(f[55]),
+      waitlist: f[37] === "1" ? true : f[37] === "0" ? false : undefined, features: trainFeatures(f[46])
     } as Train
   }).filter((t: Train | null): t is Train => !!t)
 }
@@ -60,7 +63,7 @@ function validateDate(date: string): void {
   if (date < today) throw new Error("出发日期不能早于今天")
 }
 let stationCache: { at: number; stations: Station[] } | null = null
-async function getStations(): Promise<Station[]> {
+export async function getStations(): Promise<Station[]> {
   if (stationCache && Date.now() - stationCache.at < 3600000) return stationCache.stations
   let urls: string[] = []
   try {
@@ -96,7 +99,7 @@ export async function searchTickets(date: string, from: string, to: string): Pro
   return parseTickets(payload, stations).filter(t => origin.codes.includes(t.fromCode ?? "") && destination.codes.includes(t.toCode ?? ""))
 }
 
-export type Stop = { station: string; arrive: string; depart: string; stay: string }
+export type Stop = { station: string; arrive: string; depart: string; stay: string; day?: string; dayOffset?: number; stationNo?: string; running?: string }
 export async function trainStops(train: Train, date: string): Promise<Stop[]> {
   const params = "train_no=" + encodeURIComponent(train.trainNo)
     + "&from_station_telecode=" + encodeURIComponent(train.startCode)
@@ -104,13 +107,7 @@ export async function trainStops(train: Train, date: string): Promise<Stop[]> {
     + "&depart_date=" + encodeURIComponent(date)
   const text = await get(BASE + "/otn/czxx/queryByTrainNo?" + params)
   if (/^\s*</.test(text)) throw new Error("12306 返回验证页面")
-  const data = JSON.parse(text) as any
-  const list = data?.data?.data
-  if (!Array.isArray(list)) throw new Error("12306 经停站接口格式变化")
-  return list.map((item: any) => ({
-    station: String(item.station_name || ""), arrive: String(item.arrive_time || "--"),
-    depart: String(item.start_time || "--"), stay: String(item.stopover_time || "--")
-  }))
+  return parseRoute(JSON.parse(text))
 }
 export type Connection = { first: Train; second: Train; waitMinutes: number }
 export { combineTransfers } from "./model"
@@ -150,4 +147,18 @@ export async function searchTransfers(date: string, from: string, to: string, mi
   }
   if (cursor !== null) result.partial = true
   return result
+}
+
+export async function searchTrainCode(date:string, code:string):Promise<TrainMatch[]> {
+  validateDate(date)
+  const keyword=code.trim().toUpperCase()
+  if(!/^[A-Z]?\d{1,5}$/.test(keyword))throw Error("请输入完整车次号，例如 G1234")
+  const response=await get("https://search.12306.cn/search/v1/train/search?keyword="+encodeURIComponent(keyword)+"&date="+date.replace(/-/g,""))
+  return parseTrainSearch(JSON.parse(response),keyword).filter(t=>t.code.split("/").includes(keyword))
+}
+export async function queryFullRoute(date:string, trainNo:string):Promise<Stop[]> {
+  validateDate(date)
+  await get(BASE+"/otn/leftTicket/init")
+  const response=await get(BASE+"/otn/queryTrainInfo/query?leftTicketDTO.train_no="+encodeURIComponent(trainNo)+"&leftTicketDTO.train_date="+encodeURIComponent(date)+"&rand_code=")
+  return parseRoute(JSON.parse(response))
 }

@@ -1,7 +1,7 @@
 {
   "name": "12306余票",
-  "version": "0.5.0",
-  "description": "12306 城市直达余票与智能中转查询",
+  "version": "0.6.0",
+  "description": "12306 余票、智能中转、票价及车次车站查询",
   "icon": "tram.fill",
   "color": "rgba(28,112,190,1)",
   "runInApp": true,
