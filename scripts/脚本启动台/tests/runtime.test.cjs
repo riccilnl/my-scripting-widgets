@@ -141,3 +141,12 @@ test("image URL import checks empty body and keeps image request headers",async(
     await assert.rejects(icons.pickIcon("url","http://example.com/icon.png"),/HTTPS/)
   }finally{globalThis.fetch=original}
 })
+
+test("editing uses native toolbar state and never registers native onDelete",()=>{
+  const source=require("node:fs").readFileSync(path.join(__dirname,"../index.tsx"),"utf8")
+  assert.match(source,/confirmationAction:\s*<EditButton\s*\/>/)
+  assert.match(source,/onMove=\{canEdit\?/)
+  assert.match(source,/EnvironmentValuesReader key=\{name\} keys=\{\["editMode"\]\}/)
+  assert.match(source,/trailingSwipeActions=\{canEdit&&env\.editMode\?\.isEditing\?/)
+  assert.doesNotMatch(source,/\bonDelete=|toggleEditing|useObservable\(\(\)=>EditMode/)
+})

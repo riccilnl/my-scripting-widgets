@@ -1,4 +1,4 @@
-import { Button, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState, useObservable } from "scripting"
+import { Button, EditButton, EnvironmentValuesReader, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState } from "scripting"
 import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, reorderNames, deleteSelectionIndices, syncProfiles, normalizeProfile, readItem, scanScripts, type Profile, type Scan, type WidgetScriptItem } from "./shared"
 import { ScriptIcon } from "./script-icon"
 import { IconEditor } from "./icon-editor"
@@ -64,8 +64,6 @@ function prepareInitial(profile: Profile) {
 }
 function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Profile; initial: ReturnType<typeof prepareInitial> }) {
   const [refreshingWidget, setRefreshingWidget] = useState(false)
-  const [editing,setEditing] = useState(false)
-  const editMode=useObservable(()=>EditMode.inactive())
   const [scan, setScan] = useState<Scan>(initial.scan)
   const [profile, setProfile] = useState<Profile>(initialProfile)
   const [names, setNames] = useState<string[]>(initial.selection.names)
@@ -90,11 +88,6 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
   const filtered = catalog.filter(item => !selected.has(item.name) && !isControlScript(item.name) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const canEdit = !scan.error && scan.skipped === 0 && !readBlocked && !pendingRename
 
-  function toggleEditing() {
-    const next=!editing
-    editMode.value=next?EditMode.active():EditMode.inactive()
-    setEditing(next)
-  }
   function choose(next: Profile) {
     const data = loadSelection(next,scan)
     setProfile(next); setNames(data.names); setError(data.error); setReadBlocked(!!data.error); setNotice(""); setConfirmClear(false);setConfirmDefaults(false)
@@ -136,7 +129,7 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
     return true
   }
   function deleteRows(indices:number[]) {
-    if(!canEdit||!editing)return
+    if(!canEdit)return
     const {next,removed}=deleteSelectionIndices(names,indices)
     if(removed.length)apply(next)
   }
@@ -189,9 +182,10 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
     setNotice(requestReload()?"已保存，系统将刷新小组件":"图标已保存，请手动刷新组件")
   }
   return <NavigationStack>
-    <List listStyle="insetGroup" navigationTitle="脚本启动台" navigationBarTitleDisplayMode="inline" environments={{editMode}}
+    <List listStyle="insetGroup" navigationTitle="脚本启动台" navigationBarTitleDisplayMode="inline"
       toolbar={{ topBarLeading: [<Button title="关闭" systemImage="xmark" labelStyle="iconOnly" action={()=>{void closeLauncher()}} />, <Button title="设置" systemImage="gearshape" labelStyle="iconOnly" action={()=>{setShowCache(false);setShowSettings(true)}} />],
-        topBarTrailing: [<Button title={editing?"完成":"编辑"} action={toggleEditing} disabled={!canEdit&&!editing} />, <Button title="添加脚本" systemImage="plus" labelStyle="iconOnly" disabled={!canEdit || names.length>=MAX_WIDGET_ITEMS} action={openAdd} />] }}
+        confirmationAction: <EditButton />,
+        topBarTrailing: <Button title="添加脚本" systemImage="plus" labelStyle="iconOnly" disabled={!canEdit || names.length>=MAX_WIDGET_ITEMS} action={openAdd} /> }}
       sheet={[
         {isPresented:renameSource!==null,onChanged:(shown:boolean)=>{if(!shown)setRenameSource(null)},content:renameSource?<RenameEditor key={renameSource.name} from={renameSource.name} suggestions={renameSource.suggestions} catalog={catalog.filter(e=>!isControlScript(e.name)&&e.name!==renameSource.name)} onClose={()=>setRenameSource(null)} onConfirm={confirmRename}/>:<VStack/>},
         {isPresented:iconTarget!==null,onChanged:(shown:boolean)=>{if(!shown)setIconTarget(null)},content:iconTarget?<IconEditor key={iconTarget.name} item={iconTarget} onClose={()=>setIconTarget(null)} onSaved={iconChanged} />:<VStack />},
@@ -279,6 +273,10 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
             </HStack>
           </ZStack>
           {issue ? <HStack spacing={8}><Image systemName="exclamationmark.circle" foregroundStyle="systemOrange" /><Text font="caption" foregroundStyle="secondaryLabel">{issue}</Text></HStack> : null}
+          {!canEdit&&!pendingRename?<HStack spacing={8}>
+            <Text font="caption" foregroundStyle="systemOrange">暂不能修改分组，请先同步脚本目录。</Text>
+            <Spacer/><Button title="同步" action={refresh}/>
+          </HStack>:null}
         </VStack>
       </Section>
       {pendingRename?<Section header={<Text>改名迁移待完成</Text>}>
@@ -294,13 +292,14 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
           <Text font="headline">添加常用脚本</Text>
           <Text font="subheadline" foregroundStyle="secondaryLabel">将喜欢的脚本放在桌面上</Text>
           <Button title="添加脚本" buttonStyle="borderedProminent" disabled={!canEdit} action={openAdd} />
-        </VStack> : <ForEach count={names.length} onMove={canEdit&&editing?(indices,offset)=>{apply(reorderNames(names,indices,offset))}:undefined}
+        </VStack> : <ForEach count={names.length} onMove={canEdit?(indices,offset)=>{apply(reorderNames(names,indices,offset))}:undefined}
           itemBuilder={i=>{
             const name=names[i]
             const item=byName.get(name)
             const status=isControlScript(name)?"基础服务，不显示":!item?(scan.error||scan.skipped?"尚未核实":"名称未找到"):null
-            return <HStack key={name} spacing={12} frame={{minHeight:40}}
-              trailingSwipeActions={canEdit&&editing?{allowsFullSwipe:false,actions:[<Button title="删除" role="destructive" action={()=>{if(editing)deleteRows([names.indexOf(name)])}} />]}:undefined}>
+            return <EnvironmentValuesReader key={name} keys={["editMode"]}>
+              {env=><HStack spacing={12} frame={{minHeight:40}}
+                trailingSwipeActions={canEdit&&env.editMode?.isEditing?{allowsFullSwipe:false,actions:[<Button title="删除" role="destructive" action={()=>deleteRows([names.indexOf(name)])} />]}:undefined}>
               <Button buttonStyle="plain" disabled={!!pendingRename||!item||isControlScript(name)} action={()=>{if(item)setIconTarget(item)}}>
                 <VStack frame={{width:34,height:34}}>
                   <ScriptIcon key={name+":"+iconRevision} item={item??{name,icon:"exclamationmark",color:null}} size={34} />
@@ -315,7 +314,8 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
                 <Image systemName={hasCustomIcon(name)?"photo.fill":"photo"} font={16} foregroundStyle={hasCustomIcon(name)?"systemBlue":"secondaryLabel"} />
               </Button>}
               <Text font="caption" foregroundStyle="secondaryLabel">{String(i+1).padStart(2,"0")}</Text>
-            </HStack>
+              </HStack>}
+            </EnvironmentValuesReader>
           }} />}
         {names.length>0 ? <Button buttonStyle="plain" disabled={!canEdit||names.length>=MAX_WIDGET_ITEMS} action={openAdd}>
           <HStack spacing={12} padding={{vertical:4}}>
