@@ -90,13 +90,13 @@
     {
       "id": "Navidrome播放器",
       "file": "Navidrome播放器.scripting",
-      "sha": "c724fef31047c4b6f8af8f9c8723fe718a01dab3",
-      "size": 52040,
+      "sha": "cc448635b47faa4846a2dae2d7fc62976bb31de9",
+      "size": 52683,
       "meta": {
         "name": "Navidrome播放器",
         "title": "Navidrome播放器",
         "description": "",
-        "version": "1.7.0",
+        "version": "1.7.1",
         "icon": "music.note.list",
         "changelog": "",
         "aliases": [

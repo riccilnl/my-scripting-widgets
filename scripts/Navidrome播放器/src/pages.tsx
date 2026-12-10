@@ -976,8 +976,7 @@ function SearchTabContent({ config, songs, currentSongId, onPlay, onQueueSingleS
   const visibleRows = useObservable(rows)
   useEffect(() => { visibleRows.setValue(rows) }, [rows])
   return <VStack spacing={12} alignment="leading" frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background="#121417">
-    <VStack spacing={12} alignment="leading" padding={{ horizontal: 20, top: 14 }}>
-      <Text font={{ name: "system-bold", size: 34 }} foregroundStyle="white">搜索</Text>
+    <VStack spacing={12} alignment="leading" padding={{ horizontal: 20, top: 8 }}>
       <HStack padding={{ horizontal: 12, vertical: 8 }}
         background={<RoundedRectangle cornerRadius={12} style="continuous" fill="#25292E" />}>
         <CatalogSearchField value={query} onChange={setQuery} prompt="歌曲、歌手、专辑" />

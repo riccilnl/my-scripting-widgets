@@ -80,6 +80,7 @@ import {
   HomeTabContent,
   LibraryTabContent,
   LyricsTabContent,
+  measurePlayerLayout,
   PlayerTabContent
 } from "./player_views"
 
@@ -237,25 +238,12 @@ function PresentedPage({ content, onBackToPlayer, showBack = true }: {
     dismiss()
   }
   return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-    background="#121417" preferredColorScheme="dark">
-    {showBack ? <HStack padding={{ horizontal: 18, vertical: 4 }} frame={{ maxWidth: "infinity" }}>
-      <Button action={dismiss} buttonStyle="plain">
-        <HStack spacing={6} frame={{ minHeight: 44 }}>
-          <Image systemName="chevron.left" font={17} foregroundStyle="white" />
-          <Text font={16} foregroundStyle="white">返回</Text>
-        </HStack>
-      </Button>
-      <Spacer />
-      <Button action={goToPlayer} buttonStyle="plain">
-        <HStack spacing={6} frame={{ minHeight: 44 }}>
-          <Image systemName="play.circle" font={17} foregroundStyle="#FA5268" />
-          <Text font={16} foregroundStyle="#FA5268">播放页</Text>
-        </HStack>
-      </Button>
-    </HStack> : null}
-    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-      {content(goToPlayer)}
-    </VStack>
+    background="#121417" preferredColorScheme="dark"
+    toolbar={showBack ? {
+      topBarLeading: <Button title="返回" buttonStyle="plain" action={dismiss} />,
+      topBarTrailing: <Button title="播放页" buttonStyle="plain" action={goToPlayer} />
+    } : undefined}>
+    {content(goToPlayer)}
   </VStack>
 }
 
@@ -2181,9 +2169,11 @@ function NavidromePlayerPage() {
   ]
 
   function renderHeader(kind: "home" | "library" | "player" | "search"): VirtualNode {
-    return <ZStack frame={{ maxWidth: "infinity" }}>
-      {kind === "player" ? <Text font={{ name: "system-bold", size: 16 }} foregroundStyle="white">正在播放</Text> : null}
-      <HStack alignment="center" spacing={2} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 12, top: 2, bottom: 4 }}>
+    const title = kind === "home" ? "首页" : kind === "library" ? "曲库" : kind === "player" ? "正在播放" : "搜索"
+    return <HStack alignment="center" spacing={0} frame={{ maxWidth: "infinity", height: 48 }}
+      padding={{ horizontal: 16, bottom: 4 }}>
+        <Text font={{ name: "system-bold", size: kind === "player" ? 20 : 30 }} foregroundStyle="white"
+          lineLimit={1} frame={{ maxWidth: "infinity", alignment: "leading" }}>{title}</Text>
         <CircleIconButton icon="xmark" action={() => {
           if (closingRef.current) return
           closingRef.current = true
@@ -2200,8 +2190,7 @@ function NavidromePlayerPage() {
           dismiss()
         }} size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
         {Script.supportsMinimization() ? <CircleIconButton icon="minus" action={() => { void Script.minimize() }}
-          size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> : <Spacer frame={{ width: 44 }} />}
-        <Spacer />
+          size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> : null}
         {kind === "home" || kind === "library" ? <CircleIconButton
           icon={loadingSongs || loadingPlaylists ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise"}
           action={() => {
@@ -2210,11 +2199,10 @@ function NavidromePlayerPage() {
             void loadPlaylistsFromServer()
           }} size={44} iconSize={19} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> :
           kind === "player" ? <AirPlayRoutePicker tintColor="white" activeTintColor="#FA5268"
-            accessibilityLabel="选择音频输出" frame={{ width: 44, height: 44 }} /> : <Spacer frame={{ width: 44 }} />}
+            accessibilityLabel="选择音频输出" frame={{ width: 44, height: 44 }} /> : null}
         <CircleIconButton icon="gearshape" action={openSettings} size={44} iconSize={19}
           fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
-      </HStack>
-    </ZStack>
+    </HStack>
   }
 
   return (
@@ -2222,14 +2210,15 @@ function NavidromePlayerPage() {
       <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
         <VStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground} ignoresSafeArea />
         <TabView selection={tabSelection} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-          background={pageBackground} preferredColorScheme="dark" tint="#FA5268">
+          background={pageBackground} preferredColorScheme="dark" tint="#FA5268"
+          toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}>
           <Tab title="首页" systemImage="house.fill" value="home">
             <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
               {renderHeader("home")}
               <GeometryReader>{proxy => {
                 const albumTileSize = Math.max(100, Math.min(320, Math.floor((proxy.size.width - 52) / 2)))
                 return <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
-                  <VStack padding={{ horizontal: 20, top: 8, bottom: 24 }}>
+                  <VStack padding={{ horizontal: 20, top: 8, bottom: 12 }}>
                     <HomeTabContent config={config} albumTileSize={albumTileSize} latestAlbums={latestAlbums}
                       onOpenAlbum={openAlbum} onOpenAlbums={() => openAlbums("newest")}
                       dailyMixQueue={dailyMixQueue}
@@ -2253,7 +2242,7 @@ function NavidromePlayerPage() {
             <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
               {renderHeader("library")}
               <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
-                <VStack padding={{ horizontal: 20, top: 8, bottom: 24 }}>
+                <VStack padding={{ horizontal: 20, top: 8, bottom: 12 }}>
                   <LibraryTabContent actions={libraryActions} songCount={allSongsLibrary.length}
                     playlistCount={playlists.length} favoriteCount={likedSongsCatalog.length} />
                 </VStack>
@@ -2265,19 +2254,16 @@ function NavidromePlayerPage() {
               {renderHeader("player")}
               <GeometryReader>{proxy => {
                 const showOutput = !!audioOutputName && !/^(扬声器|揚聲器|speaker|iphone)$/i.test(audioOutputName.trim())
-                const statusHeight = (playbackState === "error" ? 90 : 0) + (showOutput ? 28 : 0)
-                const available = proxy.size.height - statusHeight - 24
-                const contentHeight = Math.max(420, available)
-                const coverSize = Math.max(96, Math.min(384, proxy.size.width - 56, contentHeight - 324))
-                const content = <VStack spacing={10} padding={{ horizontal: 28, top: 12, bottom: 12 }}>
-                  {playbackState === "error" ? <VStack spacing={8} alignment="center" frame={{ maxWidth: "infinity" }}>
-                    <Text font={13} foregroundStyle="rgba(255,255,255,0.85)" multilineTextAlignment="center">
-                      {playbackError || "播放失败，请检查连接或重新选择歌曲。"}
-                    </Text>
-                    <ActionButton title={loadingSongs ? "正在同步曲库" : "同步曲库"} icon="arrow.clockwise"
-                      disabled={loadingSongs} action={() => { void loadAllSongsFromServer() }} />
-                  </VStack> : null}
-                  <PlayerTabContent coverSize={coverSize} contentHeight={contentHeight}
+                const layout = measurePlayerLayout(proxy.size.width, proxy.size.height, playbackState === "error", showOutput)
+                const content = <VStack spacing={0} padding={{ horizontal: layout.horizontal, vertical: layout.vertical }}>
+                  <PlayerTabContent layout={layout} outputName={showOutput ? audioOutputName : undefined}
+                    errorContent={playbackState === "error" ? <VStack spacing={6} alignment="center" frame={{ maxWidth: "infinity" }}>
+                      <Text font={13} lineLimit={2} foregroundStyle="rgba(255,255,255,0.85)" multilineTextAlignment="center">
+                        {playbackError || "播放失败，请检查连接或重新选择歌曲。"}
+                      </Text>
+                      <ActionButton title={loadingSongs ? "正在同步曲库" : "同步曲库"} icon="arrow.clockwise" compact
+                        disabled={loadingSongs} action={() => { void loadAllSongsFromServer() }} />
+                    </VStack> : undefined}
                     showingLyrics={showingLyrics} onOpenLyrics={() => setShowingLyrics(value => !value)}
                     lyricsContent={showingLyrics ? <LyricsTabContent currentSong={currentSong}
                       lyricsLoading={lyricsLoading} timedLyricLines={timedLyricLines}
@@ -2311,9 +2297,8 @@ function NavidromePlayerPage() {
                       if (playbackState === "playing") pausePlayback()
                       else resumePlayback()
                     }} onNext={playNext} onOpenQueue={openQueueSheet} isPlaying={playbackState === "playing"} />
-                  {showOutput ? <Text font={12} foregroundStyle="rgba(255,255,255,0.65)" lineLimit={1}>{audioOutputName}</Text> : null}
                 </VStack>
-                return available >= 420 ? content : <ScrollView scrollIndicator="hidden">{content}</ScrollView>
+                return layout.scroll ? <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>{content}</ScrollView> : content
               }}</GeometryReader>
             </VStack>
           </Tab>

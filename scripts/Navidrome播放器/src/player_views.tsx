@@ -42,9 +42,43 @@ function CircleIconButton({ icon, action, size = 34, iconSize = 15, fill = "rgba
   )
 }
 
+// The parent GeometryReader is inside TabView's safe content region.
+// Allocate controls first, then give the remaining area to the artwork/lyrics.
+function measurePlayerLayout(width: number, height: number, hasError: boolean, hasOutput: boolean) {
+  const horizontal = width >= 600 ? 24 : width >= 375 ? 20 : 16
+  const vertical = 8
+  const gap = 12
+  const bodyWidth = Math.max(0, Math.floor(width - horizontal * 2))
+  const availableHeight = Math.max(0, Math.floor(height - vertical * 2))
+  const split = bodyWidth >= 540 && width > height * 1.25
+  const compact = split || availableHeight < 580
+  const infoHeight = (compact ? 54 : 62) + (hasOutput ? 18 : 0)
+  const sliderHeight = compact ? 48 : 52
+  const primaryHeight = compact ? 56 : 68
+  const secondaryHeight = 44
+  const controlGap = compact ? 6 : 10
+  const errorHeight = hasError ? 88 : 0
+  const controlsHeight = infoHeight + sliderHeight + primaryHeight + secondaryHeight +
+    controlGap * (hasError ? 4 : 3) + errorHeight
+  const minArtwork = 96
+  const minHeight = split ? Math.max(controlsHeight, minArtwork) : controlsHeight + gap + minArtwork
+  const contentHeight = Math.max(availableHeight, minHeight)
+  const artworkWidth = split ? Math.floor((bodyWidth - gap) * 0.43) : bodyWidth
+  const controlsWidth = split ? bodyWidth - gap - artworkWidth : bodyWidth
+  const artworkHeight = split ? contentHeight : contentHeight - controlsHeight - gap
+  const coverSize = Math.max(0, Math.floor(Math.min(artworkWidth, artworkHeight, 440)))
+  return {
+    horizontal, vertical, gap, bodyWidth, contentHeight, split, compact,
+    artworkWidth, artworkHeight, controlsWidth, coverSize, infoHeight, sliderHeight,
+    primaryHeight, secondaryHeight, controlGap, errorHeight, controlsHeight,
+    scroll: minHeight > availableHeight
+  }
+}
+
 type PlayerTabContentProps = {
-  coverSize: number
-  contentHeight: number
+  layout: ReturnType<typeof measurePlayerLayout>
+  errorContent?: VirtualNode
+  outputName?: string
   currentCoverImage: UIImage | null
   currentSong: NavidromeSong | null
   lyricsContent?: VirtualNode
@@ -70,72 +104,74 @@ type PlayerTabContentProps = {
 
 function PlayerTabContent(props: PlayerTabContentProps) {
   const {
-    coverSize, contentHeight, currentCoverImage, currentSong,
+    layout, errorContent, outputName, currentCoverImage, currentSong,
     lyricsContent, showingLyrics, isCurrentSongLiked,
     isCurrentSongFavoriteSyncing, onToggleCurrentSongFavorite, onOpenLyrics,
     sliderMax, sliderValue, positionSec, durationSec, onPositionChanged, onEditingChanged,
     playbackModeIcon, onTogglePlaybackMode, onPrevious, onTogglePlayPause,
     onNext, onOpenQueue, isPlaying
   } = props
-  return (
-    <VStack spacing={0} frame={{ maxWidth: "infinity", height: Math.max(contentHeight, coverSize + 324), alignment: "top" }}>
-      <Spacer />
-      {showingLyrics && lyricsContent ? (
-        <VStack frame={{ maxWidth: "infinity", height: coverSize }}>{lyricsContent}</VStack>
-      ) : <ZStack frame={{ width: coverSize, height: coverSize }}>
-        <RoundedRectangle cornerRadius={16} style="continuous" fill="rgba(255,255,255,0.07)" />
-        {currentCoverImage ? (
-          <Image image={currentCoverImage} resizable scaleToFill clipped
-            frame={{ width: coverSize, height: coverSize }}
-            clipShape={{ type: "rect", cornerRadius: 16, style: "continuous" }} />
-        ) : <Image systemName="music.note" font={64} foregroundStyle="rgba(255,255,255,0.35)" />}
-      </ZStack>}
-      <Spacer frame={{ height: 20 }} />
-      <HStack alignment="center" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <VStack spacing={5} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font={{ name: "system-bold", size: 25 }} foregroundStyle="white" lineLimit={1}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}>{currentSong?.title ?? "暂无播放"}</Text>
-          <Text font={15} foregroundStyle="rgba(255,255,255,0.62)" lineLimit={1}
-            frame={{ maxWidth: "infinity", alignment: "leading" }}>{currentSong ? `${currentSong.artist} · ${currentSong.album}` : "从曲库选择歌曲"}</Text>
-        </VStack>
-        <CircleIconButton icon={isCurrentSongLiked ? "heart.fill" : "heart"}
-          size={44} iconSize={23} fill="clear"
-          foregroundStyle={isCurrentSongLiked ? "#FA5268" : "rgba(255,255,255,0.85)"}
-          action={() => { if (currentSong && !isCurrentSongFavoriteSyncing) onToggleCurrentSongFavorite() }} />
-      </HStack>
-      <Spacer frame={{ height: 18 }} />
-      <Spacer />
-      <VStack spacing={4} frame={{ maxWidth: "infinity" }}>
-        <Slider min={0} max={sliderMax} value={sliderValue} onChanged={onPositionChanged} onEditingChanged={onEditingChanged} tint="white" />
-        <HStack alignment="center" frame={{ maxWidth: "infinity" }}>
-          <Text font="caption2" foregroundStyle="rgba(255,255,255,0.55)">{formatDuration(positionSec)}</Text>
-          <Spacer />
-          <Text font="caption2" foregroundStyle="rgba(255,255,255,0.55)">-{formatDuration(Math.max(0, durationSec - positionSec))}</Text>
-        </HStack>
+  const { coverSize, artworkWidth, artworkHeight, controlsWidth, compact, contentHeight } = layout
+  const artwork = <VStack spacing={0} frame={{ width: artworkWidth, height: artworkHeight, alignment: "center" }}>
+    {showingLyrics && lyricsContent ? (
+      <VStack frame={{ maxWidth: "infinity", height: artworkHeight }}>{lyricsContent}</VStack>
+    ) : <ZStack frame={{ width: coverSize, height: coverSize }}>
+      <RoundedRectangle cornerRadius={16} style="continuous" fill="rgba(255,255,255,0.07)" />
+      {currentCoverImage ? (
+        <Image image={currentCoverImage} resizable scaleToFill clipped
+          frame={{ width: coverSize, height: coverSize }}
+          clipShape={{ type: "rect", cornerRadius: 16, style: "continuous" }} />
+      ) : <Image systemName="music.note" font={Math.max(20, Math.min(64, coverSize * 0.24))}
+        foregroundStyle="rgba(255,255,255,0.35)" />}
+    </ZStack>}
+  </VStack>
+
+  const controls = <VStack spacing={layout.controlGap} frame={{ width: controlsWidth, height: layout.controlsHeight }}>
+    <HStack alignment="center" spacing={10} frame={{ maxWidth: "infinity", height: layout.infoHeight, alignment: "leading" }}>
+      <VStack spacing={3} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
+        <Text font={{ name: "system-bold", size: compact ? 21 : 25 }} foregroundStyle="white" lineLimit={1}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}>{currentSong?.title ?? "暂无播放"}</Text>
+        <Text font={compact ? 14 : 15} foregroundStyle="rgba(255,255,255,0.62)" lineLimit={1}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}>{currentSong ? `${currentSong.artist} · ${currentSong.album}` : "从曲库选择歌曲"}</Text>
+        {outputName ? <Text font={12} foregroundStyle="rgba(255,255,255,0.55)" lineLimit={1}>{outputName}</Text> : null}
       </VStack>
-      <Spacer frame={{ height: 18 }} />
-      <HStack spacing={0} alignment="center" frame={{ maxWidth: "infinity" }}>
+      <CircleIconButton icon={isCurrentSongLiked ? "heart.fill" : "heart"}
+        size={44} iconSize={23} fill="clear"
+        foregroundStyle={isCurrentSongLiked ? "#FA5268" : "rgba(255,255,255,0.85)"}
+        action={() => { if (currentSong && !isCurrentSongFavoriteSyncing) onToggleCurrentSongFavorite() }} />
+    </HStack>
+    {errorContent ? <VStack spacing={0} frame={{ maxWidth: "infinity", height: layout.errorHeight }}>{errorContent}</VStack> : null}
+    <VStack spacing={2} frame={{ maxWidth: "infinity", height: layout.sliderHeight }}>
+      <Slider min={0} max={sliderMax} value={sliderValue} onChanged={onPositionChanged} onEditingChanged={onEditingChanged} tint="white" />
+      <HStack alignment="center" frame={{ maxWidth: "infinity" }}>
+        <Text font="caption2" foregroundStyle="rgba(255,255,255,0.55)">{formatDuration(positionSec)}</Text>
         <Spacer />
-        <CircleIconButton icon="backward.fill" action={onPrevious} size={64} iconSize={32} fill="clear" foregroundStyle="white" />
-        <Spacer />
-        <CircleIconButton icon={isPlaying ? "pause.fill" : "play.fill"} action={onTogglePlayPause} size={76} iconSize={40} fill="clear" foregroundStyle="white" />
-        <Spacer />
-        <CircleIconButton icon="forward.fill" action={onNext} size={64} iconSize={32} fill="clear" foregroundStyle="white" />
-        <Spacer />
+        <Text font="caption2" foregroundStyle="rgba(255,255,255,0.55)">-{formatDuration(Math.max(0, durationSec - positionSec))}</Text>
       </HStack>
-      <Spacer frame={{ height: 10 }} />
-      <HStack spacing={0} alignment="center" frame={{ maxWidth: "infinity" }}>
-        <CircleIconButton icon="quote.bubble" action={onOpenLyrics} size={44} iconSize={22}
-          fill={showingLyrics ? "#353A40" : "clear"} foregroundStyle={showingLyrics ? "#FA5268" : "#B5B8BE"} />
-        <Spacer />
-        <CircleIconButton icon={playbackModeIcon} action={onTogglePlaybackMode} size={44} iconSize={22} fill="clear"
-          foregroundStyle={playbackModeIcon === "repeat" ? "#B5B8BE" : "#FA5268"} />
-        <Spacer />
-        <CircleIconButton icon="list.bullet" action={onOpenQueue} size={44} iconSize={22} fill="clear" foregroundStyle="#B5B8BE" />
-      </HStack>
-      <Spacer frame={{ height: 10 }} />
     </VStack>
-  )
+    <HStack spacing={0} alignment="center" frame={{ maxWidth: "infinity", height: layout.primaryHeight }}>
+      <Spacer />
+      <CircleIconButton icon="backward.fill" action={onPrevious} size={compact ? 52 : 60} iconSize={compact ? 28 : 32} fill="clear" foregroundStyle="white" />
+      <Spacer />
+      <CircleIconButton icon={isPlaying ? "pause.fill" : "play.fill"} action={onTogglePlayPause} size={layout.primaryHeight} iconSize={compact ? 34 : 40} fill="clear" foregroundStyle="white" />
+      <Spacer />
+      <CircleIconButton icon="forward.fill" action={onNext} size={compact ? 52 : 60} iconSize={compact ? 28 : 32} fill="clear" foregroundStyle="white" />
+      <Spacer />
+    </HStack>
+    <HStack spacing={0} alignment="center" frame={{ maxWidth: "infinity", height: layout.secondaryHeight }}>
+      <CircleIconButton icon="quote.bubble" action={onOpenLyrics} size={44} iconSize={22}
+        fill={showingLyrics ? "#353A40" : "clear"} foregroundStyle={showingLyrics ? "#FA5268" : "#B5B8BE"} />
+      <Spacer />
+      <CircleIconButton icon={playbackModeIcon} action={onTogglePlaybackMode} size={44} iconSize={22} fill="clear"
+        foregroundStyle={playbackModeIcon === "repeat" ? "#B5B8BE" : "#FA5268"} />
+      <Spacer />
+      <CircleIconButton icon="list.bullet" action={onOpenQueue} size={44} iconSize={22} fill="clear" foregroundStyle="#B5B8BE" />
+    </HStack>
+  </VStack>
+
+  return layout.split ? <HStack spacing={layout.gap} alignment="center"
+    frame={{ width: layout.bodyWidth, height: contentHeight }}>{artwork}{controls}</HStack> :
+    <VStack spacing={layout.gap} frame={{ width: layout.bodyWidth, height: contentHeight }}>{artwork}{controls}</VStack>
 }
 
 type LibraryAction = {
@@ -156,11 +192,6 @@ type HomeTabContentProps = {
   recentSongsQueue: NavidromeSong[]
   onOpenRecentSongsList: () => void
   onPlayRecentSong: (index: number) => void
-}
-
-function PageTitle({ title }: { title: string }) {
-  return <Text font={{ name: "system-bold", size: 34 }} foregroundStyle="white"
-    frame={{ maxWidth: "infinity", alignment: "leading" }}>{title}</Text>
 }
 
 function LibrarySectionHeader({ title, action, detail = "查看全部", disabled = false }: {
@@ -213,7 +244,6 @@ function HomeTabContent(props: HomeTabContentProps) {
   const { config, albumTileSize, latestAlbums, onOpenAlbum, onOpenAlbums, dailyMixQueue, onOpenDailyMixList, onPlayDailyMixSong,
     recentSongsQueue, onOpenRecentSongsList, onPlayRecentSong } = props
   return <VStack spacing={28} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-    <PageTitle title="首页" />
     <VStack spacing={12} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
       <LibrarySectionHeader title="最近添加" action={onOpenAlbums} />
       {latestAlbums.length ? <VStack spacing={16} alignment="leading">
@@ -234,7 +264,6 @@ function LibraryTabContent({ actions, songCount, playlistCount, favoriteCount }:
   actions: LibraryAction[]; songCount: number; playlistCount: number; favoriteCount: number
 }) {
   return <VStack alignment="leading" spacing={18} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-    <PageTitle title="曲库" />
     <Text font={14} foregroundStyle="#9B9EA4">{songCount} 首歌曲 · {playlistCount} 个歌单 · {favoriteCount} 首收藏</Text>
     <VStack spacing={0} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
       {actions.map((item, index) => <VStack key={item.title} spacing={0}>
@@ -324,6 +353,7 @@ function LyricsTabContent({ currentSong, lyricsLoading, timedLyricLines, current
 
 export {
   CircleIconButton,
+  measurePlayerLayout,
   PlayerTabContent,
   HomeTabContent,
   LibraryTabContent,
