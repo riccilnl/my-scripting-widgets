@@ -1,0 +1,67 @@
+// Host-side regression. Exercises actual TSX action callbacks and hook state
+// using a minimal mock of the native Scripting bridge, not an iPhone hit-test.
+const test=require("node:test"),assert=require("node:assert/strict")
+const Module=require("node:module"),path=require("node:path")
+test("navigation remains callable during history synchronization and after history arrives",async()=>{
+ const bundle=process.env.CLOUD_CLIP_UI_BUNDLE
+ assert.ok(bundle,"Set CLOUD_CLIP_UI_BUNDLE to an esbuild CommonJS bundle of index.tsx")
+ const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree
+ const node=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children||[]}})
+ global.React={createElement:node,Fragment:"Fragment"}
+ global.FileManager={appGroupDocumentsDirectory:"/fixture",isLink:async()=>false,exists:async()=>false}
+ global.Keychain={get:()=>JSON.stringify({base:"http://fixture.invalid",key:"",room:"default"}),set:()=>true}
+ global.Pasteboard={changeCount:Promise.resolve(0),getString:async()=>null,getURL:async()=>null}
+ global.Dialog={confirm:async()=>false,alert:async()=>{}}
+ const catalog={spaces:[{id:"default",name:"默认空间",pinned:false,order:0},{id:"s2",name:"开发",pinned:false,order:1}],canManage:true}
+ global.fetch=async(url)=>({status:200,ok:true,json:async()=>new URL(url).pathname==="/spaces"?catalog:new URL(url).pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]})
+ global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
+ const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.1"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
+  AppEvents:{scenePhase:{addListener(){},removeListener(){}}},
+  useState(initial){const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==="function"?initial():initial};return [slots[i].value,v=>{const next=typeof v==="function"?v(slots[i].value):v;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true}}]},
+  useRef(initial){const i=cursor++;return slots[i]||(slots[i]={current:initial})},
+  useEffect(fn,deps){const i=cursor++,old=slots[i];if(!old||deps.some((x,j)=>!Object.is(x,old.deps[j]))||deps.length!==old.deps.length){effects.push(()=>{old?.cleanup?.();slots[i]={deps,cleanup:fn()}})}}
+ }
+ for(const k of ["Group","List","Section","NavigationStack","Picker","VStack","HStack","ZStack","Spacer","Text","Image","Button","ScrollView","TextField","SecureField","ProgressView","Divider"])scripting[k]=k
+ const load=Module._load
+ Module._load=function(name,...args){if(name==="scripting")return scripting;return load.call(this,name,...args)}
+ function expand(v){if(v==null||v===false||v===true)return [];if(Array.isArray(v))return v.flatMap(expand);if(typeof v!=="object")return [v];if(typeof v.type==="function")return expand(v.type(v.props));return [{...v,children:expand(v.props.children)}]}
+ function render(){let cycles=0;do{assert.ok(++cycles<25,"render loop");dirty=false;cursor=0;tree=expand(app.type(app.props));while(effects.length)effects.shift()()}while(dirty);return tree}
+ function all(v,pred){if(Array.isArray(v))return v.flatMap(x=>all(x,pred));if(!v||typeof v!=="object")return [];return [...(pred(v)?[v]:[]),...all(v.children,pred)]}
+ function label(v){return (v.children||[]).flatMap(x=>typeof x==="object"?[label(x)]:[String(x)]).join("")}
+ function btn(text){const b=all(tree,x=>x.type==="Button"&&(x.props.title===text||label(x)===text))[0];assert.ok(b,"missing button "+text);assert.notEqual(b.props.disabled,true);return b}
+ function icon(name){const b=all(tree,x=>x.type==="Button"&&all(x.children,y=>y.type==="Image"&&y.props.systemName===name).length)[0];assert.ok(b,"missing icon "+name);assert.notEqual(b.props.disabled,true);return b}
+ const wait=ms=>new Promise(r=>setTimeout(r,ms))
+ const emit=(s,event,data)=>s.onmessage(JSON.stringify({event,data}))
+ try{
+  require(path.resolve(bundle));assert.ok(app)
+  render();await wait(30);render();assert.equal(sockets.length,1)
+  const first=sockets[0];first.onopen();await wait(5);render()
+  assert.ok(all(tree,x=>x.type==="Text"&&label(x).includes("正在同步历史")).length)
+  assert.ok(all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息").length)
+  for(const [tab,title] of [["收藏","收藏"],["下载","下载"],["设置","设置"],["剪贴板","云剪贴板"]]){
+   btn(tab).props.action();render();assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab)
+  }
+  await icon("minus").props.action();assert.equal(native.minimize,1)
+  // Refresh while handshake is pending, then prove stale old events do not populate the feed.
+  icon("arrow.clockwise").props.action();render();await wait(30);render();assert.equal(sockets.length,2);assert.equal(first.closed,true)
+  const current=sockets[1];current.onopen()
+  emit(first,"receiveMulti",[{id:999,type:"text",room:"default",timestamp:1,content:"STALE"}]);emit(first,"config",{})
+  const data=Array.from({length:70},(_,i)=>({id:i+1,type:"text",room:"default",timestamp:1700000000+i,content:"fixture-"+(i+1)}))
+  emit(current,"receiveMulti",data);emit(current,"config",{})
+  // Native callback must not perform an immediate UI update.
+  assert.equal(dirty,false)
+  await wait(60);render()
+  assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,20)
+  assert.equal(all(tree,x=>x.type==="Text"&&label(x)==="STALE").length,0)
+  assert.ok(all(tree,x=>x.type==="Picker"&&x.props.pickerStyle==="segmented").length)
+  btn("加载更多").props.action();render()
+  assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,40)
+  const message=all(tree,x=>x.type==="Button"&&label(x).includes("fixture-70"))[0];assert.ok(message);message.props.action();render()
+  assert.ok(all(tree,x=>x.type==="Text"&&label(x)==="消息详情").length)
+  icon("chevron.left").props.action();render();assert.ok(btn("剪贴板"))
+  icon("xmark").props.action();assert.equal(native.dismiss,1)
+ }finally{
+  for(const s of slots)s?.cleanup?.()
+  Module._load=load
+ }
+})
