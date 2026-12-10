@@ -5,12 +5,12 @@ const Module=require("node:module"),path=require("node:path")
 test("navigation remains callable during history synchronization and after history arrives",async()=>{
  const bundle=process.env.CLOUD_CLIP_UI_BUNDLE
  assert.ok(bundle,"Set CLOUD_CLIP_UI_BUNDLE to an esbuild CommonJS bundle of index.tsx")
- const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree,serviceAvailable=true,stallHealth=false
+ const slots=[],effects=[],sockets=[],native={dismiss:0,minimize:0};let cursor=0,app,dirty=true,tree,serviceAvailable=true,stallHealth=false,clipboardReads=0,clipboardValue="should-never-auto-fill",clipboardURL;const sceneListeners=new Set()
  const node=(type,props,...children)=>({type,props:{...props,children:children.length?children:props?.children||[]}})
  global.React={createElement:node,Fragment:"Fragment"}
  global.FileManager={appGroupDocumentsDirectory:"/fixture",isLink:async()=>false,exists:async()=>false}
  global.Keychain={get:()=>JSON.stringify({base:"http://fixture.invalid",key:"",room:"default"}),set:()=>true}
- global.Pasteboard={changeCount:Promise.resolve(0),getString:async()=>undefined,getURL:async()=>undefined}
+ global.Pasteboard={get changeCount(){clipboardReads++;return Promise.resolve(0)},getString:async()=>{clipboardReads++;return clipboardValue},getURL:async()=>{clipboardReads++;return clipboardURL}}
  global.Dialog={confirm:async()=>false,alert:async()=>{}}
  const catalog={spaces:[{id:"default",name:"默认空间",pinned:false,order:0},{id:"s2",name:"开发",pinned:false,order:1}],canManage:true}
  global.fetch=async(url,options)=>{
@@ -19,8 +19,8 @@ test("navigation remains callable during history synchronization and after histo
  return {status:200,ok:true,json:async()=>pathname==="/health"?{status:serviceAvailable?"healthy":"unhealthy",upgradePending:false}:pathname==="/ready"?{status:"ready"}:pathname==="/spaces"?catalog:pathname==="/server"?{server:"ws://fixture.invalid/push",config:{server:{roomList:true}}}:[]}
  }
  global.WebSocket=class{constructor(){sockets.push(this)}close(){this.closed=true}send(){}}
- const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.3"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
-  AppEvents:{scenePhase:{addListener(){},removeListener(){}}},
+ const scripting={Navigation:{present:({element})=>{app=element;return new Promise(()=>{})},useDismiss:()=>()=>{native.dismiss++}},Script:{metadata:{version:"0.6.4"},supportsMinimization:()=>true,minimize:async()=>{native.minimize++;return true},exit:()=>{}},
+  AppEvents:{scenePhase:{addListener(fn){sceneListeners.add(fn)},removeListener(fn){sceneListeners.delete(fn)}}},
   useState(initial){const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==="function"?initial():initial};return [slots[i].value,v=>{const next=typeof v==="function"?v(slots[i].value):v;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true}}]},
   useRef(initial){const i=cursor++;return slots[i]||(slots[i]={current:initial})},
   useEffect(fn,deps){const i=cursor++,old=slots[i];if(!old||deps.some((x,j)=>!Object.is(x,old.deps[j]))||deps.length!==old.deps.length){effects.push(()=>{old?.cleanup?.();slots[i]={deps,cleanup:fn()}})}}
@@ -45,11 +45,12 @@ test("navigation remains callable during history synchronization and after histo
  const emit=(s,event,data)=>s.onmessage(JSON.stringify({event,data}))
  try{
   require(path.resolve(bundle));assert.ok(app)
-  render();await wait(30);render();assert.equal(sockets.length,1)
+  render();await wait(30);render();assert.equal(sockets.length,1);assert.equal(clipboardReads,0,"startup must not read the clipboard")
   assert.equal(all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息")[0].props.value,"");
   const first=sockets[0];first.onopen();await wait(5);render()
   assert.ok(all(tree,x=>x.type==="Text"&&label(x).includes("正在同步历史")).length)
   assert.ok(all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息").length)
+  clipboardValue=undefined;
   function draftField(){return all(tree,x=>x.type==="TextField"&&x.props.prompt==="输入或粘贴消息")[0]}
   // Native input callbacks can also clear the text with undefined/null.
   for(const value of [undefined,null,"",42,{}]){draftField().props.onChanged(value);render();assert.equal(draftField().props.value,"")}
@@ -57,15 +58,32 @@ test("navigation remains callable during history synchronization and after histo
   await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"  typed text  ");
   draftField().props.onChanged(undefined);render();assert.equal(draftField().props.value,"");
   // A URL is used when the text read is absent; the URL must be a string.
-  global.Pasteboard.getURL=async()=>"https://example.invalid/fixture";
+  clipboardURL="https://example.invalid/fixture";
   await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"https://example.invalid/fixture");
   draftField().props.onChanged("");render();
-  global.Pasteboard.getString=async()=>null;global.Pasteboard.getURL=async()=>undefined;
+  clipboardValue=null;clipboardURL=undefined;
   await icon("clipboard").props.action();render();assert.equal(draftField().props.value,"");
 
-  for(const [tab,title] of [["收藏","收藏"],["下载","下载"],["设置","设置"],["剪贴板","云剪贴板"]]){
-   btn(tab).props.action();render();assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab)
+  const readsAfterPaste=clipboardReads;
+  assert.ok(readsAfterPaste>0,"manual paste reads the system clipboard");
+  assert.equal(all(tree,x=>x.type==="Text"&&label(x)==="系统剪贴板没有文本或链接").length,1,"notice appears once");
+  function checkLayout(){
+   assert.equal(all(tree,x=>x.type==="NavigationStack").length,1);
+   assert.equal(all(tree,x=>x.type==="ZStack").length,0,"no overlapping layout");
+   assert.equal(all(tree,x=>x.type==="Button"&&all(x.children,y=>y.type==="Button").length).length,0,"no nested buttons");
+   const scroll=all(tree,x=>x.type==="ScrollView"||x.type==="List");
+   assert.equal(scroll.length,1,"one scrolling root on each page");
+   for(const name of ["剪贴板","收藏","下载","设置"]){
+    const nav=all(tree,x=>x.type==="Button"&&label(x)===name&&x.props.frame?.height===52)[0];
+    assert.ok(nav,"missing tab "+name);assert.equal(nav.props.frame.maxWidth,"infinity");assert.equal(nav.props.buttonStyle,"borderless");
+    assert.equal(all(scroll,y=>y===nav).length,0,"navigation must not be inside scroll content");
+   }
   }
+  checkLayout();
+  for(const [tab,title] of [["收藏","收藏"],["下载","下载"],["设置","设置"],["剪贴板","云剪贴板"]]){
+   btn(tab).props.action();render();assert.ok(all(tree,x=>x.type==="Text"&&x.props.font==="title2"&&label(x)===title).length,"tab "+tab);checkLayout()
+  }
+  clipboardValue="foreground clipboard";for(const fn of sceneListeners)fn("background");for(const fn of sceneListeners)fn("active");await wait(10);render();assert.equal(clipboardReads,readsAfterPaste,"tab switches and foreground must not read the clipboard");assert.equal(draftField().props.value,"");
   await icon("minus").props.action();assert.equal(native.minimize,1)
   // Refresh while handshake is pending, then prove stale old events do not populate the feed.
   btn("停止连接").props.action();render();assert.ok(statusHas("已停止连接"));assert.equal(first.closed,true)
@@ -76,14 +94,14 @@ test("navigation remains callable during history synchronization and after histo
   emit(current,"receiveMulti",data);current.onmessage({toRawString:()=>JSON.stringify({event:"config",data:{}})})
   // Native callback must not perform an immediate UI update.
   assert.equal(dirty,false)
-  await wait(60);render()
+  await wait(60);render();assert.equal(clipboardReads,readsAfterPaste,"history sync must not read the clipboard");checkLayout()
   assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,20)
   assert.equal(all(tree,x=>x.type==="Text"&&label(x)==="STALE").length,0)
   assert.ok(all(tree,x=>x.type==="Picker"&&x.props.pickerStyle==="segmented").length)
   btn("加载更多").props.action();render()
   assert.equal(all(tree,x=>x.type==="Text"&&/^fixture-\d+$/.test(label(x))).length,40)
   const message=all(tree,x=>x.type==="Button"&&label(x).includes("fixture-70"))[0];assert.ok(message);message.props.action();render()
-  assert.ok(all(tree,x=>x.type==="Text"&&label(x)==="消息详情").length)
+  assert.ok(all(tree,x=>x.type==="Text"&&label(x)==="消息详情").length);assert.equal(all(tree,x=>x.type==="ScrollView"||x.type==="List").length,1);assert.equal(all(tree,x=>x.type==="Button"&&x.props.frame?.height===52).length,0)
   icon("chevron.left").props.action();render();assert.ok(btn("剪贴板"))
   // Failed readiness must not open another WebSocket; stop while retry is scheduled.
   serviceAvailable=false;

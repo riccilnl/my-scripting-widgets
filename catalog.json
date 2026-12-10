@@ -260,13 +260,13 @@
     {
       "id": "云剪贴板",
       "file": "云剪贴板.scripting",
-      "sha": "bfef1f4a8edd6413361d5ea5f2b9690249531bdd",
-      "size": 28329,
+      "sha": "13e91e13bfe0c2de56413c2d0f5aa6513f94c741",
+      "size": 28222,
       "meta": {
         "name": "云剪贴板",
         "title": "云剪贴板",
         "description": "空间管理、实时剪贴板、文件传输、收藏与本机下载",
-        "version": "0.6.3",
+        "version": "0.6.4",
         "icon": "cloud.fill",
         "changelog": "",
         "aliases": [

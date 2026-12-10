@@ -1,4 +1,4 @@
-import { VStack, HStack, ZStack, Spacer, Text, Image, Button } from "scripting";
+import { VStack, HStack, Spacer, Text, Image, Button } from "scripting";
 type Tone="normal"|"primary"|"danger";
 export const time=(n?:number)=>n?new Date(n*1000).toLocaleString():"";
 export const bytes=(n?:number)=>!n?"0 B":n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB";
@@ -8,9 +8,9 @@ export function Action({icon,title,action,disabled=false,tone="normal"}:{icon:st
  return <Button buttonStyle="borderless" disabled={disabled} action={action} frame={{maxWidth:"infinity"}}><HStack spacing={7} frame={{maxWidth:"infinity",minHeight:44}} background={tone==="primary"&&!disabled?"systemBlue":"tertiarySystemFill"} clipShape={{type:"rect",cornerRadius:12}}><Image systemName={icon} foregroundStyle={fg}/><Text font="subheadline" fontWeight="medium" foregroundStyle={fg}>{title}</Text></HStack></Button>;
 }
 export function Round({icon,action,disabled=false,primary=false,danger=false}:{icon:string;action:()=>void|Promise<void>;disabled?:boolean;primary?:boolean;danger?:boolean}){
- return <Button buttonStyle="borderless" disabled={disabled} action={action}><Image systemName={icon} font="body" foregroundStyle={disabled?"tertiaryLabel":primary?"white":danger?"systemRed":"label"} frame={{width:44,height:44}} background={primary&&!disabled?"systemBlue":"tertiarySystemFill"} clipShape="circle"/></Button>;
+ return <Button buttonStyle="borderless" disabled={disabled} action={action} frame={{width:44,height:44}}><Image systemName={icon} font="body" foregroundStyle={disabled?"tertiaryLabel":primary?"white":danger?"systemRed":"label"} frame={{width:44,height:44}} background={primary&&!disabled?"systemBlue":"tertiarySystemFill"} clipShape="circle"/></Button>;
 }
-export function Glyph({icon,size=38}:{icon:string;size?:number}){return <ZStack frame={{width:size,height:size}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:11}}><Image systemName={icon} font="title3" foregroundStyle="systemBlue"/></ZStack>;}
+export function Glyph({icon,size=38}:{icon:string;size?:number}){return <Image systemName={icon} font="title3" foregroundStyle="systemBlue" frame={{width:size,height:size}} background="tertiarySystemFill" clipShape={{type:"rect",cornerRadius:11}}/>;}
 export function Group({children}:{children:any}){return <VStack alignment="leading" spacing={0} frame={{maxWidth:"infinity",alignment:"leading"}} background="secondarySystemGroupedBackground" clipShape={{type:"rect",cornerRadius:14}}>{children}</VStack>;}
 export function SectionTitle({title,detail}:{title:string;detail?:string}){return <HStack padding={{leading:4,trailing:4,top:4,bottom:1}}><Text font="headline" fontWeight="semibold">{title}</Text><Spacer/>{detail?caption(detail):null}</HStack>;}
 export function Empty({icon,title,detail}:{icon:string;title:string;detail:string}){return <VStack spacing={9} padding={{top:26,bottom:26,leading:20,trailing:20}} frame={{maxWidth:"infinity"}}><Image systemName={icon} font="largeTitle" foregroundStyle="secondaryLabel"/><Text font="headline">{title}</Text><Text font="footnote" foregroundStyle="secondaryLabel" multilineTextAlignment="center">{detail}</Text></VStack>;}
