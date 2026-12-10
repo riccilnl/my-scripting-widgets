@@ -56,6 +56,7 @@ import {
   writeAllSongsCache,
   type ConnectionFeedback,
   type ConnectionState,
+  type NavidromeAlbum,
   type NavidromeConfig,
   type NavidromePlaylist,
   type NavidromeSong,
@@ -65,19 +66,20 @@ import {
 
 import {
   AllSongsCatalogPage,
+  AlbumCatalogPage,
+  AlbumSongsPage,
   ArtistCatalogPage,
-  ArtistSongsPage,
   LikedSongsCatalogPage,
   NavidromeSettingsPage,
-  PlaylistSongsPage,
-  PlaylistsCatalogPage
+  PlaylistsCatalogPage,
+  SearchTabContent
 } from "./pages"
 
 import {
   CircleIconButton,
+  HomeTabContent,
   LibraryTabContent,
   LyricsTabContent,
-  NowPlayingBar,
   PlayerTabContent
 } from "./player_views"
 
@@ -119,10 +121,10 @@ function QueueSheetPage({
       <HStack spacing={12} alignment="center" frame={{ maxWidth: "infinity", alignment: "leading" }} padding={{ vertical: 4 }}>
         <SongSquareCover song={row.song} config={config} size={44} />
         <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font={16} lineLimit={1} foregroundStyle={index === activeIndex ? "systemGreen" : "label"}>{row.song.title}</Text>
+          <Text font={16} lineLimit={1} foregroundStyle={index === activeIndex ? "#FA5268" : "label"}>{row.song.title}</Text>
           <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>{row.song.artist} · {row.song.album}</Text>
         </VStack>
-        {index === activeIndex ? <Image systemName="speaker.wave.2.fill" foregroundStyle="systemGreen" /> : null}
+        {index === activeIndex ? <Image systemName="speaker.wave.2.fill" foregroundStyle="#FA5268" /> : null}
       </HStack>
     </Button>
   )
@@ -153,86 +155,6 @@ function QueueSheetPage({
         {rows.slice(0, activeIndex).map(renderRow)}
         <ActionButton title="清空已播放" icon="trash" variant="destructive" expand action={() => commit(rows.slice(activeIndex), 0)} />
       </Section> : null}
-    </List>
-  )
-}
-
-function SongSearchPage({
-  config,
-  keyword,
-  songs,
-  onPlaySong,
-  onQueueSingleSong
-}: {
-  config: NavidromeConfig
-  keyword: string
-  songs: NavidromeSong[]
-  onPlaySong: (songs: NavidromeSong[], startIndex: number) => void
-  onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => void
-}) {
-  const dismiss = Navigation.useDismiss()
-
-  return (
-    <List preferredColorScheme="dark" listSectionSpacing={16} navigationTitle="搜索结果" navigationBarTitleDisplayMode="inline">
-      <Section>
-        <VStack alignment="leading" spacing={5} padding={{ vertical: 8 }}>
-          <Text font={{ name: "system-bold", size: 21 }} lineLimit={2}>{keyword}</Text>
-          <Text font={13} foregroundStyle="secondaryLabel">找到 {songs.length} 首歌曲</Text>
-        </VStack>
-      </Section>
-      <Section title={`结果（${songs.length}）`}>
-        {songs.length === 0 ? (
-          <Text foregroundStyle="secondaryLabel">没有匹配歌曲</Text>
-        ) : (
-          songs.map((song, index) => (
-            <HStack
-              key={`search-song-${song.id}-${index}`}
-              alignment="center"
-              spacing={8}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-              contentShape="rect"
-              onTapGesture={() => {
-                onPlaySong(songs, index)
-                dismiss()
-              }}
-            >
-              <SongSquareCover song={song} config={config} size={44} />
-              <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-                <Text font={16} lineLimit={1}>{song.title}</Text>
-                <Text lineLimit={1} font="caption" foregroundStyle="secondaryLabel">
-                  {song.artist} · {song.album}
-                </Text>
-              </VStack>
-              <Button
-                title=""
-                systemImage="ellipsis"
-                action={() => {
-                  void (async () => {
-                    const selected = await Dialog.actionSheet({
-                      title: song.title,
-                      message: `${song.artist} - ${song.album}`,
-                      actions: [
-                        { label: "立即播放" },
-                        { label: "下一首播放" },
-                        { label: "加入队列末尾" }
-                      ]
-                    })
-                    if (selected === 0) {
-                      onPlaySong(songs, index)
-                      dismiss()
-                    } else if (selected === 1) {
-                      onQueueSingleSong(song, "next")
-                    } else if (selected === 2) {
-                      onQueueSingleSong(song, "tail")
-                    }
-                  })()
-                }}
-                buttonStyle="plain"
-              />
-            </HStack>
-          ))
-        )}
-      </Section>
     </List>
   )
 }
@@ -302,67 +224,50 @@ function ModuleSongsListPage({
   )
 }
 
-function PresentedPageWithNowPlayingBar({
-  children,
-  currentCoverImage,
-  currentSong,
-  playbackHint,
-  isPlaying,
-  onTogglePlayPause,
-  onBackToPlayer,
-  showBack = true
-}: {
-  showBack?: boolean
-  children: any
-  currentCoverImage: UIImage | null
-  currentSong: NavidromeSong | null
-  playbackHint: string
-  isPlaying: boolean
-  onTogglePlayPause: () => void
+// Capture the root modal dismissal here. A nested NavigationLink's useDismiss
+// pops only that detail, so playback must close the original presentation.
+function PresentedPage({ content, onBackToPlayer, showBack = true }: {
+  content: (goToPlayer: () => void) => VirtualNode
   onBackToPlayer: () => void
+  showBack?: boolean
 }) {
   const dismiss = Navigation.useDismiss()
-
-  return (
-    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background="#121417" preferredColorScheme="dark">
-      {showBack ? <HStack padding={{ horizontal: 20, vertical: 6 }} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-        <Button action={dismiss} buttonStyle="plain">
-          <HStack spacing={7} frame={{ minHeight: 44 }}>
-            <Image systemName="chevron.left" font={17} foregroundStyle="white" />
-            <Text font={16} foregroundStyle="white">返回</Text>
-          </HStack>
-        </Button>
-        <Spacer />
-      </HStack> : null}
-      <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-        {children}
-      </VStack>
-      {showBack && currentSong ? <VStack padding={{ horizontal: 16, top: 6, bottom: 8 }}>
-        <NowPlayingBar
-          isLibraryTab={false}
-          currentCoverImage={currentCoverImage}
-          currentSong={currentSong}
-          playbackHint={playbackHint}
-          isPlaying={isPlaying}
-          onTogglePlayPause={onTogglePlayPause}
-          onOpenPlayerTab={() => {
-            dismiss()
-            onBackToPlayer()
-          }}
-        />
-      </VStack> : null}
+  const goToPlayer = () => {
+    onBackToPlayer()
+    dismiss()
+  }
+  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+    background="#121417" preferredColorScheme="dark">
+    {showBack ? <HStack padding={{ horizontal: 18, vertical: 4 }} frame={{ maxWidth: "infinity" }}>
+      <Button action={dismiss} buttonStyle="plain">
+        <HStack spacing={6} frame={{ minHeight: 44 }}>
+          <Image systemName="chevron.left" font={17} foregroundStyle="white" />
+          <Text font={16} foregroundStyle="white">返回</Text>
+        </HStack>
+      </Button>
+      <Spacer />
+      <Button action={goToPlayer} buttonStyle="plain">
+        <HStack spacing={6} frame={{ minHeight: 44 }}>
+          <Image systemName="play.circle" font={17} foregroundStyle="#FA5268" />
+          <Text font={16} foregroundStyle="#FA5268">播放页</Text>
+        </HStack>
+      </Button>
+    </HStack> : null}
+    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+      {content(goToPlayer)}
     </VStack>
-  )
+  </VStack>
 }
 
 type DownloadRow = { id: string; title: string; detail: string; cached: boolean; pinned?: boolean }
 type DownloadPageState = { rows: DownloadRow[]; totalBytes: number; pinnedBytes: number; busy: boolean; currentTitle: string; canDownload: boolean }
 
-function AudioDownloadsPage({ read, download, remove, play }: {
+function AudioDownloadsPage({ read, download, remove, play, onGoToPlayer }: {
   read: () => Promise<DownloadPageState>
   download: () => Promise<void>
   remove: (id: string) => Promise<void>
-  play: (id: string) => void
+  play: (id: string) => boolean
+  onGoToPlayer: () => void
 }) {
   const dismiss = Navigation.useDismiss()
   const [state, setState] = useState<DownloadPageState>({ rows: [], totalBytes: 0, pinnedBytes: 0, busy: false, currentTitle: "", canDownload: false })
@@ -388,7 +293,8 @@ function AudioDownloadsPage({ read, download, remove, play }: {
   }
   return (
     <List preferredColorScheme="dark" listSectionSpacing={16} navigationTitle="下载与缓存" navigationBarTitleDisplayMode="inline"
-      toolbar={{ topBarLeading: <Button title="返回" buttonStyle="plain" action={dismiss} /> }}>
+      toolbar={{ topBarLeading: <Button title="返回" buttonStyle="plain" action={dismiss} />,
+        topBarTrailing: <Button title="播放页" buttonStyle="plain" action={() => { onGoToPlayer(); dismiss() }} /> }}>
       <Section title="本地存储">
         <VStack spacing={14} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }} padding={{ vertical: 10 }}>
           <Text font="caption" foregroundStyle="secondaryLabel">已用空间</Text>
@@ -415,7 +321,7 @@ function AudioDownloadsPage({ read, download, remove, play }: {
           <HStack key={row.id} spacing={12} padding={{ vertical: 5 }}>
             <Image systemName={row.cached ? (row.pinned ? "checkmark.circle.fill" : "music.note") : "arrow.down.circle"} font={22} foregroundStyle="secondaryLabel" frame={{ width: 32, height: 44 }} />
             <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
-              <Button buttonStyle="plain" action={() => play(row.id)} disabled={!row.cached}><Text font={16} lineLimit={1}>{row.title}</Text></Button>
+              <Button buttonStyle="plain" action={() => { if (play(row.id)) dismiss() }} disabled={!row.cached}><Text font={16} lineLimit={1}>{row.title}</Text></Button>
               <Text font="caption" foregroundStyle="secondaryLabel">{row.detail}</Text>
             </VStack>
             {row.cached ? <Button action={() => { void perform(() => remove(row.id)) }} disabled={working} buttonStyle="plain">
@@ -447,11 +353,15 @@ function NavidromePlayerPage() {
   const [allSongsLibrary, setAllSongsLibrary] = useState<NavidromeSong[]>([])
   const [playlists, setPlaylists] = useState<NavidromePlaylist[]>([])
   const [queueLabel, setQueueLabel] = useState("当前队列")
-  const [songSearchQuery, setSongSearchQuery] = useState("")
-  const [latestSongsQueue, setLatestSongsQueue] = useState<NavidromeSong[]>([])
+  const [latestAlbums, setLatestAlbums] = useState<NavidromeAlbum[]>([])
   const [recentSongsQueue, setRecentSongsQueue] = useState<NavidromeSong[]>([])
-  const tabSelection = useObservable<string>("player")
-  const setUiTab = (value: "player" | "library" | "lyrics") => tabSelection.setValue(value)
+  const tabSelection = useObservable<string>("home")
+  const [showingLyrics, setShowingLyrics] = useState(false)
+  const showPlayer = () => {
+    setShowingLyrics(false)
+    tabSelection.setValue("player")
+  }
+  useEffect(() => { setLatestAlbums([]) }, [config.serverUrl, config.username])
 
   const [currentIndex, setCurrentIndex] = useState(-1)
   const [playbackMode, setPlaybackMode] = useState<"sequence" | "repeat_one" | "shuffle">("sequence")
@@ -1268,7 +1178,6 @@ function NavidromePlayerPage() {
         if (fallback.length && librarySongsRef.current.length === 0) {
           librarySongsRef.current = fallback
           setAllSongsLibrary(fallback)
-          setLatestSongsQueue(fallback.slice(-12).reverse())
         }
         const limit = 500
         let offset = 0
@@ -1301,7 +1210,7 @@ function NavidromePlayerPage() {
         librarySongsRef.current = result
         setAllSongsLibrary(result)
         tryRestorePlaybackFromSnapshot(result, ready, true)
-        void loadLatestSongsModule(ready, result)
+        void loadLatestAlbums(ready)
         await writeAllSongsCache(ready, result, new Map())
         if (!stillCurrent()) return []
         setConnectionState("ok")
@@ -1313,7 +1222,6 @@ function NavidromePlayerPage() {
         const recovered = fallback.length ? fallback : librarySongsRef.current.length ? librarySongsRef.current : Array.from(collected.values())
         librarySongsRef.current = recovered
         setAllSongsLibrary(recovered)
-        setLatestSongsQueue(recovered.slice(-12).reverse())
         tryRestorePlaybackFromSnapshot(recovered, ready)
         setConnectionState("error")
         setConnectionMessage(`歌曲同步失败：${formatRequestError(error)}，保留 ${recovered.length} 首`)
@@ -1334,7 +1242,7 @@ function NavidromePlayerPage() {
   }
 
 
-  async function loadPlaylistsFromServer(nextConfig?: NavidromeConfig): Promise<void> {
+  async function loadPlaylistsFromServer(nextConfig?: NavidromeConfig): Promise<NavidromePlaylist[] | undefined> {
     const ready = sanitizeConfig(nextConfig ?? configRef.current)
     setConfig(ready)
     configRef.current = ready
@@ -1348,10 +1256,12 @@ function NavidromePlayerPage() {
     setLoadingPlaylists(true)
     try {
       const data = await requestSubsonic(ready, "getPlaylists")
+      if (allSongsCacheScope(configRef.current) !== allSongsCacheScope(ready) || closingRef.current) return
       const rows = normalizePlaylists(data.playlists?.playlist)
       setPlaylists(rows)
       setConnectionState("ok")
       setConnectionMessage(`歌单同步完成：${rows.length} 个`)
+      return rows
     } catch (error) {
       setConnectionState("error")
       setConnectionMessage(`歌单同步失败：${formatRequestError(error)}`)
@@ -1360,60 +1270,17 @@ function NavidromePlayerPage() {
     }
   }
 
-  async function loadLatestSongsModule(nextConfig?: NavidromeConfig, fallbackSongs?: NavidromeSong[]): Promise<void> {
-    const ready = sanitizeConfig(nextConfig ?? configRef.current)
-    if (!isConfigReady(ready)) {
-      setLatestSongsQueue([])
-      return
-    }
-
+  async function loadLatestAlbums(ready: NavidromeConfig): Promise<void> {
+    if (!isConfigReady(ready)) return
+    const scope = allSongsCacheScope(ready)
     try {
-      const albumsRaw = await requestSubsonic(ready, "getAlbumList2", {
-        type: "newest",
-        size: 10
-      })
-      const newestAlbums = normalizeAlbums(albumsRaw.albumList2?.album)
-
-      if (newestAlbums.length === 0) {
-        const fallback = (fallbackSongs ?? allSongsLibrary).slice(-12).reverse()
-        setLatestSongsQueue(fallback)
-        return
-      }
-
-      const songsById = new Map<string, NavidromeSong>()
-      const ALBUM_DETAIL_CONCURRENCY = 3
-      let cursor = 0
-
-      const worker = async () => {
-        while (true) {
-          const current = cursor
-          cursor += 1
-          if (current >= newestAlbums.length) break
-          const album = newestAlbums[current]
-          try {
-            const detail = await requestSubsonic(ready, "getAlbum", { id: album.id })
-            const songs = normalizeSongs(detail.album?.song)
-            for (const song of songs) {
-              if (!songsById.has(song.id)) songsById.set(song.id, song)
-            }
-          } catch {
-            // Skip single album failure and keep collecting remaining albums.
-          }
-        }
-      }
-
-      await Promise.all(new Array(Math.min(ALBUM_DETAIL_CONCURRENCY, newestAlbums.length)).fill(0).map(() => worker()))
-
-      const latestSongs = Array.from(songsById.values()).slice(0, 12)
-      if (latestSongs.length > 0) {
-        setLatestSongsQueue(latestSongs)
-      } else {
-        const fallback = (fallbackSongs ?? allSongsLibrary).slice(-12).reverse()
-        setLatestSongsQueue(fallback)
+      const data = await requestSubsonic(ready, "getAlbumList2", { type: "newest", size: 10 })
+      if (!isRecord(data.albumList2)) throw new Error("缺少专辑列表")
+      if (allSongsCacheScope(configRef.current) === scope && !closingRef.current) {
+        setLatestAlbums(normalizeAlbums(data.albumList2.album))
       }
     } catch {
-      const fallback = (fallbackSongs ?? allSongsLibrary).slice(-12).reverse()
-      setLatestSongsQueue(fallback)
+      // Do not label arbitrary cached songs as recently added.
     }
   }
 
@@ -1850,19 +1717,7 @@ function NavidromePlayerPage() {
   function openSettings(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-          showBack={false}
-        >
-          <NavidromeSettingsPage
+        <NavidromeSettingsPage
             config={config}
             connectionState={connectionState}
             connectionMessage={connectionMessage}
@@ -1873,76 +1728,6 @@ function NavidromePlayerPage() {
             onReadAudioCacheStats={readAudioCacheStats}
             onClearAudioCache={clearAudioCache}
           />
-        </PresentedPageWithNowPlayingBar>
-      </NavigationStack>
-    )
-  }
-
-  function openPlaylist(playlist: NavidromePlaylist): void {
-    presentFullScreen(
-      <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
-          <PlaylistSongsPage
-            playlist={playlist}
-            config={configRef.current}
-            onQueueSingleSong={async (song, mode) => {
-              queueSingleSong(song, mode)
-            }}
-            onPlayPlaylistQueue={async (nextPlaylist, tracks, startIndex) => {
-              replaceQueue(tracks, `歌单：${nextPlaylist.name}`, startIndex)
-            }}
-          />
-        </PresentedPageWithNowPlayingBar>
-      </NavigationStack>
-    )
-  }
-
-  function openSongSearch(): void {
-    const keyword = songSearchQuery.trim()
-    if (!keyword) return
-    const query = keyword.toLowerCase()
-    const filtered = allSongsLibrary.filter((song) => {
-      return (
-        song.title.toLowerCase().includes(query) ||
-        song.artist.toLowerCase().includes(query) ||
-        song.album.toLowerCase().includes(query)
-      )
-    })
-
-    presentFullScreen(
-      <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
-          <SongSearchPage
-            config={configRef.current}
-            keyword={keyword}
-            songs={filtered}
-            onPlaySong={(matchedSongs, startIndex) => {
-              replaceQueue(matchedSongs, `搜索：${keyword}`, startIndex)
-              setUiTab("player")
-            }}
-            onQueueSingleSong={queueSingleSong}
-          />
-        </PresentedPageWithNowPlayingBar>
       </NavigationStack>
     )
   }
@@ -1950,17 +1735,7 @@ function NavidromePlayerPage() {
   function openAllSongsCatalog(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={(goToPlayer) => (
           <AllSongsCatalogPage
             syncStatus={librarySyncStatus}
             config={configRef.current}
@@ -1973,9 +1748,10 @@ function NavidromePlayerPage() {
             }}
             onPlaySong={async (librarySongs, startIndex) => {
               replaceQueue(librarySongs, "全部歌曲", startIndex)
+              goToPlayer()
             }}
           />
-        </PresentedPageWithNowPlayingBar>
+        )} />
       </NavigationStack>
     )
   }
@@ -1983,38 +1759,31 @@ function NavidromePlayerPage() {
   function openLikedSongsCatalog(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={(goToPlayer) => (
           <LikedSongsCatalogPage
             config={configRef.current}
             initialSongs={likedSongsCatalog}
             currentSongId={currentIndex >= 0 ? songs[currentIndex]?.id ?? null : null}
             onRefreshFavorites={async () => {
               if (!isConfigReady(configRef.current)) return
-              const data = await requestSubsonic(configRef.current, "getStarred2")
+              const ready = configRef.current
+              const data = await requestSubsonic(ready, "getStarred2")
+              if (allSongsCacheScope(configRef.current) !== allSongsCacheScope(ready) || closingRef.current) return
               const list = normalizeSongs(data.starred2?.song ?? data.starred?.song)
               setLikedSongIds(new Set(list.map((row) => row.id)))
               setLikedSongsCatalog(list)
-              saveLikedSongsSnapshot({ scope: allSongsCacheScope(configRef.current), updatedAt: Date.now(), songs: list })
+              saveLikedSongsSnapshot({ scope: allSongsCacheScope(ready), updatedAt: Date.now(), songs: list })
+              return list
             }}
-            getLatestSongs={() => likedSongsCatalog}
             onQueueSingleSong={async (song, mode) => {
               queueSingleSong(song, mode)
             }}
             onPlaySong={async (nextSongs, startIndex) => {
               replaceQueue(nextSongs, "我喜欢的", startIndex)
+              goToPlayer()
             }}
           />
-        </PresentedPageWithNowPlayingBar>
+        )} />
       </NavigationStack>
     )
   }
@@ -2022,62 +1791,21 @@ function NavidromePlayerPage() {
   function openPlaylistsCatalog(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={(goToPlayer) => (
           <PlaylistsCatalogPage
+            onGoToPlayer={goToPlayer}
             config={configRef.current}
             initialPlaylists={playlists}
-            onSyncPlaylists={async () => {
-              await loadPlaylistsFromServer()
-            }}
-            getLatestPlaylists={() => playlists}
+            onSyncPlaylists={loadPlaylistsFromServer}
             onQueueSingleSong={async (song, mode) => {
               queueSingleSong(song, mode)
             }}
             onPlayPlaylistQueue={async (playlist, tracks, startIndex) => {
               replaceQueue(tracks, `歌单：${playlist.name}`, startIndex)
+              goToPlayer()
             }}
           />
-        </PresentedPageWithNowPlayingBar>
-      </NavigationStack>
-    )
-  }
-
-  function openArtistSongs(artistName: string, artistSongs: NavidromeSong[]): void {
-    presentFullScreen(
-      <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
-          <ArtistSongsPage
-            config={configRef.current}
-            artistName={artistName}
-            songs={artistSongs}
-            onQueueSingleSong={async (song, mode) => {
-              queueSingleSong(song, mode)
-            }}
-            onPlayArtistQueue={async (name, tracks, startIndex) => {
-              replaceQueue(tracks, `歌手：${name}`, startIndex)
-            }}
-          />
-        </PresentedPageWithNowPlayingBar>
+        )} />
       </NavigationStack>
     )
   }
@@ -2085,24 +1813,50 @@ function NavidromePlayerPage() {
   function openArtistCatalog(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={(goToPlayer) => (
           <ArtistCatalogPage
+            onGoToPlayer={goToPlayer}
+            config={configRef.current}
             initialSongs={allSongsLibrary}
             onSyncSongs={loadAllSongsFromServer}
             getLatestSongs={() => librarySongsRef.current}
-            onOpenArtist={openArtistSongs}
+            onPlayArtistQueue={async (name, tracks, index) => {
+              replaceQueue(tracks, `歌手：${name}`, index)
+              goToPlayer()
+            }}
+            onQueueSingleSong={async (song, mode) => { queueSingleSong(song, mode) }}
           />
-        </PresentedPageWithNowPlayingBar>
+        )} />
+      </NavigationStack>
+    )
+  }
+
+  function openAlbum(album: NavidromeAlbum): void {
+    presentFullScreen(
+      <NavigationStack>
+        <PresentedPage onBackToPlayer={showPlayer} content={goToPlayer => (
+          <AlbumSongsPage album={album} config={configRef.current}
+            onQueueSingleSong={queueSingleSong}
+            onPlayAlbum={(item, tracks, index) => {
+              replaceQueue(tracks, `专辑：${item.name}`, index)
+              goToPlayer()
+            }} />
+        )} />
+      </NavigationStack>
+    )
+  }
+
+  function openAlbums(sort: "alphabeticalByName" | "newest" = "alphabeticalByName"): void {
+    presentFullScreen(
+      <NavigationStack>
+        <PresentedPage onBackToPlayer={showPlayer} content={goToPlayer => (
+          <AlbumCatalogPage config={configRef.current} sort={sort} onGoToPlayer={goToPlayer}
+            onQueueSingleSong={queueSingleSong}
+            onPlayAlbum={(album, tracks, index) => {
+              replaceQueue(tracks, `专辑：${album.name}`, index)
+              goToPlayer()
+            }} />
+        )} />
       </NavigationStack>
     )
   }
@@ -2158,6 +1912,7 @@ function NavidromePlayerPage() {
     presentFullScreen(
       <NavigationStack>
         <AudioDownloadsPage
+          onGoToPlayer={showPlayer}
           read={async () => {
             const ready = ensureScope()
             const stats = await readAudioCacheStats(ready)
@@ -2192,9 +1947,10 @@ function NavidromePlayerPage() {
             ensureAudioCacheLoaded(ready)
             const entry = audioCacheEntriesRef.current.get(id)
             const song = entry?.song ?? allSongsLibrary.find(song => song.id === id) ?? songsRef.current.find(song => song.id === id)
-            if (!song || !resolveCachedSongPath(ready, id)) return
+            if (!song || !resolveCachedSongPath(ready, id)) return false
             replaceQueue([song], "离线播放", 0)
-            setUiTab("player")
+            showPlayer()
+            return true
           }}
           remove={async id => {
             const ready = ensureScope()
@@ -2214,17 +1970,7 @@ function NavidromePlayerPage() {
   function openQueueSheet(): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={() => (
           <QueueSheetPage
             config={configRef.current}
             queueLabel={queueLabel}
@@ -2244,10 +1990,10 @@ function NavidromePlayerPage() {
             onSelectSong={(expected, index) => {
               if (songsRef.current !== expected) return
               playSong(index)
-              setUiTab("player")
+              showPlayer()
             }}
           />
-        </PresentedPageWithNowPlayingBar>
+        )} />
       </NavigationStack>
     )
   }
@@ -2255,17 +2001,7 @@ function NavidromePlayerPage() {
   function openModuleSongsList(title: string, songsInModule: NavidromeSong[], queueLabelTitle: string): void {
     presentFullScreen(
       <NavigationStack>
-        <PresentedPageWithNowPlayingBar
-          currentCoverImage={currentCoverImage}
-          currentSong={currentIndex >= 0 ? songs[currentIndex] ?? null : null}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onBackToPlayer={() => setUiTab("player")}
-        >
+        <PresentedPage onBackToPlayer={showPlayer} content={() => (
           <ModuleSongsListPage
             config={configRef.current}
             title={title}
@@ -2273,10 +2009,10 @@ function NavidromePlayerPage() {
             onPlaySong={(index) => {
               if (songsInModule.length === 0) return
               replaceQueue(songsInModule, queueLabelTitle, index)
-              setUiTab("player")
+              showPlayer()
             }}
           />
-        </PresentedPageWithNowPlayingBar>
+        )} />
       </NavigationStack>
     )
   }
@@ -2408,18 +2144,6 @@ function NavidromePlayerPage() {
     return answer
   }, [timedLyricLines, positionSec])
 
-  const playerSyncedLyricWindow = useMemo(() => {
-    if (timedLyricLines.length === 0) return [] as Array<TimedLyricLine | null>
-    const center = currentTimedLyricIndex >= 0 ? currentTimedLyricIndex : 0
-    return [
-      timedLyricLines[center - 1] ?? null,
-      timedLyricLines[center] ?? null,
-      timedLyricLines[center + 1] ?? null
-    ]
-  }, [timedLyricLines, currentTimedLyricIndex])
-
-  const featuredPlaylists = playlists.slice(0, 30)
-
   const dailyMixQueue = useMemo(() => {
     if (allSongsLibrary.length === 0) return [] as NavidromeSong[]
 
@@ -2444,242 +2168,167 @@ function NavidromePlayerPage() {
     return list.slice(0, Math.min(12, list.length))
   }, [allSongsLibrary, config.serverUrl, config.username])
 
-  const playbackHint =
-    playbackState === "playing"
-      ? "正在播放"
-      : playbackState === "paused"
-        ? "暂停中"
-          : playbackState === "loading"
-            ? "缓冲中"
-            : playbackState === "error" ? "播放失败" : "待播放"
   const playbackModeIcon = playbackMode === "repeat_one" ? "repeat.1" : playbackMode === "shuffle" ? "shuffle" : "repeat"
 
   const pageBackground = "#121417" as const
-  const activeTab = tabSelection.value
-
   const libraryActions = [
-    { title: "全部歌曲", icon: "music.note.list", action: openAllSongsCatalog },
-    { title: "我喜欢的", icon: "heart.fill", action: openLikedSongsCatalog },
     { title: "歌单", icon: "music.note.list", action: openPlaylistsCatalog },
     { title: "歌手", icon: "person.2.fill", action: openArtistCatalog },
+    { title: "专辑", icon: "square.stack", action: () => openAlbums() },
+    { title: "歌曲", icon: "music.note", action: openAllSongsCatalog },
+    { title: "我喜欢的", icon: "heart.fill", action: openLikedSongsCatalog },
     { title: "下载与缓存", icon: "arrow.down.circle", action: openDownloads }
   ]
+
+  function renderHeader(kind: "home" | "library" | "player" | "search"): VirtualNode {
+    return <ZStack frame={{ maxWidth: "infinity" }}>
+      {kind === "player" ? <Text font={{ name: "system-bold", size: 16 }} foregroundStyle="white">正在播放</Text> : null}
+      <HStack alignment="center" spacing={2} frame={{ maxWidth: "infinity" }} padding={{ horizontal: 12, top: 2, bottom: 4 }}>
+        <CircleIconButton icon="xmark" action={() => {
+          if (closingRef.current) return
+          closingRef.current = true
+          try { pausePlayback() } catch {}
+          sourceReadyRef.current = false
+          preparedSongRef.current = null
+          shouldAutoPlayOnReadyRef.current = false
+          shouldResumeAfterInterruptionRef.current = false
+          try { player.stop() } catch {}
+          try { MediaPlayer.commandHandler = null } catch {}
+          try { MediaPlayer.setAvailableCommands([]) } catch {}
+          try { MediaPlayer.playbackState = MediaPlayerPlaybackState.stopped } catch {}
+          try { MediaPlayer.nowPlayingInfo = null } catch {}
+          dismiss()
+        }} size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
+        {Script.supportsMinimization() ? <CircleIconButton icon="minus" action={() => { void Script.minimize() }}
+          size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> : <Spacer frame={{ width: 44 }} />}
+        <Spacer />
+        {kind === "home" || kind === "library" ? <CircleIconButton
+          icon={loadingSongs || loadingPlaylists ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise"}
+          action={() => {
+            if (loadingSongs || loadingPlaylists) return
+            void loadAllSongsFromServer()
+            void loadPlaylistsFromServer()
+          }} size={44} iconSize={19} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> :
+          kind === "player" ? <AirPlayRoutePicker tintColor="white" activeTintColor="#FA5268"
+            accessibilityLabel="选择音频输出" frame={{ width: 44, height: 44 }} /> : <Spacer frame={{ width: 44 }} />}
+        <CircleIconButton icon="gearshape" action={openSettings} size={44} iconSize={19}
+          fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
+      </HStack>
+    </ZStack>
+  }
 
   return (
     <NavigationStack>
       <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
         <VStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground} ignoresSafeArea />
-        <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
-          <VStack padding={{ horizontal: 16, top: 2, bottom: 4 }}>
-            <ZStack frame={{ maxWidth: "infinity" }}>
-              <Text font={{ name: "system-bold", size: 16 }} foregroundStyle="rgba(255,255,255,0.90)" lineLimit={1}>{activeTab === "player" ? "正在播放" : activeTab === "lyrics" ? "歌词" : "Navidrome"}</Text>
-              <HStack alignment="center" spacing={2} frame={{ maxWidth: "infinity" }}>
-                <CircleIconButton icon="xmark" action={() => {
-                  if (closingRef.current) return
-                  closingRef.current = true
-                  try { pausePlayback() } catch {}
-                  sourceReadyRef.current = false
-                  preparedSongRef.current = null
-                  shouldAutoPlayOnReadyRef.current = false
-                  shouldResumeAfterInterruptionRef.current = false
-                  try { player.stop() } catch {}
-                  try { MediaPlayer.commandHandler = null } catch {}
-                  try { MediaPlayer.setAvailableCommands([]) } catch {}
-                  try { MediaPlayer.playbackState = MediaPlayerPlaybackState.stopped } catch {}
-                  try { MediaPlayer.nowPlayingInfo = null } catch {}
-                  dismiss()
-                }} size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
-                {Script.supportsMinimization() ? <CircleIconButton icon="minus" action={() => { void Script.minimize() }} size={44} iconSize={17} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" /> : <Spacer frame={{ width: 44 }} />}
-                <Spacer />
-                <HStack spacing={2}>
-                  {activeTab === "library" ? <CircleIconButton
-                    icon={loadingSongs || loadingPlaylists ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise"}
-                    action={() => {
-                      if (loadingSongs || loadingPlaylists) return
-                      void loadAllSongsFromServer()
-                      void loadPlaylistsFromServer()
-                    }}
-                    size={44} iconSize={19} fill="clear"
-                    foregroundStyle="rgba(255,255,255,0.82)"
-                  /> : <AirPlayRoutePicker tintColor="white" activeTintColor="#7DD3FC" accessibilityLabel="选择音频输出" frame={{ width: 44, height: 44 }} />}
-                  <CircleIconButton icon="gearshape" action={openSettings} size={44} iconSize={19} fill="clear" foregroundStyle="rgba(255,255,255,0.82)" />
-                </HStack>
-              </HStack>
-            </ZStack>
-          </VStack>
-          <TabView selection={tabSelection} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground} preferredColorScheme="dark">
-            <Tab title="推荐" systemImage="house.fill" value="library">
-              <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
-                <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }} background={pageBackground}>
-                  <VStack spacing={16} padding={{ horizontal: 16, top: 14, bottom: 24 }}>
-              <LibraryTabContent
-                config={config}
-                queueLabel={queueLabel}
-                currentSong={currentSong}
-                positionSec={positionSec}
-                durationSec={durationSec}
-                onContinuePlayback={() => {
-                  if (playbackState === "playing") {
-                    setUiTab("player")
-                    return
-                  }
-                  resumePlayback()
-                  setUiTab("player")
-                }}
-                libraryActions={libraryActions}
-                latestSongsQueue={latestSongsQueue}
-                onOpenLatestSongsList={() => openModuleSongsList("最新歌曲", latestSongsQueue, "最新歌曲")}
-                onPlayLatestSong={(index) => {
-                  if (latestSongsQueue.length === 0) return
-                  replaceQueue(latestSongsQueue, "最新歌曲", index)
-                  setUiTab("player")
-                }}
-                dailyMixQueue={dailyMixQueue}
-                onOpenDailyMixList={() => openModuleSongsList("每日推荐", dailyMixQueue, "每日推荐")}
-                onPlayDailyMixSong={(index) => {
-                  if (dailyMixQueue.length === 0) return
-                  replaceQueue(dailyMixQueue, "每日推荐", index)
-                  setUiTab("player")
-                }}
-                recentSongsQueue={recentSongsQueue}
-                onOpenRecentSongsList={() => openModuleSongsList("最近播放", recentSongsQueue, "最近播放")}
-                onPlayRecentSong={(index) => {
-                  if (recentSongsQueue.length === 0) return
-                  replaceQueue(recentSongsQueue, "最近播放", index)
-                  setUiTab("player")
-                }}
-                songSearchQuery={songSearchQuery}
-                onSongSearchQueryChange={setSongSearchQuery}
-                onOpenSongSearch={openSongSearch}
-                loadingPlaylists={loadingPlaylists}
-                onSyncPlaylists={() => {
-                  void loadPlaylistsFromServer()
-                }}
-                featuredPlaylists={featuredPlaylists}
-                onOpenPlaylist={openPlaylist}
-              />
+        <TabView selection={tabSelection} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+          background={pageBackground} preferredColorScheme="dark" tint="#FA5268">
+          <Tab title="首页" systemImage="house.fill" value="home">
+            <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
+              {renderHeader("home")}
+              <GeometryReader>{proxy => {
+                const albumTileSize = Math.max(100, Math.min(320, Math.floor((proxy.size.width - 52) / 2)))
+                return <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+                  <VStack padding={{ horizontal: 20, top: 8, bottom: 24 }}>
+                    <HomeTabContent config={config} albumTileSize={albumTileSize} latestAlbums={latestAlbums}
+                      onOpenAlbum={openAlbum} onOpenAlbums={() => openAlbums("newest")}
+                      dailyMixQueue={dailyMixQueue}
+                      onOpenDailyMixList={() => openModuleSongsList("每日精选", dailyMixQueue, "每日精选")}
+                      onPlayDailyMixSong={index => {
+                        replaceQueue(dailyMixQueue, "每日精选", index)
+                        showPlayer()
+                      }}
+                      recentSongsQueue={recentSongsQueue}
+                      onOpenRecentSongsList={() => openModuleSongsList("最近播放", recentSongsQueue, "最近播放")}
+                      onPlayRecentSong={index => {
+                        replaceQueue(recentSongsQueue, "最近播放", index)
+                        showPlayer()
+                      }} />
                   </VStack>
                 </ScrollView>
-        {currentSong ? <VStack padding={{ horizontal: 16, top: 6, bottom: 8 }}>
-        <NowPlayingBar
-          isLibraryTab={true}
-          currentCoverImage={currentCoverImage}
-          currentSong={currentSong}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onOpenPlayerTab={() => setUiTab("player")}
-        />
-        </VStack> : null}
-              </VStack>
-            </Tab>
-            <Tab title="播放" systemImage="play.circle.fill" value="player">
-              <GeometryReader>
-                {proxy => {
-                  // Reserve controls, title, preview and spacing before sizing the artwork.
-                  const showOutput = !!audioOutputName && !/^(扬声器|揚聲器|speaker|iphone)$/i.test(audioOutputName.trim())
-                  const statusHeight = (playbackState === "error" ? 76 : 0) + (showOutput ? 28 : 0)
-                  const contentHeight = Math.max(320, proxy.size.height - statusHeight - 24)
-                  const coverSize = Math.max(96, Math.min(384, proxy.size.width - 56, contentHeight - 324))
-                  return (
-              <ScrollView scrollIndicator="hidden" background={pageBackground}>
-                <VStack spacing={10} padding={{ horizontal: 28, top: 12, bottom: 12 }}>
-            {playbackState === "error" ? (
-              <VStack spacing={8} alignment="center" frame={{ maxWidth: "infinity" }}>
-                <Text font={13} foregroundStyle="rgba(255,255,255,0.85)" multilineTextAlignment="center">{playbackError || "播放失败，请检查连接或重新选择歌曲。"}</Text>
-                <ActionButton title={loadingSongs ? "正在同步曲库" : "同步曲库"} icon="arrow.clockwise" disabled={loadingSongs} action={() => { void loadAllSongsFromServer() }} />
-              </VStack>
-            ) : null}
-
-              <PlayerTabContent
-                coverSize={coverSize}
-                contentHeight={contentHeight}
-                onOpenLyrics={() => setUiTab("lyrics")}
-                currentCoverImage={currentCoverImage}
-                currentSong={currentSong}
-                lyricsLoading={lyricsLoading}
-                timedLyricLines={timedLyricLines}
-                playerSyncedLyricWindow={playerSyncedLyricWindow}
-                currentTimedLyricIndex={currentTimedLyricIndex}
-                lyricLines={lyricLines}
-                isCurrentSongLiked={isCurrentSongLiked}
-                isCurrentSongFavoriteSyncing={isCurrentSongFavoriteSyncing}
-                onToggleCurrentSongFavorite={toggleCurrentSongFavorite}
-                sliderMax={sliderMax}
-                sliderValue={sliderValue}
-                positionSec={positionSec}
-                durationSec={durationSec}
-                onPositionChanged={(value) => {
-                  lastManualSeekAtRef.current = Date.now()
-                  setPositionSec(value)
-                  seekPositionRef.current = value
-                  player.currentTime = value
-                }}
-                onEditingChanged={(editing) => {
-                  lastManualSeekAtRef.current = Date.now()
-                  setIsSeeking(editing)
-                  player.currentTime = seekPositionRef.current
-                }}
-                playbackModeIcon={playbackModeIcon}
-                onTogglePlaybackMode={cyclePlaybackMode}
-                onPrevious={playPrevious}
-                onTogglePlayPause={() => {
-                  if (playbackState === "playing") pausePlayback()
-                  else resumePlayback()
-                }}
-                onNext={playNext}
-                onOpenQueue={openQueueSheet}
-                isPlaying={playbackState === "playing"}
-              />
-            {showOutput ? (
-              <Text font={12} foregroundStyle="rgba(255,255,255,0.65)" lineLimit={1}>{audioOutputName}</Text>
-            ) : null}
+              }}</GeometryReader>
+            </VStack>
+          </Tab>
+          <Tab title="曲库" systemImage="music.note.list" value="library">
+            <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
+              {renderHeader("library")}
+              <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+                <VStack padding={{ horizontal: 20, top: 8, bottom: 24 }}>
+                  <LibraryTabContent actions={libraryActions} songCount={allSongsLibrary.length}
+                    playlistCount={playlists.length} favoriteCount={likedSongsCatalog.length} />
                 </VStack>
               </ScrollView>
-                  )
-                }}
-              </GeometryReader>
-            </Tab>
-            <Tab title="歌词" systemImage="quote.bubble" value="lyrics">
-              <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
-              <LyricsTabContent
-                currentSong={currentSong}
-                lyricsLoading={lyricsLoading}
-                timedLyricLines={timedLyricLines}
-                currentTimedLyricIndex={currentTimedLyricIndex}
-                renderedLyricLines={renderedLyricLines}
-                totalLyricLines={lyricLines.length}
-                onSeek={seconds => {
-                  const target = Math.max(0, Math.min(seconds, durationSec || seconds))
-                  lastManualSeekAtRef.current = Date.now()
-                  seekPositionRef.current = target
-                  setPositionSec(target)
-                  if (sourceReadyRef.current) player.currentTime = target
-                  else pendingSeekRef.current = target
-                  if (currentSong) persistPlaybackSnapshot(configRef.current, currentSong, target, durationSec)
-                }}
-              />
-        {currentSong ? <VStack padding={{ horizontal: 16, top: 6, bottom: 8 }}>
-        <NowPlayingBar
-          isLibraryTab={false}
-          currentCoverImage={currentCoverImage}
-          currentSong={currentSong}
-          playbackHint={playbackHint}
-          isPlaying={playbackState === "playing"}
-          onTogglePlayPause={() => {
-            if (playbackState === "playing") pausePlayback()
-            else resumePlayback()
-          }}
-          onOpenPlayerTab={() => setUiTab("player")}
-        />
-        </VStack> : null}
-              </VStack>
-            </Tab>
-          </TabView>
-        </VStack>
+            </VStack>
+          </Tab>
+          <Tab title="播放" systemImage="play.circle.fill" value="player">
+            <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
+              {renderHeader("player")}
+              <GeometryReader>{proxy => {
+                const showOutput = !!audioOutputName && !/^(扬声器|揚聲器|speaker|iphone)$/i.test(audioOutputName.trim())
+                const statusHeight = (playbackState === "error" ? 90 : 0) + (showOutput ? 28 : 0)
+                const available = proxy.size.height - statusHeight - 24
+                const contentHeight = Math.max(420, available)
+                const coverSize = Math.max(96, Math.min(384, proxy.size.width - 56, contentHeight - 324))
+                const content = <VStack spacing={10} padding={{ horizontal: 28, top: 12, bottom: 12 }}>
+                  {playbackState === "error" ? <VStack spacing={8} alignment="center" frame={{ maxWidth: "infinity" }}>
+                    <Text font={13} foregroundStyle="rgba(255,255,255,0.85)" multilineTextAlignment="center">
+                      {playbackError || "播放失败，请检查连接或重新选择歌曲。"}
+                    </Text>
+                    <ActionButton title={loadingSongs ? "正在同步曲库" : "同步曲库"} icon="arrow.clockwise"
+                      disabled={loadingSongs} action={() => { void loadAllSongsFromServer() }} />
+                  </VStack> : null}
+                  <PlayerTabContent coverSize={coverSize} contentHeight={contentHeight}
+                    showingLyrics={showingLyrics} onOpenLyrics={() => setShowingLyrics(value => !value)}
+                    lyricsContent={showingLyrics ? <LyricsTabContent currentSong={currentSong}
+                      lyricsLoading={lyricsLoading} timedLyricLines={timedLyricLines}
+                      currentTimedLyricIndex={currentTimedLyricIndex} renderedLyricLines={renderedLyricLines}
+                      totalLyricLines={lyricLines.length} onSeek={seconds => {
+                        const target = Math.max(0, Math.min(seconds, durationSec || seconds))
+                        lastManualSeekAtRef.current = Date.now()
+                        seekPositionRef.current = target
+                        setPositionSec(target)
+                        if (sourceReadyRef.current) player.currentTime = target
+                        else pendingSeekRef.current = target
+                        if (currentSong) persistPlaybackSnapshot(configRef.current, currentSong, target, durationSec)
+                      }} /> : undefined}
+                    currentCoverImage={currentCoverImage} currentSong={currentSong}
+                    isCurrentSongLiked={isCurrentSongLiked} isCurrentSongFavoriteSyncing={isCurrentSongFavoriteSyncing}
+                    onToggleCurrentSongFavorite={toggleCurrentSongFavorite}
+                    sliderMax={sliderMax} sliderValue={sliderValue} positionSec={positionSec} durationSec={durationSec}
+                    onPositionChanged={value => {
+                      lastManualSeekAtRef.current = Date.now()
+                      setPositionSec(value)
+                      seekPositionRef.current = value
+                      player.currentTime = value
+                    }}
+                    onEditingChanged={editing => {
+                      lastManualSeekAtRef.current = Date.now()
+                      setIsSeeking(editing)
+                      player.currentTime = seekPositionRef.current
+                    }}
+                    playbackModeIcon={playbackModeIcon} onTogglePlaybackMode={cyclePlaybackMode}
+                    onPrevious={playPrevious} onTogglePlayPause={() => {
+                      if (playbackState === "playing") pausePlayback()
+                      else resumePlayback()
+                    }} onNext={playNext} onOpenQueue={openQueueSheet} isPlaying={playbackState === "playing"} />
+                  {showOutput ? <Text font={12} foregroundStyle="rgba(255,255,255,0.65)" lineLimit={1}>{audioOutputName}</Text> : null}
+                </VStack>
+                return available >= 420 ? content : <ScrollView scrollIndicator="hidden">{content}</ScrollView>
+              }}</GeometryReader>
+            </VStack>
+          </Tab>
+          <Tab title="搜索" systemImage="magnifyingglass" value="search">
+            <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={pageBackground}>
+              {renderHeader("search")}
+              <SearchTabContent config={config} songs={allSongsLibrary}
+                currentSongId={currentSong?.id ?? null} loading={loadingSongs}
+                onQueueSingleSong={queueSingleSong} onPlay={(tracks, index) => {
+                  replaceQueue(tracks, "搜索结果", index)
+                  showPlayer()
+                }} />
+            </VStack>
+          </Tab>
+        </TabView>
       </ZStack>
     </NavigationStack>
   )

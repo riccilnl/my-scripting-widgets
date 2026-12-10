@@ -3,6 +3,9 @@ import {
   Circle,
   RoundedRectangle,
   HStack,
+  GeometryReader,
+  LazyVGrid,
+  ScrollView,
   Image,
   List,
   ForEach,
@@ -33,6 +36,7 @@ import {
   getErrorMessage,
   isConfigReady,
   isRecord,
+  normalizeAlbums,
   normalizeFolders,
   normalizeMusicDirectoryChildren,
   normalizeSongs,
@@ -43,6 +47,7 @@ import {
 import type {
   ConnectionFeedback,
   ConnectionState,
+  NavidromeAlbum,
   NavidromeConfig,
   NavidromeFolder,
   NavidromePlaylist,
@@ -83,10 +88,10 @@ function CatalogSongRow({ song, config, subtitle, active = false, onPlay, onMore
             <Image systemName="music.note" font={18} foregroundStyle="secondaryLabel" />
           </ZStack>}
         <VStack spacing={4} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}>
-          <Text font={16} foregroundStyle={active ? "systemGreen" : "label"} lineLimit={1}>{song.title}</Text>
+          <Text font={16} foregroundStyle={active ? "#FA5268" : "label"} lineLimit={1}>{song.title}</Text>
           <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>{subtitle ?? `${song.artist} · ${song.album}`}</Text>
         </VStack>
-        {active ? <Image systemName="speaker.wave.2.fill" font={14} foregroundStyle="systemGreen" /> :
+        {active ? <Image systemName="speaker.wave.2.fill" font={14} foregroundStyle="#FA5268" /> :
           <Text font="caption2" foregroundStyle="secondaryLabel">{formatDuration(song.duration)}</Text>}
       </HStack>
     </Button>
@@ -94,6 +99,21 @@ function CatalogSongRow({ song, config, subtitle, active = false, onPlay, onMore
       <Image systemName="ellipsis" font={18} foregroundStyle="secondaryLabel" frame={{ width: 44, height: 44 }} />
     </Button>
   </HStack>
+}
+
+function CollectionHeader({ title, detail, cover, config, loading, onRefresh, onPlay, empty }: {
+  title: string; detail: string; cover: Pick<NavidromeSong, "coverArt">; config: NavidromeConfig
+  loading: boolean; onRefresh: () => void; onPlay: () => void; empty: boolean
+}) {
+  return <VStack spacing={14} frame={{ maxWidth: "infinity" }} padding={{ vertical: 12 }}>
+    <SongSquareCover song={cover} config={config} size={160} />
+    <Text font={{ name: "system-bold", size: 23 }} multilineTextAlignment="center" lineLimit={2}>{title}</Text>
+    <Text font={13} foregroundStyle="secondaryLabel" multilineTextAlignment="center" lineLimit={3}>{detail}</Text>
+    <HStack spacing={10}>
+      <ActionButton title="播放" icon="play.fill" variant="primary" expand disabled={loading || empty} action={onPlay} />
+      <ActionButton title={loading ? "加载中" : "刷新"} icon="arrow.clockwise" expand disabled={loading} action={onRefresh} />
+    </HStack>
+  </VStack>
 }
 
 type QueueActionMode = "replace" | "next" | "tail"
@@ -122,12 +142,14 @@ function PlaylistSongsPage({
   playlist,
   config,
   onPlayPlaylistQueue,
-  onQueueSingleSong
+  onQueueSingleSong,
+  onGoToPlayer
 }: {
   playlist: NavidromePlaylist
   config: NavidromeConfig
   onPlayPlaylistQueue: (playlist: NavidromePlaylist, tracks: NavidromeSong[], startIndex: number) => Promise<void>
   onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => Promise<void>
+  onGoToPlayer?: () => void
 }) {
   const [tracks, setTracks] = useState<NavidromeSong[]>([])
   const [loading, setLoading] = useState(false)
@@ -163,11 +185,12 @@ function PlaylistSongsPage({
     <List preferredColorScheme="dark" listSectionSpacing={16}
       navigationTitle={playlist.name}
       navigationBarTitleDisplayMode="inline"
+      toolbar={onGoToPlayer ? { topBarTrailing: <Button title="播放页" buttonStyle="plain" action={onGoToPlayer} /> } : undefined}
     >
       <Section>
-        <CatalogSummary title={playlist.name} detail={message} actionTitle="刷新" busy={loading} action={() => { void loadPlaylistTracks() }} />
-        <ActionButton title="播放全部" icon="play.fill" variant="primary" expand disabled={loading || tracks.length === 0}
-          action={() => { void onPlayPlaylistQueue(playlist, tracks, 0) }} />
+        <CollectionHeader title={playlist.name} detail={message} cover={playlist} config={config}
+          loading={loading} empty={!tracks.length} onRefresh={() => { void loadPlaylistTracks() }}
+          onPlay={() => { void onPlayPlaylistQueue(playlist, tracks, 0) }} />
       </Section>
 
       <Section title="歌曲">
@@ -197,16 +220,16 @@ function PlaylistsCatalogPage({
   config,
   initialPlaylists,
   onSyncPlaylists,
-  getLatestPlaylists,
   onPlayPlaylistQueue,
-  onQueueSingleSong
+  onQueueSingleSong,
+  onGoToPlayer
 }: {
   config: NavidromeConfig
   initialPlaylists: NavidromePlaylist[]
-  onSyncPlaylists: () => Promise<void>
-  getLatestPlaylists: () => NavidromePlaylist[]
+  onSyncPlaylists: () => Promise<NavidromePlaylist[] | undefined>
   onPlayPlaylistQueue: (playlist: NavidromePlaylist, tracks: NavidromeSong[], startIndex: number) => Promise<void>
   onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => Promise<void>
+  onGoToPlayer: () => void
 }) {
   const [playlists, setPlaylists] = useState<NavidromePlaylist[]>(() => initialPlaylists)
   const [query, setQuery] = useState("")
@@ -224,8 +247,8 @@ function PlaylistsCatalogPage({
     if (syncing) return
     setSyncing(true)
     try {
-      await onSyncPlaylists()
-      setPlaylists(getLatestPlaylists())
+      const latest = await onSyncPlaylists()
+      if (latest) setPlaylists(latest)
     } finally {
       setSyncing(false)
     }
@@ -261,14 +284,12 @@ function PlaylistsCatalogPage({
                   config={config}
                   onPlayPlaylistQueue={onPlayPlaylistQueue}
                   onQueueSingleSong={onQueueSingleSong}
+                  onGoToPlayer={onGoToPlayer}
                 />
               }
             >
               <HStack alignment="center" spacing={10}>
-                <ZStack frame={{ width: 44, height: 44 }}>
-                  <RoundedRectangle cornerRadius={9} style="continuous" fill="#25292E" />
-                  <Image systemName="music.note.list" font={18} foregroundStyle="label" />
-                </ZStack>
+                <SongSquareCover song={playlist} config={config} size={52} />
                 <VStack alignment="leading" spacing={2} frame={{ maxWidth: "infinity" }}>
                   <Text lineLimit={1}>{playlist.name}</Text>
                   <Text lineLimit={1} font="caption" foregroundStyle="secondaryLabel">
@@ -602,15 +623,13 @@ function LikedSongsCatalogPage({
   initialSongs,
   currentSongId,
   onRefreshFavorites,
-  getLatestSongs,
   onPlaySong,
   onQueueSingleSong
 }: {
   config?: NavidromeConfig
   initialSongs: NavidromeSong[]
   currentSongId: string | null
-  onRefreshFavorites: () => Promise<void>
-  getLatestSongs: () => NavidromeSong[]
+  onRefreshFavorites: () => Promise<NavidromeSong[] | undefined>
   onPlaySong: (songs: NavidromeSong[], startIndex: number) => Promise<void>
   onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => Promise<void>
 }) {
@@ -631,8 +650,8 @@ function LikedSongsCatalogPage({
     if (refreshing) return
     setRefreshing(true)
     try {
-      await onRefreshFavorites()
-      setSongs(getLatestSongs())
+      const latest = await onRefreshFavorites()
+      if (latest) setSongs(latest)
     } finally {
       setRefreshing(false)
     }
@@ -681,27 +700,38 @@ function ArtistSongsPage({
   artistName,
   songs,
   onPlayArtistQueue,
-  onQueueSingleSong
+  onQueueSingleSong,
+  onGoToPlayer
 }: {
   config: NavidromeConfig
   artistName: string
   songs: NavidromeSong[]
   onPlayArtistQueue: (artistName: string, songs: NavidromeSong[], startIndex: number) => Promise<void>
   onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => Promise<void>
+  onGoToPlayer?: () => void
 }) {
+  const groups = useMemo(() => {
+    const result = new Map<string, Array<{ song: NavidromeSong; index: number }>>()
+    songs.forEach((song, index) => {
+      const key = song.album || "未知专辑"
+      const rows = result.get(key) ?? []
+      rows.push({ song, index })
+      result.set(key, rows)
+    })
+    return Array.from(result.entries()).sort(([a], [b]) => a.localeCompare(b))
+  }, [songs])
   return (
-    <List preferredColorScheme="dark" listSectionSpacing={16} navigationTitle={artistName} navigationBarTitleDisplayMode="inline">
+    <List preferredColorScheme="dark" listSectionSpacing={16} navigationTitle={artistName} navigationBarTitleDisplayMode="inline"
+      toolbar={onGoToPlayer ? { topBarTrailing: <Button title="播放页" buttonStyle="plain" action={onGoToPlayer} /> } : undefined}>
       <Section>
         <CatalogSummary title={artistName} detail={`共 ${songs.length} 首歌曲`} />
         <ActionButton title="播放全部" icon="play.fill" variant="primary" expand disabled={!songs.length}
           action={() => { void onPlayArtistQueue(artistName, songs, 0) }} />
       </Section>
 
-      <Section title="歌曲列表">
-        {songs.length === 0 ? (
-          <Text foregroundStyle="secondaryLabel">暂无歌曲</Text>
-        ) : (
-          songs.map((song, index) => (
+      {songs.length === 0 ? <Section><Text foregroundStyle="secondaryLabel">暂无歌曲</Text></Section> :
+        groups.map(([album, rows]) => <Section key={album} title={album}>
+          {rows.map(({ song, index }) => (
             <CatalogSongRow key={`artist-song-${artistName}-${song.id}-${index}`} song={song} config={config} index={index} subtitle={song.album}
               onPlay={() => { void onPlayArtistQueue(artistName, songs, index) }}
               onMore={() => { void presentSongQueueActions({
@@ -711,23 +741,28 @@ function ArtistSongsPage({
                   else void onQueueSingleSong(song, mode)
                 }
               }) }} />
-          ))
-        )}
-      </Section>
+          ))}
+        </Section>)}
     </List>
   )
 }
 
 function ArtistCatalogPage({
+  config,
   initialSongs,
   onSyncSongs,
   getLatestSongs,
-  onOpenArtist
+  onPlayArtistQueue,
+  onQueueSingleSong,
+  onGoToPlayer
 }: {
+  config: NavidromeConfig
   initialSongs: NavidromeSong[]
   onSyncSongs: () => Promise<NavidromeSong[]>
   getLatestSongs: () => NavidromeSong[]
-  onOpenArtist: (artistName: string, songs: NavidromeSong[]) => void
+  onPlayArtistQueue: (artistName: string, songs: NavidromeSong[], startIndex: number) => Promise<void>
+  onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => Promise<void>
+  onGoToPlayer: () => void
 }) {
   const [songs, setSongs] = useState<NavidromeSong[]>(() => initialSongs)
   const [syncing, setSyncing] = useState(false)
@@ -763,14 +798,9 @@ function ArtistCatalogPage({
         groupedArtists.map((group) => (
           <Section key={`artist-group-${group.initial}`} title={group.initial}>
             {group.artists.map((artist) => (
-              <Button
-                key={`artist-item-${artist.initial}-${artist.name}`}
-                action={() => {
-                  onOpenArtist(artist.name, artist.songs)
-                }}
-                buttonStyle="plain"
-                frame={{ maxWidth: "infinity", alignment: "leading" }}
-              >
+              <NavigationLink key={`artist-item-${artist.initial}-${artist.name}`}
+                destination={<ArtistSongsPage config={config} artistName={artist.name} songs={artist.songs}
+                  onPlayArtistQueue={onPlayArtistQueue} onQueueSingleSong={onQueueSingleSong} onGoToPlayer={onGoToPlayer} />}>
                 <HStack alignment="center" spacing={10} frame={{ maxWidth: "infinity", alignment: "leading" }}>
                   <ZStack frame={{ width: 44, height: 44 }}>
                     <Circle fill="#25292E" />
@@ -784,15 +814,190 @@ function ArtistCatalogPage({
                       {artist.songs.length} 首
                     </Text>
                   </VStack>
-                  <Image systemName="chevron.right" font={12} foregroundStyle="tertiaryLabel" />
                 </HStack>
-              </Button>
+              </NavigationLink>
             ))}
           </Section>
         ))
       )}
     </List>
   )
+}
+
+function AlbumSongsPage({ album, config, onPlayAlbum, onQueueSingleSong, onGoToPlayer }: {
+  album: NavidromeAlbum; config: NavidromeConfig
+  onPlayAlbum: (album: NavidromeAlbum, songs: NavidromeSong[], index: number) => void
+  onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => void
+  onGoToPlayer?: () => void
+}) {
+  const [tracks, setTracks] = useState<NavidromeSong[]>([])
+  const [loading, setLoading] = useState(false)
+  const [message, setMessage] = useState("正在加载")
+  const mounted = useRef(true)
+  const busy = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    void load()
+    return () => { mounted.current = false }
+  }, [album.id, config.serverUrl, config.username, config.password])
+  async function load() {
+    if (busy.current) return
+    busy.current = true
+    setLoading(true)
+    try {
+      if (!isConfigReady(config)) throw new Error("请先配置音乐服务器")
+      const data = await requestSubsonic(config, "getAlbum", { id: album.id })
+      if (!isRecord(data.album)) throw new Error("缺少专辑详情")
+      const rows = normalizeSongs(data.album.song)
+      if (mounted.current) {
+        setTracks(rows)
+        setMessage(`${rows.length} 首歌曲`)
+      }
+    } catch (error) {
+      if (mounted.current) setMessage(`加载失败：${getErrorMessage(error)}`)
+    } finally {
+      busy.current = false
+      if (mounted.current) setLoading(false)
+    }
+  }
+  return <List preferredColorScheme="dark" listSectionSpacing={16} navigationTitle={album.name} navigationBarTitleDisplayMode="inline"
+    toolbar={onGoToPlayer ? { topBarTrailing: <Button title="播放页" buttonStyle="plain" action={onGoToPlayer} /> } : undefined}>
+    <Section>
+      <CollectionHeader title={album.name} detail={`${album.artist} · ${message}`} cover={album} config={config}
+        loading={loading} empty={!tracks.length} onRefresh={() => { void load() }}
+        onPlay={() => onPlayAlbum(album, tracks, 0)} />
+    </Section>
+    <Section title="歌曲">
+      {tracks.length ? tracks.map((song, index) => <CatalogSongRow key={`${song.id}-${index}`} song={song}
+        config={config} index={index} onPlay={() => onPlayAlbum(album, tracks, index)}
+        onMore={() => { void presentSongQueueActions({ song, onSelect: mode => {
+          if (mode === "replace") onPlayAlbum(album, tracks, index)
+          else onQueueSingleSong(song, mode)
+        } }) }} />) : <Text foregroundStyle="secondaryLabel">{loading ? "正在加载" : "暂无歌曲"}</Text>}
+    </Section>
+  </List>
+}
+
+function AlbumCatalogPage({ config, sort, onPlayAlbum, onQueueSingleSong, onGoToPlayer }: {
+  config: NavidromeConfig; sort: "alphabeticalByName" | "newest"
+  onPlayAlbum: (album: NavidromeAlbum, songs: NavidromeSong[], index: number) => void
+  onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => void
+  onGoToPlayer: () => void
+}) {
+  const [albums, setAlbums] = useState<NavidromeAlbum[]>([])
+  const [query, setQuery] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [hasMore, setHasMore] = useState(true)
+  const [message, setMessage] = useState("")
+  const mounted = useRef(true)
+  const busy = useRef(false)
+  const offset = useRef(0)
+  const albumsRef = useRef<NavidromeAlbum[]>([])
+  const limit = 100
+  async function load(reset: boolean) {
+    if (busy.current) return
+    busy.current = true
+    setLoading(true)
+    setMessage("")
+    try {
+      if (!isConfigReady(config)) throw new Error("请先配置音乐服务器")
+      const start = reset ? 0 : offset.current
+      const data = await requestSubsonic(config, "getAlbumList2", { type: sort, size: limit, offset: start })
+      if (!isRecord(data.albumList2)) throw new Error("缺少专辑列表")
+      const raw = data.albumList2.album
+      const rows = normalizeAlbums(raw)
+      if (rows.length !== (Array.isArray(raw) ? raw.length : raw == null ? 0 : 1)) throw new Error("专辑列表格式异常")
+      if (!mounted.current) return
+      const previous = reset ? [] : albumsRef.current
+      const byId = new Map(previous.map(album => [album.id, album]))
+      for (const album of rows) byId.set(album.id, album)
+      if (byId.size !== previous.length + rows.length) throw new Error("服务器返回重复分页")
+      const next = Array.from(byId.values())
+      albumsRef.current = next
+      offset.current = start + rows.length
+      setAlbums(next)
+      setHasMore(rows.length === limit)
+    } catch (error) {
+      if (mounted.current) setMessage(`加载失败：${getErrorMessage(error)}`)
+    } finally {
+      busy.current = false
+      if (mounted.current) setLoading(false)
+    }
+  }
+  useEffect(() => {
+    mounted.current = true
+    void load(true)
+    return () => { mounted.current = false }
+  }, [])
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return q ? albums.filter(a => `${a.name} ${a.artist}`.toLowerCase().includes(q)) : albums
+  }, [albums, query])
+  return <GeometryReader>{proxy => {
+    const size = Math.max(100, Math.min(256, Math.floor((proxy.size.width - 44) / 2)))
+    return <VStack spacing={12} alignment="leading" frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      padding={{ horizontal: 16, top: 8 }} background="#121417" preferredColorScheme="dark"
+      navigationTitle={sort === "newest" ? "最近添加" : "专辑"} navigationBarTitleDisplayMode="inline">
+      <CatalogSummary title={`已加载 ${albums.length} 张专辑`} detail={message || (hasMore ? "可继续加载" : "已加载全部专辑")}
+        busy={loading} actionTitle="刷新" action={() => { void load(true) }} />
+      <CatalogSearchField value={query} onChange={setQuery} prompt="筛选已加载的专辑" />
+      <ScrollView scrollIndicator="hidden" frame={{ maxHeight: "infinity" }}>
+        <VStack spacing={18} alignment="leading">
+          <LazyVGrid columns={[{ size, spacing: 12 }, { size }]} alignment="leading" spacing={18}>
+            {filtered.map(album => <NavigationLink key={album.id}
+              destination={<AlbumSongsPage album={album} config={config} onPlayAlbum={onPlayAlbum}
+                onQueueSingleSong={onQueueSingleSong} onGoToPlayer={onGoToPlayer} />}>
+              <VStack spacing={6} alignment="leading" frame={{ width: size, alignment: "leading" }}>
+                <SongSquareCover song={album} config={config} size={size} />
+                <Text font={15} foregroundStyle="white" lineLimit={1}>{album.name}</Text>
+                <Text font={13} foregroundStyle="secondaryLabel" lineLimit={1}>{album.artist}</Text>
+              </VStack>
+            </NavigationLink>)}
+          </LazyVGrid>
+          {!filtered.length && !loading ? <Text foregroundStyle="secondaryLabel">暂无匹配专辑</Text> : null}
+          {hasMore ? <ActionButton title={loading ? "加载中" : "加载更多"} expand disabled={loading} action={() => { void load(false) }} /> : null}
+        </VStack>
+      </ScrollView>
+    </VStack>
+  }}</GeometryReader>
+}
+
+function SearchTabContent({ config, songs, currentSongId, onPlay, onQueueSingleSong, loading }: {
+  config: NavidromeConfig; songs: NavidromeSong[]; currentSongId: string | null; loading: boolean
+  onPlay: (songs: NavidromeSong[], index: number) => void
+  onQueueSingleSong: (song: NavidromeSong, mode: "next" | "tail") => void
+}) {
+  const [query, setQuery] = useState("")
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return q ? songs.filter(song => `${song.title} ${song.artist} ${song.album}`.toLowerCase().includes(q)) : []
+  }, [songs, query])
+  const rows = useMemo(() => filtered.map((song, index) => ({ id: `${song.id}-${index}`, song, index })), [filtered])
+  const visibleRows = useObservable(rows)
+  useEffect(() => { visibleRows.setValue(rows) }, [rows])
+  return <VStack spacing={12} alignment="leading" frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background="#121417">
+    <VStack spacing={12} alignment="leading" padding={{ horizontal: 20, top: 14 }}>
+      <Text font={{ name: "system-bold", size: 34 }} foregroundStyle="white">搜索</Text>
+      <HStack padding={{ horizontal: 12, vertical: 8 }}
+        background={<RoundedRectangle cornerRadius={12} style="continuous" fill="#25292E" />}>
+        <CatalogSearchField value={query} onChange={setQuery} prompt="歌曲、歌手、专辑" />
+        {query ? <Button title="" systemImage="xmark.circle.fill" buttonStyle="plain" action={() => setQuery("")} /> : null}
+      </HStack>
+    </VStack>
+    <List preferredColorScheme="dark" listSectionSpacing="compact">
+      <Section title={query.trim() ? `${filtered.length} 首匹配歌曲` : "搜索曲库"}>
+        {filtered.length ? <ForEach data={visibleRows} editActions={null} builder={({ id, song, index }) =>
+          <CatalogSongRow key={id} song={song} config={config} index={index} active={song.id === currentSongId}
+            onPlay={() => onPlay(filtered, index)} onMore={() => { void presentSongQueueActions({
+              song, onSelect: mode => {
+                if (mode === "replace") onPlay(filtered, index)
+                else onQueueSingleSong(song, mode)
+              }
+            }) }} />
+        } /> : <Text foregroundStyle="secondaryLabel">{loading && !songs.length ? "正在同步曲库" : query.trim() ? "没有匹配歌曲" : "输入歌名、歌手或专辑名称"}</Text>}
+      </Section>
+    </List>
+  </VStack>
 }
 
 function NavidromeSettingsPage({
@@ -1172,5 +1377,8 @@ export {
   LikedSongsCatalogPage,
   ArtistSongsPage,
   ArtistCatalogPage,
+  AlbumCatalogPage,
+  AlbumSongsPage,
+  SearchTabContent,
   NavidromeSettingsPage
 }

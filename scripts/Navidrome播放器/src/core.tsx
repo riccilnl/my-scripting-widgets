@@ -635,10 +635,9 @@ function loadListCoverImage(cacheKey: string, url: string): Promise<UIImage | nu
     try {
       const loadedImage = await UIImage.fromURL(url)
       const normalized = loadedImage ?? null
-      cacheListCoverImage(cacheKey, normalized)
+      if (normalized) cacheListCoverImage(cacheKey, normalized)
       return normalized
     } catch {
-      cacheListCoverImage(cacheKey, null)
       return null
     } finally {
       listCoverInFlight.delete(cacheKey)
@@ -656,7 +655,7 @@ function SongSquareCover({
   size = 40,
   deferMs = 0
 }: {
-  song: NavidromeSong
+  song: Pick<NavidromeSong, "coverArt">
   config: NavidromeConfig
   size?: number
   deferMs?: number
@@ -691,7 +690,7 @@ function SongSquareCover({
     let canceled = false
     const url = buildSubsonicUrl(config, "getCoverArt", {
       id: song.coverArt,
-      size: Math.max(96, size * 3)
+      size: Math.min(512, Math.max(96, Math.ceil(size * 3)))
     })
 
     const task = () => {
@@ -732,7 +731,7 @@ function SongSquareCover({
           clipShape={{ type: "rect", cornerRadius: 10, style: "continuous" }}
         />
       ) : (
-        <Image systemName="music.note" font={14} foregroundStyle="rgba(255,255,255,0.82)" />
+        <Image systemName="music.note" font={Math.max(14, Math.min(42, size * 0.28))} foregroundStyle="rgba(255,255,255,0.55)" />
       )}
     </ZStack>
   )
