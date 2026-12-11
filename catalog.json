@@ -328,13 +328,13 @@
     {
       "id": "脚本启动台",
       "file": "脚本启动台.scripting",
-      "sha": "aebb26cc497c6989f5b8b609281349fbdd191556",
-      "size": 29993,
+      "sha": "93224c1e74607bb727ebda8419c575aa4fad278d",
+      "size": 30726,
       "meta": {
         "name": "脚本启动台",
         "title": "脚本启动台",
         "description": "按分组管理常用脚本，通过桌面及锁屏小组件快速启动。",
-        "version": "1.5.4",
+        "version": "1.5.5",
         "icon": "square.2.layers.3d.fill",
         "changelog": "",
         "aliases": [

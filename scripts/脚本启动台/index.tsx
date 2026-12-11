@@ -1,12 +1,12 @@
-import { Button, EditButton, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState } from "scripting"
-import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, reorderNames, deleteSelectionIndices, syncProfiles, normalizeProfile, readItem, scanScripts, type Profile, type Scan, type WidgetScriptItem } from "./shared"
+import { Button, EditButton, ForEach, HStack, Image, List, Navigation, NavigationStack, Picker, Script, Section, Spacer, Text, TextField, VStack, Widget, RoundedRectangle, ZStack, useState, useObservable, useEffect, useRef } from "scripting"
+import { MAX_WIDGET_ITEMS, PROFILES, PROFILE_LABELS, defaultSelection, isControlScript, loadSelection, syncProfiles, normalizeProfile, readItem, scanScripts, type Profile, type Scan, type WidgetScriptItem } from "./shared"
 import { ScriptIcon } from "./script-icon"
 import { IconEditor } from "./icon-editor"
 import { cachedIconNames, hasCustomIcon } from "./icon-cache"
 import { IconCacheManager } from "./icon-cache-manager"
 import { beginRename, resumeRename, renamePending, rememberRenameHints, renameCandidates } from "./rename"
 import { RenameEditor } from "./rename-editor"
-import { commitSelection } from "./selection"
+import { commitSelection, selectionRows, nativeSelection, sameSelectionRows, type SelectionRow } from "./selection"
 
 // Storage writes are persisted asynchronously. Coalesce rapid edits and
 // flush the latest request before leaving the main script.
@@ -66,7 +66,16 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
   const [refreshingWidget, setRefreshingWidget] = useState(false)
   const [scan, setScan] = useState<Scan>(initial.scan)
   const [profile, setProfile] = useState<Profile>(initialProfile)
-  const [names, setNames] = useState<string[]>(initial.selection.names)
+  const [names, setNamesState] = useState<string[]>(initial.selection.names)
+  const rows=useObservable(()=>selectionRows(initialProfile,initial.selection.names))
+  const committed=useRef({profile:initialProfile,names:initial.selection.names})
+  const nativeHandler=useRef<(next:SelectionRow[])=>void>(()=>{})
+  function setNames(next:string[],group:Profile=committed.current.profile) {
+    committed.current={profile:group,names:next.slice()}
+    setNamesState(next)
+    const canonical=selectionRows(group,next)
+    if(!sameSelectionRows(rows.value,canonical))rows.setValue(canonical)
+  }
   const [error, setError] = useState<string | null>(initial.selection.error)
   const [readBlocked, setReadBlocked] = useState(!!initial.selection.error)
   const [query, setQuery] = useState("")
@@ -90,7 +99,7 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
 
   function choose(next: Profile) {
     const data = loadSelection(next,scan)
-    setProfile(next); setNames(data.names); setError(data.error); setReadBlocked(!!data.error); setNotice(""); setConfirmClear(false);setConfirmDefaults(false)
+    setProfile(next); setNames(data.names,next); setError(data.error); setReadBlocked(!!data.error); setNotice(""); setConfirmClear(false);setConfirmDefaults(false)
   }
   function acceptScan(fresh:Scan,nextCatalog:WidgetScriptItem[]):string|null {
     setScan(fresh)
@@ -108,9 +117,9 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
     const fresh=scanScripts()
     acceptScan(fresh,fresh.entries.map(readItem))
   }
-  function apply(next: string[]): boolean {
-    if (!canEdit) return false
-    const result=commitSelection(profile,names,next,scan,catalog)
+  function apply(next: string[],expected=names): boolean {
+    if (!canEdit||committed.current.profile!==profile) return false
+    const result=commitSelection(profile,expected,next,scan,catalog)
     if(!result.ok){
       setNames(result.names.slice());setError(result.error);setReadBlocked(result.blocked)
       return false
@@ -128,11 +137,24 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
     setNotice(messages.join("；"))
     return true
   }
-  function deleteRows(indices:number[]) {
-    if(!canEdit)return
-    const {next,removed}=deleteSelectionIndices(names,indices)
-    if(removed.length)apply(next)
+  nativeHandler.current=(changed:SelectionRow[])=>{
+    // Ignore deferred notifications that no longer describe the live list.
+    if(!sameSelectionRows(changed,rows.value))return
+    const current=committed.current
+    const canonical=selectionRows(current.profile,current.names)
+    if(sameSelectionRows(changed,canonical))return
+    const next=nativeSelection(current.profile,current.names,changed)
+    if(canEdit&&current.profile===profile&&next!==null&&apply(next,current.names))return
+    // A failed commit may have reloaded newer saved names. Restore that state.
+    const saved=committed.current
+    const restored=selectionRows(saved.profile,saved.names)
+    if(!sameSelectionRows(rows.value,restored))rows.setValue(restored)
   }
+  useEffect(()=>{
+    const listener=(changed:SelectionRow[])=>nativeHandler.current(changed)
+    rows.subscribe(listener)
+    return ()=>{rows.unsubscribe(listener)}
+  },[rows])
   async function refreshWidget() {
     if (refreshingWidget) return
     setRefreshingWidget(true)
@@ -292,12 +314,12 @@ function LauncherSettingsView({ initialProfile, initial }: { initialProfile: Pro
           <Text font="headline">添加常用脚本</Text>
           <Text font="subheadline" foregroundStyle="secondaryLabel">将喜欢的脚本放在桌面上</Text>
           <Button title="添加脚本" buttonStyle="borderedProminent" disabled={!canEdit} action={openAdd} />
-        </VStack> : <ForEach count={names.length} onDelete={canEdit?deleteRows:undefined} onMove={canEdit?(indices,offset)=>{apply(reorderNames(names,indices,offset))}:undefined}
-          itemBuilder={i=>{
-            const name=names[i]
+        </VStack> : <ForEach data={rows} editActions={canEdit?"all":null}
+          builder={(row,i)=>{
+            const name=row.name
             const item=byName.get(name)
             const status=isControlScript(name)?"基础服务，不显示":!item?(scan.error||scan.skipped?"尚未核实":"名称未找到"):null
-            return <HStack key={name} spacing={12} frame={{minHeight:40}}>
+            return <HStack key={row.id} spacing={12} frame={{minHeight:40}}>
               <Button buttonStyle="plain" disabled={!!pendingRename||!item||isControlScript(name)} action={()=>{if(item)setIconTarget(item)}}>
                 <VStack frame={{width:34,height:34}}>
                   <ScriptIcon key={name+":"+iconRevision} item={item??{name,icon:"exclamationmark",color:null}} size={34} />

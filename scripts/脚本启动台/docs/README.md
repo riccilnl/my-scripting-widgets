@@ -13,3 +13,5 @@
 源码与正式安装包以 GitHub main 为准。运行 `node --test scripts/脚本启动台/tests/runtime.test.cjs`（已在 Node 26.3.0 验证）。测试使用隔离的 Storage、FileManager 和 UIImage 模拟实现，不是 iOS 真机验收。tests/ 与 docs/ 不进入安装包。
 
 删除入口、清空分组及恢复默认选择使用同一提交路径。先写入并回读分组，再检查全部分组快照；只有已确认不再引用的图片才自动清理。旧配置格式与图标缓存键保持兼容。关联改名仍需要用户确认；迁移日志损坏或目标目录不再存在时停止写入，保留原有数据，不擅自回滚或清除日志。
+
+列表使用 ForEach.data 与原生 EditButton，订阅 Observable 变更并提交到原分组保存逻辑；失败时恢复已保存的列表。禁止直接赋值 Observable.value。

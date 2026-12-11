@@ -142,11 +142,32 @@ test("image URL import checks empty body and keeps image request headers",async(
   }finally{globalThis.fetch=original}
 })
 
-test("editing uses native delete and reorder controls",()=>{
+test("editable list uses modern observable data and subscribes to changes",()=>{
   const source=require("node:fs").readFileSync(path.join(__dirname,"../index.tsx"),"utf8")
   assert.match(source,/confirmationAction:\s*<EditButton\s*\/>/)
-  assert.match(source,/onDelete=\{canEdit\?deleteRows:undefined\}/)
-  assert.match(source,/onMove=\{canEdit\?/)
-  assert.match(source,/function deleteRows\(indices:number\[\]\)\s*\{\s*if\(!canEdit\)return\s*const \{next,removed\}=deleteSelectionIndices\(names,indices\)\s*if\(removed.length\)apply\(next\)/)
-  assert.doesNotMatch(source,/EnvironmentValuesReader|trailingSwipeActions|toggleEditing/)
+  assert.match(source,/ForEach data=\{rows\} editActions=\{canEdit\?"all":null\}/)
+  assert.match(source,/rows\.subscribe\(listener\)/)
+  assert.match(source,/rows\.unsubscribe\(listener\)/)
+  assert.match(source,/apply\(next,current\.names\)/)
+  assert.doesNotMatch(source,/ForEach count=|itemBuilder=|toggleEditing|\.value\s*=/)
+})
+test("native row deletion and movement preserve identity and persist through existing commit",()=>{
+  const {selectionRows,nativeSelection}=require("../selection.ts")
+  const {scan,catalog}=reset([["a","b","c"],["b"],[],[]]);cache("a");cache("b")
+  const rows=selectionRows("default",["a","b","c"])
+  const next=nativeSelection("default",["a","b","c"],[rows[2],rows[1]])
+  assert.deepEqual(next,["c","b"])
+  const result=commitSelection("default",["a","b","c"],next,scan,catalog)
+  assert.equal(result.ok,true);assert.equal(result.deleted,1);assert.equal(icons.hasCustomIcon("b"),true)
+  assert.deepEqual(shared.loadSelection("default",scan).names,["c","b"])
+})
+test("native events reject wrong group, unknown and duplicate rows",()=>{
+  const {selectionRows,nativeSelection,sameSelectionRows}=require("../selection.ts")
+  const rows=selectionRows("default",["a","b"])
+  assert.equal(nativeSelection("A",["a","b"],rows),null)
+  assert.equal(nativeSelection("default",["a","b"],[rows[0],rows[0]]),null)
+  assert.equal(nativeSelection("default",["a","b"],selectionRows("default",["c"])),null)
+  assert.deepEqual(nativeSelection("default",["a","b"],[]),[])
+  assert.equal(sameSelectionRows(rows,selectionRows("default",["a","b"])),true)
+  assert.equal(sameSelectionRows(rows,selectionRows("A",["a","b"])),false)
 })

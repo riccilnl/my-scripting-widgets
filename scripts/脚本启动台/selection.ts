@@ -43,3 +43,21 @@ export function commitSelection(profile:Profile,expected:string[],next:string[],
   }catch(e){result.warning="图标清理未完成，请在缓存管理中核实："+String(e)}
   return result
 }
+
+export type SelectionRow={id:string;name:string}
+export function selectionRows(profile:Profile,names:string[]):SelectionRow[]{
+  return names.map(name=>({id:profile+":"+name,name}))
+}
+// Native ForEach owns list animations, but persisted selection remains authoritative.
+export function nativeSelection(profile:Profile,expected:string[],rows:SelectionRow[]):string[]|null {
+  if(!Array.isArray(rows))return null
+  const allowed=new Set(expected),seen=new Set<string>(),next:string[]=[]
+  for(const row of rows){
+    if(!row||typeof row.name!=="string"||row.id!==profile+":"+row.name||!allowed.has(row.name)||seen.has(row.name))return null
+    seen.add(row.name);next.push(row.name)
+  }
+  return next
+}
+export function sameSelectionRows(a:SelectionRow[],b:SelectionRow[]):boolean {
+  return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((row,i)=>row?.id===b[i]?.id&&row?.name===b[i]?.name)
+}
