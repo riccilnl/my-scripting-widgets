@@ -277,13 +277,13 @@
     {
       "id": "云邮管家",
       "file": "云邮管家.scripting",
-      "sha": "7a7c19df06f7d82ed5f69cc8575f099a9a7ed714",
-      "size": 125005,
+      "sha": "4e3826696c555535f7f864bc16dacdfc9baf2b53",
+      "size": 126885,
       "meta": {
         "name": "云邮管家",
         "title": "云邮管家",
         "description": "统一管理 Cloud Mail、Gmail、QQ 和网易邮箱",
-        "version": "2.0.2",
+        "version": "2.0.3",
         "icon": "paperplane.fill",
         "changelog": "",
         "aliases": [

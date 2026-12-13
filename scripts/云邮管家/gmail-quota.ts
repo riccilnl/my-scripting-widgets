@@ -116,3 +116,31 @@ export function createGmailQuotaGuard(now = () => Date.now(), read: () => unknow
   return { check, acquire: (address: string, units: number, background = false) => check(address, units, background, true), limit }
 }
 export const gmailQuota = createGmailQuotaGuard(() => Date.now(), () => Storage.get(STORAGE_KEY), value => { Storage.set(STORAGE_KEY, value) })
+
+// Fit a contiguous prefix to the available local quota. The real request
+// still acquires quota individually; never bypass a server cooldown.
+export function fitGmailSyncBatch<T>(items: readonly T[], cost: (item: T) => number, check: (units: number) => void): T[] {
+  if (!items.length) return []
+  const totals = [0]
+  for (const item of items) totals.push(totals[totals.length - 1] + cost(item))
+  try { check(totals[items.length]); return items.slice() }
+  catch (error) {
+    if (!(error instanceof GmailQuotaError) || error.serverLimited) throw error
+  }
+  let lo = 0, hi = items.length - 1
+  while (lo < hi) {
+    const middle = Math.ceil((lo + hi) / 2)
+    try { check(totals[middle]); lo = middle }
+    catch (error) {
+      if (!(error instanceof GmailQuotaError) || error.serverLimited) throw error
+      hi = middle - 1
+    }
+  }
+  if (lo === 0) {
+    // Keep the original cooldown error for the smallest useful request.
+    // Even a single request might have become possible while checking.
+    check(totals[1])
+    return items.slice(0, 1)
+  }
+  return items.slice(0, lo)
+}

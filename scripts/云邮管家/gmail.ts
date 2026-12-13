@@ -1,4 +1,4 @@
-import { gmailQuota, gmailRequestUnits, isGmailRateLimit } from "./gmail-quota"
+import { fitGmailSyncBatch, gmailQuota, gmailRequestUnits, isGmailRateLimit } from "./gmail-quota"
 const GMAIL_PAGE_SIZE = 24
 import { Script } from "scripting"
 import { stripEmailSignature } from "./models"
@@ -525,8 +525,7 @@ export async function syncGmailInbox(account: MailAccount, historyId: string | u
   }
   if (!work) throw new Error("Gmail 同步工作未建立")
   const currentWork = work
-  const changed = work.ids.slice(work.offset, work.offset + 24)
-  gmailQuota.check(account.address, changed.reduce((sum, id) => sum + (knownById.has(id) ? 20 : 60), 0), true)
+  const changed = fitGmailSyncBatch(work.ids.slice(work.offset, work.offset + 24), id => knownById.has(id) ? 20 : 60, units => gmailQuota.check(account.address, units, true))
   const current = await mapLimited(changed, id => currentInboxMessage(account, id, knownById.get(id), !currentWork.baseline))
   const offset = work.offset + changed.length
   const finished = offset >= work.ids.length

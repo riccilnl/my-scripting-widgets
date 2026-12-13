@@ -1,4 +1,5 @@
 import { deliverPagesAsReady } from "./mail-pagination"
+import { createInboxRefreshQueue } from "./mail-sync-queue"
 import { AppEvents, Button, HStack, Image, List, Menu, Navigation, NavigationStack, Notification, ProgressView, Script, Section, Spacer, Text, VStack, useEffect, useMemo, useRef, useState } from "scripting"
 import { fetchAccountMessages, fetchOlderAccountMessages } from "./api"
 import { isGmailAuthorized } from "./gmail"
@@ -26,7 +27,8 @@ import { AccountsView } from "./account-views"
 const scriptEntryAt = Date.now()
 let inboxRefreshInFlight = false
 let inboxPaginationInFlight = false
-let inboxRefreshPending = false
+const inboxRefreshQueue = createInboxRefreshQueue()
+let lastForegroundRefreshAt = 0
 let lastNotificationHandledAt = 0
 
 function isNotificationSignal(query?: Record<string, unknown>, notifObj?: any): boolean {
@@ -52,6 +54,8 @@ function MainView() {
   const initialSnapshot = startupCache.snapshot
   const firstListAppear = useRef<number | null>(null)
   const lastHistoryStats = useRef<{ mailbox: string; messages: number; rows: number; fetchMs: number; mergeMs: number; totalMs: number; firstDeliveryMs?: number } | null>(null)
+  const refreshErrors = useRef(new Map<string, string>())
+  const refreshStats = useRef<{ rounds: number; accountCalls: number; last?: { accounts: number; updates: number; removed: number; totalMs: number; firstCommitMs?: number } }>({ rounds: 0, accountCalls: 0 })
   const visibleAccounts = useMemo(() => initialAccounts.filter(isAccountReady), [initialAccounts])
   const visibleSnapshot = useMemo(() => {
     const raw = initialSnapshot.filter(message => visibleAccounts.some(a => a.id === message.accountId && a.provider === message.provider))
@@ -213,7 +217,9 @@ function MainView() {
   }
 
   function prepareListMessages(verified: MailMessage[]) {
-    const savedBodies = saveMessageContents(verified.filter(message => message.provider === "cloudmail"))
+    // saveMessageContents itself excludes previews. Reuse any full body already
+    // fetched for verification rather than downloading it again in the detail view.
+    const savedBodies = saveMessageContents(verified)
     broadcastRealMessageToDetail(verified)
     return verified.map(message => {
       const cached = savedBodies.has(messageKey(message)) || Boolean(message.contentCached)
@@ -238,8 +244,19 @@ function MainView() {
     return commitMessages(merged, historyId ? { [account.id]: historyId } : undefined, true)
   }
 
-  async function refresh(targetAccountId?: string) {
-    if (inboxRefreshInFlight || inboxPaginationInFlight || mailMutationBusy() || batchLock.current) { inboxRefreshPending = true; return }
+  function drainPendingRefresh() {
+    if (!inboxRefreshQueue.pending || inboxRefreshInFlight || inboxPaginationInFlight || mailMutationBusy() || batchLock.current) return
+    void refresh(undefined, inboxRefreshQueue.take())
+  }
+  function refreshOnForeground() {
+    const now = Date.now()
+    if (now - lastForegroundRefreshAt < 1500) return
+    lastForegroundRefreshAt = now
+    void refresh()
+  }
+  async function refresh(targetAccountId?: string, onlyAccounts?: ReadonlySet<string>) {
+    if (inboxRefreshInFlight || inboxPaginationInFlight || mailMutationBusy() || batchLock.current) { inboxRefreshQueue.enqueue(onlyAccounts); return }
+    if (!onlyAccounts) inboxRefreshQueue.take()
     inboxRefreshInFlight = true
     const refreshOrigin = loadPrivateDeployment().origin
     const epoch = mailMutationRevision()
@@ -248,7 +265,9 @@ function MainView() {
     setAccounts(previous => equalValue(previous, allEnabled) ? previous : allEnabled)
     const nextScopes = new Map(allEnabled.map(item => [item.id, mailboxIdentity(item, refreshOrigin)]))
     const changedIds = new Set([...mailboxScopes.current].filter(([id, scope]) => nextScopes.get(id) !== scope).map(([id]) => id))
+    const newlyReady = new Set([...nextScopes.keys()].filter(id => !mailboxScopes.current.has(id)))
     const allowedIds = new Set(allEnabled.map(item => item.id))
+    for (const id of refreshErrors.current.keys()) if (!allowedIds.has(id) || changedIds.has(id)) refreshErrors.current.delete(id)
     const retained = messagesRef.current.filter(item => allowedIds.has(item.accountId) && !changedIds.has(item.accountId))
     mailboxScopes.current = nextScopes
     if (changedIds.size) {
@@ -263,23 +282,31 @@ function MainView() {
       setStatus(loadAccounts().length ? "已有账号但尚未启用或授权，请检查账号设置" : "尚未添加邮箱账号")
       return
     }
-    const current = targetAccountId
-      ? [...allEnabled.filter(a => a.id === targetAccountId), ...allEnabled.filter(a => a.id !== targetAccountId)]
-      : allEnabled
+    const current = onlyAccounts
+      ? allEnabled.filter(a => onlyAccounts.has(a.id) || changedIds.has(a.id) || newlyReady.has(a.id))
+      : targetAccountId
+        ? [...allEnabled.filter(a => a.id === targetAccountId), ...allEnabled.filter(a => a.id !== targetAccountId)]
+        : allEnabled
+    if (!current.length) return
     setLoading(true)
     setAccountHasMore(previous => Object.fromEntries(allEnabled.map(account => [account.id, previous[account.id] !== false])))
     if (messagesRef.current.length) setStatus(targetAccountId ? "正在优先同步最新邮件…" : "正在后台更新")
     const accountsWithKnownMail = new Set(messagesRef.current.map(message => message.accountId))
-    const errors: string[] = []
+    const errors = refreshErrors.current
+    const started = Date.now()
+    let firstCommitMs: number | undefined
+    let updates = 0
+    let removed = 0
     let completed = 0
 
     const syncAccount = async (account: MailAccount) => {
       try {
         const known = messagesRef.current.filter(item => item.accountId === account.id && !item.isPlaceholder)
         const latest = [...known].sort(compareMessagesDescending)[0]
+        refreshStats.current.accountCalls++
         const result = await fetchAccountMessages(account, latest?.id, known)
         if (refreshOrigin !== loadPrivateDeployment().origin || !hasCurrentScope(account)) return
-        if (epoch !== mailMutationRevision() || mailMutationBusy()) { inboxRefreshPending = true; return }
+        if (epoch !== mailMutationRevision() || mailMutationBusy()) { inboxRefreshQueue.enqueue([account.id]); return }
         const incoming = result.messages
         const now = Date.now()
         const newVerificationMail = accountsWithKnownMail.has(account.id)
@@ -297,6 +324,9 @@ function MainView() {
         if (incoming.some(message => message.accountId !== account.id || message.provider !== account.provider || !message.id || message.isPlaceholder || message.id.startsWith("notif-"))) throw new Error("同步返回无效邮件，游标未推进")
         if (incoming.length > 0 || result.resetAccount || result.historyId || result.removedIds?.length) {
           if (!applyIncomingMessages(account, incoming, result.resetAccount, result.removedIds, result.historyId)) throw new Error("邮件快照保存失败，同步游标未推进")
+          updates += incoming.length
+          removed += result.removedIds?.length ?? 0
+          if (firstCommitMs === undefined && (incoming.length || result.removedIds?.length || result.resetAccount)) firstCommitMs = Date.now() - started
         }
         incoming.forEach(message => knownMessageIds.add(messageKey(message)))
         while (knownMessageIds.size > 5000) knownMessageIds.delete(knownMessageIds.values().next().value!)
@@ -306,11 +336,12 @@ function MainView() {
           setVerificationToast(currentToast => !currentToast || messageTimestamp(newVerificationMail.date) > messageTimestamp(currentToast.date) ? newVerificationMail : currentToast)
         }
         result.commit?.()
-        if (result.reconciliationError) errors.push(account.name + "：" + result.reconciliationError)
-        if (result.needsRefresh) inboxRefreshPending = true
+        if (result.reconciliationError) errors.set(account.id, account.name + "：" + result.reconciliationError)
+        else errors.delete(account.id)
+        if (result.needsRefresh) inboxRefreshQueue.enqueue([account.id])
         if (result.hasMore !== undefined) setAccountHasMore(previous => ({ ...previous, [account.id]: result.hasMore! }))
       } catch (error) {
-        errors.push(`${account.name}：${String((error as any)?.message ?? error)}`)
+        errors.set(account.id, `${account.name}：${String((error as any)?.message ?? error)}`)
       } finally {
         completed += 1
         setStatus(`已同步 ${completed}/${current.length} 个账号`)
@@ -320,22 +351,22 @@ function MainView() {
     const slowTimer = setTimeout(() => setStatus("同步仍在进行，请稍候"), 20000)
     try {
       await Promise.allSettled(current.map(account => syncAccount(account)))
-      setStatus(errors.length ? errors.join("；") : "同步完成")
+      refreshStats.current.rounds++
+      refreshStats.current.last = { accounts: current.length, updates, removed, totalMs: Date.now() - started, firstCommitMs }
+      setStatus(errors.size ? [...errors.values()].join("；") : "同步完成")
       setSyncVersion(value => value + 1)
     } finally { clearTimeout(slowTimer) }
     } finally {
       setLoading(false)
       inboxRefreshInFlight = false
-      if (inboxRefreshPending) {
-        inboxRefreshPending = false
-        setTimeout(() => { void refresh() }, 0)
-      }
+      if (inboxRefreshQueue.pending) setTimeout(drainPendingRefresh, 0)
     }
   }
 
   // 外部 URL scheme 与推送仅作为同步信号，不信任其正文、验证码、账号归属或邮件 ID。
   async function handleNotificationTarget() {
     lastNotificationHandledAt = Date.now()
+    lastForegroundRefreshAt = lastNotificationHandledAt
     await refresh()
   }
 
@@ -366,7 +397,7 @@ function MainView() {
     let cancelled = false
     if (initialAccounts.length) {
       if (Date.now() - lastNotificationHandledAt >= 1500) {
-        refresh()
+        refreshOnForeground()
       }
       return () => { cancelled = true }
     }
@@ -383,7 +414,7 @@ function MainView() {
       commitMessages(loadMessageSnapshot().filter(message => ready.some(account => account.id === message.accountId && account.provider === message.provider)))
       setStatus(`已从 iCloud 恢复 ${restored.length} 个账号，正在同步邮件`)
       if (Date.now() - lastNotificationHandledAt >= 1500) {
-        setTimeout(refresh, 0)
+        setTimeout(refreshOnForeground, 0)
       }
     }).catch(error => {
       if (!cancelled) setStatus(`iCloud 自动恢复失败：${String((error as any)?.message ?? error)}`)
@@ -395,7 +426,7 @@ function MainView() {
     const handleScenePhase = (phase: "active" | "inactive" | "background") => {
       if (phase === "active") {
         if (Date.now() - lastNotificationHandledAt < 1000) return
-        refresh()
+        refreshOnForeground()
       }
     }
     AppEvents.scenePhase.addListener(handleScenePhase)
@@ -424,7 +455,7 @@ function MainView() {
       const startedMerge = Date.now()
       if (pageOrigin !== loadPrivateDeployment().origin || epoch !== mailMutationRevision() || mailMutationBusy()) {
         invalidated = true
-        inboxRefreshPending = true
+        inboxRefreshQueue.enqueue()
         return
       }
       const accepted = batch.filter(({ account }) => hasCurrentScope(account))
@@ -469,7 +500,7 @@ function MainView() {
       })
       const fetchFinished = Date.now()
       if (invalidated || pageOrigin !== loadPrivateDeployment().origin || epoch !== mailMutationRevision() || mailMutationBusy()) {
-        inboxRefreshPending = true
+        inboxRefreshQueue.enqueue()
         return
       }
       setAccountHasMore(nextHasMore)
@@ -486,10 +517,7 @@ function MainView() {
     } finally {
       setLoadingMore(false)
       inboxPaginationInFlight = false
-      if (inboxRefreshPending) {
-        inboxRefreshPending = false
-        setTimeout(() => { void refresh() }, 0)
-      }
+      if (inboxRefreshQueue.pending) setTimeout(drainPendingRefresh, 0)
     }
   }
 
@@ -526,10 +554,7 @@ function MainView() {
   // The mutation revision already invalidates any stale in-flight sync.
   // Only resume a refresh that was actually requested during the mutation.
   useEffect(() => subscribeMailIdle(() => {
-    if (inboxRefreshPending && !batchLock.current && !inboxRefreshInFlight && !inboxPaginationInFlight) {
-      inboxRefreshPending = false
-      void refresh()
-    }
+    drainPendingRefresh()
   }), [])
 
   function hasCurrentScope(account: MailAccount) {
@@ -565,7 +590,7 @@ function MainView() {
       batchLock.current = false
       setBatchBusy(false)
       setBatchProgress("")
-      if (inboxRefreshPending && !inboxRefreshInFlight && !inboxPaginationInFlight) { inboxRefreshPending = false; void refresh() }
+      drainPendingRefresh()
     }
   }
   async function undoLatest() {
@@ -608,6 +633,9 @@ function MainView() {
       "当前已加载：" + messagesRef.current.length + " 封",
       "当前列表：" + displayMessages.length + " 行",
     ]
+    const sync = refreshStats.current
+    lines.push("本次运行同步：" + sync.rounds + " 轮 / " + sync.accountCalls + " 次账号调用")
+    if (sync.last) lines.push("最近同步：" + sync.last.accounts + " 个账号 / " + sync.last.totalMs + " ms", "更新记录 " + sync.last.updates + " · 移除记录 " + sync.last.removed, "首批变更提交 " + (sync.last.firstCommitMs === undefined ? "无变更" : sync.last.firstCommitMs + " ms"))
     if (page) lines.push("最近历史分页：" + page.messages + " 封 / " + page.rows + " 新增行", "全部账号返回 " + page.fetchMs + " ms · 累计本地合并 " + page.mergeMs + " ms", "首批交付 " + (page.firstDeliveryMs === undefined ? "无新增" : page.firstDeliveryMs + " ms"), "合计 " + page.totalMs + " ms")
     lines.push("以上为脚本计时，不含系统 App 冷启动，不是 FPS 或进程内存测量。")
     Dialog.alert({ title: "加载统计", message: lines.join("\n") })
