@@ -14,7 +14,7 @@
 
 ## 历史 Fedora 工作区（可选测试环境）
 - Cora 项目 ID：`scripting`；Fedora 节点：`node_8f19a246f47907a8b4837c1ffc511a7d`。
-- Git 根目录：`/home/ricci/Work/scripting`；Rime 源码：`scripts/rime输入法`。
+- Git 根目录：`~/Work/scripting`；Rime 源码：`scripts/rime输入法`。
 - GitHub 远端：`origin = https://github.com/riccilnl/my-scripting-widgets.git`。先运行 `git status -sb` / `git branch -vv`，不要猜测当前分支。
 - Rime 0.3.44 是历史冻结基线；正式 main 当前版本以 scripts/rime输入法/script.json 和 CI 实际打包制品为准。预览开发使用独立分支，未经真机验收不得移入正式版。
 

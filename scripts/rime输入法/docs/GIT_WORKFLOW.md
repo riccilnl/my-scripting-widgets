@@ -8,7 +8,7 @@
 |---|---|
 | Cora 项目名 | `scripting` |
 | Fedora 节点 ID | `node_8f19a246f47907a8b4837c1ffc511a7d` |
-| Git 根目录 | `/home/ricci/Work/scripting` |
+| Git 根目录 | `~/Work/scripting` |
 | Rime 源码 | `scripts/rime输入法/` |
 | origin | `https://github.com/riccilnl/my-scripting-widgets.git` |
 | 正式 main | Rime 0.3.44 已验收；禁止把实验性修复直接推 main |
