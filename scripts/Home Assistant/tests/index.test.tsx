@@ -10,7 +10,13 @@ import { backupTests } from "./preferences.test";
 import { diagnosticTests } from "./diagnostics.test";
 import { localeTests } from "./locale.test";
 import { makeHomeStore } from "../home-store";
-import { homeStoreTests, listScopeTests, cardScopeTests, scopedBenchmark } from "./home-store.test";
+import {
+  homeFilterTests,
+  homeStoreTests,
+  listScopeTests,
+  cardScopeTests,
+  scopedBenchmark,
+} from "./home-store.test";
 import { HomeDashboard } from "../home-ui";
 import { journal } from "../guard";
 import { journalTests } from "./guard.test";
@@ -741,6 +747,7 @@ async function main() {
       ...applianceTests(),
       ...partialUpdateTests(),
       ...homeStoreTests(),
+      ...homeFilterTests(),
       ...listScopeTests(),
       ...visualTests(),
       ...productModelTests(),

@@ -1,6 +1,7 @@
 import {
   ui,
   IconTile,
+  EmptyState,
   StatusChip,
   SectionTitle,
   roomSymbol,
@@ -35,7 +36,6 @@ import {
   kind,
   stateText,
   unavailable,
-  actions,
   stateFor,
 } from "./api";
 import {
@@ -49,7 +49,9 @@ import {
   controlSymbol,
   controlToneDomain,
   summaryCounts,
-  roomCounts,
+  HomeFilter,
+  selectedControls,
+  matchesEntity,
   applianceIdle,
   metricLabel,
   deviceClass,
@@ -81,6 +83,7 @@ type Props = {
   canStart?: () => boolean;
   query?: string;
   showRoomHeader?: boolean;
+  filter?: HomeFilter;
 };
 export function QuickControl({
   entityId,
@@ -148,7 +151,7 @@ export function QuickControl({
         foregroundStyle={pending ? ui.muted : color}
         frame={{ width: layout.controlSize, height: layout.controlSize }}
         background={activeState ? ui.surface : ui.raised}
-        clipShape={{ type: "rect", cornerRadius: 15 }}
+        clipShape={{ type: "rect", cornerRadius: layout.controlSize / 2 }}
       />
     </Button>
   );
@@ -181,24 +184,17 @@ function readers(busy: boolean, detail: Props["detail"], sForRow: Snapshot) {
   const reading = (e: Entity | undefined, label: string, icon: string, color: any) =>
     e ? (
       <Button key={e.entity_id} buttonStyle="borderless" disabled={busy} action={() => detail(e)}>
-        <VStack
-          alignment="leading"
-          spacing={5}
-          frame={{ maxWidth: "infinity", alignment: "leading" }}
-        >
-          <HStack spacing={4}>
-            <Image systemName={icon} foregroundStyle={color} font="caption" />
-            {small(label)}
-          </HStack>
-          <Text
-            font="title2"
-            fontWeight="semibold"
-            foregroundStyle={unavailable(e) ? ui.muted : ui.ink}
-            lineLimit={1}
-          >
-            {metricValue(e)}
-          </Text>
-        </VStack>
+        <HStack spacing={5} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }}>
+          <Image systemName={icon} foregroundStyle={color} font="subheadline" />
+          <VStack alignment="leading" spacing={2}>
+            <Text font="caption" foregroundStyle={ui.muted} lineLimit={1}>
+              {label}
+            </Text>
+            <Text font="headline" foregroundStyle={unavailable(e) ? ui.warn : ui.ink} lineLimit={1}>
+              {metricValue(e)}
+            </Text>
+          </VStack>
+        </HStack>
       </Button>
     ) : null;
   const dataRow = (e: Entity, label: string, value?: string, color?: any) => (
@@ -240,7 +236,16 @@ function readers(busy: boolean, detail: Props["detail"], sForRow: Snapshot) {
 
   return { reading, dataRow };
 }
-function HomeHeader({ store: storeArg, ...props }: Props & { store: HomeStore }) {
+function HomeHeader({
+  store: storeArg,
+  filter,
+  select,
+  ...props
+}: Props & {
+  store: HomeStore;
+  filter: HomeFilter;
+  select: (value: HomeFilter) => void;
+}) {
   const data = useScope(storeArg, "header");
   if (!data) return null;
   const { snapshot: s, model: m } = data,
@@ -295,124 +300,146 @@ function HomeHeader({ store: storeArg, ...props }: Props & { store: HomeStore })
         : String(weather?.attributes.temperature_unit || s.config?.unit_system?.temperature || ""),
     tempText = value === null ? "—" : String(Math.round(value * 10) / 10) + unit;
   const counts = summaryCounts(m);
+  const filters: { id: HomeFilter; label: string; count: number }[] = [
+    { id: "all", label: "全屋", count: counts.total },
+    { id: "active", label: "已开启", count: counts.active },
+    { id: "offline", label: "不可用", count: counts.offline },
+  ];
+  const outside = [
+    { item: m.outdoor.humidity, label: "湿度" },
+    { item: m.outdoor.feels, label: "体感" },
+    { item: m.outdoor.rain, label: "雨量" },
+  ].filter((x) => !!x.item);
+  const target = tempNumber !== null ? temp : weather || temp;
   return (
     <Section {...flatRow} listRowBackground={<ClearRow />}>
-      <VStack alignment="leading" spacing={8}>
-        <HStack>
-          <Text font="title2" fontWeight="bold" foregroundStyle={ui.ink} lineLimit={1}>
+      <VStack alignment="leading" spacing={10}>
+        <HStack spacing={8}>
+          <Text font="title" fontWeight="bold" foregroundStyle={ui.ink} lineLimit={2}>
             {String(s.config?.location_name || "我的家")}
           </Text>
-          <Spacer />
-          <StatusChip
-            label={
-              blocked || s.registryError
-                ? "需检查"
-                : sync === "live"
-                  ? "实时在线"
-                  : sync === "polling"
-                    ? "轮询同步"
-                    : "连接中"
-            }
-            tone={blocked || s.registryError ? "warn" : sync === "live" ? "ok" : "neutral"}
-            icon="circle.fill"
-          />
+          <Spacer minLength={0} />
+          {!busy && !blocked && !s.registryError ? (
+            <StatusChip
+              label={sync === "live" ? "实时在线" : sync === "polling" ? "轮询同步" : "连接中"}
+              tone={sync === "live" ? "ok" : "neutral"}
+              icon="circle.fill"
+            />
+          ) : null}
         </HStack>
-        <VStack
-          alignment="leading"
-          spacing={12}
-          padding={14}
-          background={ui.surface}
-          clipShape={{ type: "rect", cornerRadius: 20 }}
-        >
-          {weather || Object.values(m.outdoor).some(Boolean) ? (
-            <HStack spacing={12}>
+        {target || outside.length ? (
+          <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+            {target ? (
               <Button
                 buttonStyle="borderless"
-                disabled={busy || (!temp && !weather)}
-                action={() => {
-                  const target = temp || weather;
-                  if (target) detail(target);
-                }}
-                accessibilityLabel="室外天气"
+                disabled={busy}
+                action={() => detail(target)}
+                accessibilityLabel={
+                  "室外 " + tempText + " " + (weatherLabels[condition] || condition)
+                }
               >
-                <HStack spacing={10}>
+                <HStack spacing={7} frame={{ minHeight: 44 }}>
                   <Image
-                    systemName={weatherIcons[condition] || "cloud.fill"}
-                    font={28}
+                    systemName={weatherIcons[condition] || "thermometer"}
+                    font="title2"
                     foregroundStyle={condition === "sunny" ? ui.warn : ui.blue}
                   />
-                  <VStack alignment="leading" spacing={3}>
-                    <Text font={25} fontWeight="semibold" foregroundStyle={ui.ink} lineLimit={1}>
+                  <VStack alignment="leading" spacing={2}>
+                    <Text font="headline" foregroundStyle={ui.ink} lineLimit={1}>
                       {tempText}
                     </Text>
-                    <Text font="caption" foregroundStyle={ui.muted}>
-                      {"室外 · " +
-                        (weather ? weatherLabels[condition] || stateText(weather) : "温度")}
-                    </Text>
+                    {small(
+                      weather
+                        ? "室外 · " + (weatherLabels[condition] || stateText(weather))
+                        : "室外温度",
+                    )}
                   </VStack>
                 </HStack>
               </Button>
-              <Spacer />
-              <VStack alignment="leading" spacing={5}>
-                {m.outdoor.feels ? (
-                  <Button
-                    buttonStyle="borderless"
-                    disabled={busy}
-                    action={() => detail(m.outdoor.feels!)}
-                  >
-                    {small("体感 " + metricValue(m.outdoor.feels))}
-                  </Button>
-                ) : null}
-                {m.outdoor.humidity ? (
-                  <Button
-                    buttonStyle="borderless"
-                    disabled={busy}
-                    action={() => detail(m.outdoor.humidity!)}
-                  >
-                    {small("湿度 " + metricValue(m.outdoor.humidity))}
-                  </Button>
-                ) : null}
-                {m.outdoor.rain ? (
-                  <Button
-                    buttonStyle="borderless"
-                    disabled={busy}
-                    action={() => detail(m.outdoor.rain!)}
-                  >
-                    {small("雨量 " + metricValue(m.outdoor.rain))}
-                  </Button>
-                ) : null}
-              </VStack>
-            </HStack>
-          ) : null}
-          <HStack spacing={8}>
-            {[
-              { label: "可用项", value: counts.available + "/" + counts.total, color: ui.ink },
-              { label: "活动项", value: String(counts.active), color: ui.accent },
-              {
-                label: "不可用",
-                value: String(counts.offline),
-                color: counts.offline ? ui.warn : ui.ink,
-              },
-            ].map((x) => (
-              <VStack
-                key={x.label}
-                alignment="leading"
-                spacing={4}
-                padding={8}
-                frame={{ maxWidth: "infinity", alignment: "leading" }}
-                background={ui.raised}
-                clipShape={{ type: "rect", cornerRadius: 10 }}
+            ) : null}
+            {outside.length ? <Spacer minLength={0} /> : null}
+            {outside.map(({ item, label }) => (
+              <Button
+                key={item!.entity_id}
+                buttonStyle="borderless"
+                disabled={busy}
+                action={() => detail(item!)}
               >
-                <Text font="title3" fontWeight="semibold" foregroundStyle={x.color}>
-                  {x.value}
-                </Text>
-                <Text font="caption2" foregroundStyle={ui.muted} lineLimit={1}>
-                  {x.label}
-                </Text>
-              </VStack>
+                <VStack spacing={3} frame={{ minHeight: 44 }}>
+                  <Text
+                    font="subheadline"
+                    fontWeight="medium"
+                    foregroundStyle={ui.ink}
+                    lineLimit={1}
+                  >
+                    {metricValue(item!)}
+                  </Text>
+                  {small(label)}
+                </VStack>
+              </Button>
             ))}
           </HStack>
-        </VStack>
+        ) : null}
+        <HStack
+          spacing={4}
+          padding={4}
+          background={ui.surface}
+          clipShape={{ type: "rect", cornerRadius: 18 }}
+        >
+          {filters.map(({ id, label, count }) => (
+            <Button
+              key={id}
+              buttonStyle="plain"
+              action={() => select(id)}
+              accessibilityLabel={label + " " + count + " 个控制项"}
+              accessibilityValue={filter === id ? "已选中" : "未选中"}
+            >
+              <HStack
+                spacing={5}
+                frame={{ maxWidth: "infinity", minHeight: 44 }}
+                background={filter === id ? ui.accentBg : "clear"}
+                clipShape={{ type: "rect", cornerRadius: 14 }}
+              >
+                <Text
+                  font="subheadline"
+                  fontWeight="medium"
+                  lineLimit={1}
+                  foregroundStyle={filter === id ? ui.accent : ui.muted}
+                >
+                  {label}
+                </Text>
+                <Text
+                  font="subheadline"
+                  fontWeight="bold"
+                  lineLimit={1}
+                  foregroundStyle={
+                    id === "offline" && count ? ui.warn : filter === id ? ui.accent : ui.ink
+                  }
+                >
+                  {String(count)}
+                </Text>
+              </HStack>
+            </Button>
+          ))}
+        </HStack>
+        {filter !== "all" && counts[filter] === 0 ? (
+          <Button buttonStyle="plain" action={() => select("all")}>
+            <HStack
+              padding={12}
+              frame={{ minHeight: 48 }}
+              background={ui.surface}
+              clipShape={{ type: "rect", cornerRadius: 16 }}
+            >
+              <Text font="subheadline" foregroundStyle={ui.muted}>
+                {filter === "active" ? "暂无已开启的设备" : "暂无不可用的设备"}
+              </Text>
+              <Spacer />
+              <Text font="subheadline" foregroundStyle={ui.accent}>
+                查看全屋
+              </Text>
+            </HStack>
+          </Button>
+        ) : null}
       </VStack>
     </Section>
   );
@@ -428,17 +455,13 @@ function HomeAlerts({ store: storeArg, ...props }: Props & { store: HomeStore })
     <>
       {m.alerts.length || m.lowBattery.length || m.alarmUnknown.length ? (
         <Section {...flatRow} listRowBackground={<ClearRow />}>
-          <SectionTitle
-            title="需要关注"
-            icon="exclamationmark.triangle.fill"
-            subtitle="告警与低电量"
-          />
+          <SectionTitle title="需要关注" icon="exclamationmark.triangle.fill" />
           {m.alerts.map((e) => dataRow(e, deviceName(s, e) + " · 告警", "已触发", ui.danger))}
           {m.lowBattery.map((x) =>
             dataRow(x.entity, x.label + " · 低电量", metricValue(x.entity), ui.warn),
           )}
           {m.alarmUnknown.map((e) =>
-            dataRow(e, deviceName(s, e) + " · 告警状态未知", undefined, "systemOrange"),
+            dataRow(e, deviceName(s, e) + " · 告警状态未知", undefined, ui.warn),
           )}
         </Section>
       ) : null}
@@ -590,24 +613,23 @@ export function DeviceCard({
       background={active ? bg : ui.surface}
       clipShape={{ type: "rect", cornerRadius: 16 }}
     >
-      <HStack spacing={4}>
+      <HStack spacing={6}>
         <Button
-          buttonStyle="borderless"
+          buttonStyle="plain"
           disabled={busy}
           action={() => detail(e)}
-          accessibilityLabel={title + "，" + status}
+          accessibilityLabel={title + "，" + status + "，查看详情"}
         >
-          <HStack spacing={5} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }}>
-            <Image systemName={icon} font="subheadline" foregroundStyle={active ? fg : ui.muted} />
+          <HStack spacing={6} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }}>
+            <Image systemName={icon} font="title3" foregroundStyle={off ? ui.warn : fg} />
             <Text
               font="subheadline"
-              fontWeight="semibold"
-              foregroundStyle={ui.ink}
+              fontWeight="medium"
+              foregroundStyle={off ? ui.warn : fg}
               multilineTextAlignment="leading"
-              lineLimit={3}
-              layoutPriority={1}
+              lineLimit={2}
             >
-              {title}
+              {status}
             </Text>
             <Spacer minLength={0} />
           </HStack>
@@ -638,14 +660,17 @@ export function DeviceCard({
           />
         )}
       </HStack>
-      <Text
-        font="subheadline"
-        fontWeight="medium"
-        foregroundStyle={off ? ui.warn : active ? fg : ui.muted}
-        lineLimit={2}
-      >
-        {status}
-      </Text>
+      <Button buttonStyle="plain" disabled={busy} action={() => detail(e)}>
+        <Text
+          font="headline"
+          foregroundStyle={ui.ink}
+          multilineTextAlignment="leading"
+          frame={{ maxWidth: "infinity", minHeight: 32, alignment: "leading" }}
+          lineLimit={3}
+        >
+          {title}
+        </Text>
+      </Button>
       {parameters.length ? <ParameterRows items={parameters} wide={wide} busy={busy} /> : null}
     </VStack>
   );
@@ -712,62 +737,41 @@ export function ApplianceCard({
       background={active ? ui.accentBg : ui.surface}
       clipShape={{ type: "rect", cornerRadius: 16 }}
     >
-      <HStack spacing={4}>
-        <Button
-          buttonStyle="borderless"
-          disabled={busy || (!openAppliance && !a.status && !a.power)}
-          action={() => {
-            if (openAppliance) openAppliance(a.id);
-            else if (a.status || a.power) detail((a.status || a.power)!);
-          }}
-          accessibilityLabel={a.title + "，" + status}
+      <Button
+        buttonStyle="plain"
+        disabled={busy || (!openAppliance && !a.status && !a.power)}
+        action={() => {
+          if (openAppliance) openAppliance(a.id);
+          else if (a.status || a.power) detail((a.status || a.power)!);
+        }}
+        accessibilityLabel={a.title + "，" + status + "，查看详情"}
+      >
+        <VStack
+          alignment="leading"
+          spacing={6}
+          frame={{ maxWidth: "infinity", alignment: "leading" }}
         >
-          <HStack spacing={5} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }}>
-            <Image systemName={a.icon} font="subheadline" foregroundStyle={tone} />
-            <Text
-              font="subheadline"
-              fontWeight="semibold"
-              foregroundStyle={ui.ink}
-              multilineTextAlignment="leading"
-              lineLimit={3}
-              layoutPriority={1}
-            >
-              {a.title}
+          <HStack spacing={6} frame={{ minHeight: 44 }}>
+            <Image systemName={a.icon} font="title3" foregroundStyle={tone} />
+            <Text font="subheadline" fontWeight="medium" foregroundStyle={tone} lineLimit={2}>
+              {status}
             </Text>
             <Spacer minLength={0} />
+            {openAppliance || a.status || a.power ? (
+              <Image systemName="chevron.right" font="caption" foregroundStyle={ui.subtle} />
+            ) : null}
           </HStack>
-        </Button>
-        {!a.offline &&
-        a.power &&
-        !unavailable(a.power) &&
-        actions(s, a.power).some((x) => x.service === "turn_on" || x.service === "turn_off") ? (
-          <Button
-            buttonStyle="borderless"
-            disabled={busy}
-            action={() => detail(a.power!)}
-            accessibilityLabel={a.title + " · 电源控制"}
+          <Text
+            font="headline"
+            foregroundStyle={ui.ink}
+            multilineTextAlignment="leading"
+            frame={{ maxWidth: "infinity", minHeight: 32, alignment: "leading" }}
+            lineLimit={3}
           >
-            <Image
-              systemName="power"
-              font="title3"
-              foregroundStyle={active ? ui.accent : ui.muted}
-              frame={{ width: layout.controlSize, height: layout.controlSize }}
-              background={active ? ui.surface : ui.raised}
-              clipShape={{ type: "rect", cornerRadius: 15 }}
-            />
-          </Button>
-        ) : (
-          <Image
-            systemName={a.offline ? "exclamationmark.circle" : "chevron.right"}
-            font="caption"
-            foregroundStyle={a.offline ? ui.warn : ui.subtle}
-            frame={{ width: 24, height: layout.controlSize }}
-          />
-        )}
-      </HStack>
-      <Text font="subheadline" fontWeight="medium" foregroundStyle={tone} lineLimit={2}>
-        {status}
-      </Text>
+            {a.title}
+          </Text>
+        </VStack>
+      </Button>
       {(!a.offline || expanded) && parameters.length ? (
         <ParameterRows items={parameters} wide={expanded || fullWidthAppliance(a)} busy={busy} />
       ) : null}
@@ -840,7 +844,9 @@ function RoomHeading({
   id,
   busy,
   openRoom,
+  overview,
 }: {
+  overview: boolean;
   store: HomeStore;
   id: string;
   busy: boolean;
@@ -853,11 +859,7 @@ function RoomHeading({
     <SectionTitle
       title={room.title}
       icon={roomSymbol(room.title)}
-      subtitle={
-        roomCounts(room).total +
-        " 个控制项" +
-        (room.offline ? " · " + room.offline + " 不可用" : "")
-      }
+      subtitle={overview && room.offline ? room.offline + " 项不可用" : undefined}
       action={() => openRoom(room.id)}
       disabled={busy}
     />
@@ -868,17 +870,15 @@ export function HomeRoom({
   id,
   ...props
 }: Props & { store: HomeStore; id: string }) {
-  const data = useScope(storeArg, "room-layout:" + id);
+  const filter = props.filter || "all";
+  const [showMetrics, setShowMetrics] = useState(false);
+  const data = useScope(storeArg, (filter === "all" ? "room-layout" : filter) + ":" + id);
   if (!data) return null;
   const { snapshot: s, model: m } = data,
     originalRoom = data.rooms.find((r) => r.id === id);
   if (!originalRoom) return null;
   const q = (props.query || "").trim().toLowerCase(),
-    matches = (e: Entity) =>
-      !q ||
-      [deviceName(s, e), name(e), e.entity_id, metricLabel(s, e)].some((v) =>
-        v.toLowerCase().includes(q),
-      ),
+    matches = (e: Entity) => matchesEntity(s, e, q),
     room = q
       ? {
           ...originalRoom,
@@ -904,6 +904,14 @@ export function HomeRoom({
           alarms: originalRoom.alarms.filter(matches),
         }
       : originalRoom;
+  const selected = selectedControls(room, filter);
+  const overview = filter === "all";
+  if (!overview && !selected.controls.length && !selected.appliances.length) return null;
+  const extraCount = room.battery.length + room.power.length + room.other.length;
+  const collapsible =
+    props.showRoomHeader !== false &&
+    !q &&
+    !!(room.controls.length || room.appliances.length || room.environment.length);
   const { busy, blocked, detail, quick, openRoom, openAppliance, canStart } = props,
     { reading, dataRow } = readers(busy, detail, s);
 
@@ -930,12 +938,12 @@ export function HomeRoom({
     />
   );
   const cards = [
-    ...room.controls.map((e) => ({
+    ...selected.controls.map((e) => ({
       id: e.entity_id,
       view: control(e),
       fullWidth: fullWidthControl(s, e),
     })),
-    ...room.appliances.map((a) => ({
+    ...selected.appliances.map((a) => ({
       id: "appliance:" + a.id,
       view: applianceCard(a),
       fullWidth: fullWidthAppliance(a),
@@ -945,7 +953,13 @@ export function HomeRoom({
   return (
     <Section key={room.id || "unassigned"} {...flatRow} listRowBackground={<ClearRow />}>
       {props.showRoomHeader !== false ? (
-        <RoomHeading store={storeArg} id={room.id} busy={busy} openRoom={openRoom} />
+        <RoomHeading
+          overview={overview}
+          store={storeArg}
+          id={room.id}
+          busy={busy}
+          openRoom={openRoom}
+        />
       ) : null}
       {q &&
       !room.controls.length &&
@@ -960,7 +974,7 @@ export function HomeRoom({
           {small("没有匹配的设备或监测项")}
         </VStack>
       ) : null}
-      {room.environment.length ? (
+      {overview && room.environment.length ? (
         <VStack
           alignment="leading"
           spacing={8}
@@ -969,16 +983,20 @@ export function HomeRoom({
           background={ui.surface}
           clipShape={{ type: "rect", cornerRadius: 16 }}
         >
-          <HStack spacing={14}>
-            {room.environment.map((x) =>
-              reading(
-                x.entity,
-                x.label,
-                x.label === "温度" ? "thermometer" : "drop.fill",
-                x.label === "温度" ? ui.warn : ui.blue,
-              ),
-            )}
-          </HStack>
+          {cardRows(room.environment.map((x) => ({ ...x, fullWidth: false }))).map((pair) => (
+            <HStack key={pair.map((x) => x.entity.entity_id).join("|")} spacing={12}>
+              {pair.map((x) =>
+                reading(
+                  x.entity,
+                  room.environment.filter((y) => y.label === x.label).length > 1
+                    ? name(x.entity)
+                    : x.label,
+                  x.label === "温度" ? "thermometer" : "drop.fill",
+                  x.label === "温度" ? ui.warn : ui.blue,
+                ),
+              )}
+            </HStack>
+          ))}
           {room.environmentBattery.map((x) => (
             <Button
               key={x.entity.entity_id}
@@ -1020,25 +1038,51 @@ export function HomeRoom({
           ) : null}
         </HStack>
       ))}
-      {room.pinned.map((e) => dataRow(e, name(e)))}
-      {room.power.map((x) => dataRow(x.entity, x.label))}
-      {room.battery.map((x) =>
-        dataRow(
-          x.entity,
-          x.label + " · 电量",
-          metricValue(x.entity),
-          metricNumber(x.entity) !== null && metricNumber(x.entity)! <= 20 ? ui.warn : undefined,
-        ),
-      )}
-      {room.other.map((e) => dataRow(e, metricLabel(s, e)))}
-      {room.alarms.map((e) =>
-        dataRow(
-          e,
-          deviceName(s, e) + " · " + (e.entity_id.includes("overheat") ? "温度告警" : "告警"),
-          e.state === "off" ? "未触发" : e.state === "on" ? "已触发" : stateText(e),
-          e.state === "on" ? ui.danger : e.state === "off" ? ui.ok : undefined,
-        ),
-      )}
+      {overview ? (
+        <>
+          {room.pinned.map((e) => dataRow(e, name(e)))}
+          {collapsible && extraCount ? (
+            <Button buttonStyle="plain" action={() => setShowMetrics(!showMetrics)}>
+              <HStack spacing={8} frame={{ minHeight: 44 }}>
+                <Image systemName="chart.bar" font="subheadline" foregroundStyle={ui.muted} />
+                <Text font="subheadline" foregroundStyle={ui.muted}>
+                  {"更多读数 · " + extraCount}
+                </Text>
+                <Spacer />
+                <Image
+                  systemName={showMetrics ? "chevron.up" : "chevron.down"}
+                  font="caption"
+                  foregroundStyle={ui.subtle}
+                />
+              </HStack>
+            </Button>
+          ) : null}
+          {!collapsible || showMetrics ? (
+            <>
+              {room.power.map((x) => dataRow(x.entity, x.label))}
+              {room.battery.map((x) =>
+                dataRow(
+                  x.entity,
+                  x.label + " · 电量",
+                  metricValue(x.entity),
+                  metricNumber(x.entity) !== null && metricNumber(x.entity)! <= 20
+                    ? ui.warn
+                    : undefined,
+                ),
+              )}
+              {room.other.map((e) => dataRow(e, metricLabel(s, e)))}
+            </>
+          ) : null}
+          {room.alarms.map((e) =>
+            dataRow(
+              e,
+              deviceName(s, e) + " · " + (e.entity_id.includes("overheat") ? "温度告警" : "告警"),
+              e.state === "off" ? "未触发" : e.state === "on" ? "已触发" : stateText(e),
+              e.state === "on" ? ui.danger : e.state === "off" ? ui.ok : undefined,
+            ),
+          )}
+        </>
+      ) : null}
     </Section>
   );
 }
@@ -1062,6 +1106,7 @@ function HomeFooter({ store, openEntities }: Props & { store: HomeStore }) {
   );
 }
 export function HomeDashboard(props: Props) {
+  const [filter, select] = useState<HomeFilter>("all");
   const ref = useRef<HomeStore | null>(null);
   if (!props.store && !ref.current) {
     ref.current = makeHomeStore();
@@ -1076,12 +1121,27 @@ export function HomeDashboard(props: Props) {
   }, [store, props.prefs, props.stars, props.s, props.time]);
   return (
     <>
-      <HomeHeader {...props} store={store} />
+      <HomeHeader {...props} store={store} filter={filter} select={select} />
       <HomeAlerts {...props} store={store} />
+      {filter === "all" && data && !data.rooms.length ? (
+        <Section {...flatRow} listRowBackground={<ClearRow />}>
+          <EmptyState
+            icon="house"
+            title="暂无可显示的设备"
+            message="在全部实体中查找设备，或在管理页调整显示范围。"
+          />
+        </Section>
+      ) : null}
       {(data?.rooms || []).map((room) => (
-        <HomeRoom key={room.id || "unassigned"} {...props} store={store} id={room.id} />
+        <HomeRoom
+          key={room.id || "unassigned"}
+          {...props}
+          store={store}
+          id={room.id}
+          filter={filter}
+        />
       ))}
-      <HomeFooter {...props} store={store} />
+      {filter === "all" ? <HomeFooter {...props} store={store} /> : null}
     </>
   );
 }
@@ -1171,8 +1231,8 @@ export function ApplianceContent({
       <Section {...flatRow} listRowBackground={<ClearRow />}>
         <ApplianceCard a={a} s={s} busy={false} detail={onEntity} expanded={true} />
         {a.offline
-          ? small("设备不可用。可查看上报状态；控制仍需通过实体状态核实。")
-          : small("点击控制或参数进入详细操作。所有写入均保留原有核实与确认机制。")}
+          ? small("设备不可用，当前显示最近上报的状态。")
+          : small("点电源、程序或其他参数查看可用操作。")}
       </Section>
       {controls.length ? (
         <Section {...flatRow} listRowBackground={<ClearRow />}>

@@ -77,8 +77,8 @@ export function RoomTile({
         alignment="leading"
         spacing={6}
         padding={layout.cardPadding}
-        frame={{ maxWidth: "infinity", minHeight: 148, alignment: "topLeading" }}
-        background={ui.surface}
+        frame={{ maxWidth: "infinity", minHeight: 132, alignment: "topLeading" }}
+        background={counts.active ? ui.accentBg : ui.surface}
         clipShape={{ type: "rect", cornerRadius: 18 }}
       >
         <HStack>
@@ -88,13 +88,21 @@ export function RoomTile({
             size={36}
           />
           <Spacer />
-          <Image systemName="chevron.right" font="caption" foregroundStyle={ui.subtle} />
+          {counts.offline ? (
+            <StatusChip label={counts.offline + " 不可用"} tone="warn" />
+          ) : (
+            <Image systemName="chevron.right" font="caption" foregroundStyle={ui.subtle} />
+          )}
         </HStack>
         <Text font="headline" foregroundStyle={ui.ink} lineLimit={2}>
           {a.title}
         </Text>
         <Text font="caption" foregroundStyle={ui.muted} lineLimit={1}>
-          {counts.total + " 项 · " + counts.active + " 活动"}
+          {counts.total
+            ? counts.active + " / " + counts.total + " 已开启"
+            : room
+              ? "环境与监测"
+              : "暂无常用设备"}
         </Text>
         {room?.environment.length ? (
           <Text font="caption" foregroundStyle={ui.muted} lineLimit={1}>
@@ -102,11 +110,6 @@ export function RoomTile({
               .slice(0, 2)
               .map((x) => metricValue(x.entity))
               .join(" · ")}
-          </Text>
-        ) : null}
-        {counts.offline ? (
-          <Text font="caption" foregroundStyle={ui.warn}>
-            {counts.offline + " 不可用"}
           </Text>
         ) : null}
       </VStack>
@@ -202,9 +205,15 @@ export function EntityRow({
         <Button
           buttonStyle="borderless"
           disabled={busy}
+          accessibilityLabel={"恢复显示" + name(e)}
           action={() => setChoice(e.entity_id, "show")}
         >
-          <Image systemName="eye" foregroundStyle={ui.accent} font="title3" />
+          <Image
+            systemName="eye"
+            foregroundStyle={ui.accent}
+            font="title3"
+            frame={{ width: 44, height: 44 }}
+          />
         </Button>
       ) : a && !excluded ? (
         <QuickControl
@@ -251,6 +260,7 @@ export function SyncBanner({
   const data = useScope(store, "time"),
     time = data?.time || "",
     issue = !!(error || operationError || registryError);
+  if (!issue && !busy && sync === "live" && data) return null;
   return (
     <Section {...flatRow} listRowBackground={<ClearRow />}>
       <VStack

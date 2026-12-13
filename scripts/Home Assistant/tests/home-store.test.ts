@@ -1,3 +1,4 @@
+import { HomeFilter, matchesEntity, selectedControls, summaryCounts } from "../dashboard";
 import { Snapshot, Entity, domain } from "../api";
 import { DisplayPrefs } from "../visibility";
 import { makeHomeStore } from "../home-store";
@@ -301,4 +302,75 @@ export function roomCardIsolationTests() {
     roomCardSearchRename: rename,
     roomCardMembershipChange: membership,
   };
+}
+
+export function homeFilterTests() {
+  const a: Entity = {
+    entity_id: "light.one",
+    state: "on",
+    attributes: { friendly_name: "落地灯" },
+  };
+  const b: Entity = { entity_id: "light.two", state: "off", attributes: { friendly_name: "壁灯" } };
+  const c: Entity = { entity_id: "switch.washer_dian_yuan", state: "on", attributes: {} };
+  const d: Entity = { entity_id: "switch.fan", state: "unavailable", attributes: {} };
+  const s: Snapshot = {
+    states: [a, b, c, d],
+    services: {},
+    config: {},
+    registryError: "",
+    areas: [{ area_id: "room", name: "客厅" }],
+    devices: [{ id: "washer", area_id: "room", name: "洗衣机" }],
+    registry: [
+      { entity_id: a.entity_id, area_id: "room" },
+      { entity_id: b.entity_id, area_id: "room" },
+      { entity_id: c.entity_id, device_id: "washer", platform: "midea_auto_cloud" },
+    ],
+  };
+  const h = makeHomeStore();
+  h.update(s);
+  const checks: Record<string, boolean> = {};
+  const rows = (filter: HomeFilter) =>
+    h.get()!.rooms.flatMap((r) => {
+      const { controls, appliances } = selectedControls(r, filter);
+      return [...controls.map((e) => e.entity_id), ...appliances.map((x) => x.id)];
+    });
+  for (const k of ["active", "offline", "all"] as const) {
+    const counts = summaryCounts(h.get()!.model);
+    checks["homeTotals" + k] = rows(k).length === counts[k === "all" ? "total" : k];
+  }
+  checks.homeActiveAppliance = rows("active").includes("washer");
+  checks.homeUnassignedOffline = rows("offline").join() === d.entity_id;
+  let active = 0,
+    offline = 0,
+    heading = 0;
+  const stops = [
+    h.subscribe("active:room", () => active++),
+    h.subscribe("offline:room", () => offline++),
+    h.subscribe("header", () => heading++),
+  ];
+  const swap = { ...s, states: [{ ...a, state: "off" }, { ...b, state: "on" }, c, d] };
+  h.update(swap);
+  checks.homeSwap =
+    active === 1 &&
+    offline === 0 &&
+    heading === 0 &&
+    rows("active").includes(b.entity_id) &&
+    !rows("active").includes(a.entity_id);
+  h.update({ ...swap, states: swap.states.map((x) => ({ ...x })) });
+  checks.homeFilterStable = active === 1 && offline === 0;
+  h.update({
+    ...swap,
+    states: swap.states.map((x) => (x === c ? { ...c, state: "unavailable" } : x)),
+  });
+  checks.homeOfflineAppliance =
+    rows("offline").includes("washer") &&
+    !rows("active").includes("washer") &&
+    Number(offline) === 1;
+  h.configure({ [b.entity_id]: "hide" }, []);
+  checks.homeFilterHidden = !rows("all").includes(b.entity_id);
+  checks.homeMultiWord = matchesEntity(s, a, " 灯   客厅 ") && !matchesEntity(s, a, "厨房 灯");
+  checks.homeSearchRegistry =
+    matchesEntity(s, c, "客厅 洗衣机") && matchesEntity(s, b, "LIGHT.TWO");
+  stops.forEach((close) => close());
+  return checks;
 }

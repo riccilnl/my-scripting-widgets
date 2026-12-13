@@ -3,6 +3,7 @@ import {
   dashboardModel,
   dashboardPresentation,
   summaryCounts,
+  selectedControls,
   roomCounts,
   deviceName,
   metricLabel,
@@ -47,6 +48,17 @@ export function makeHomeStore() {
     }
     if (key.startsWith("appliance:"))
       return JSON.stringify([metaVersion, m.appliances.find((a) => a.id === key.slice(10))]);
+    // A state change can exchange two cards without changing the total.
+    if (key.startsWith("active:") || key.startsWith("offline:")) {
+      const id = key.slice(key.indexOf(":") + 1);
+      const room = d.rooms.find((r) => r.id === id);
+      if (!room) return "";
+      const rows = selectedControls(room, key.startsWith("active:") ? "active" : "offline");
+      return JSON.stringify([
+        rows.controls.map((e) => e.entity_id),
+        rows.appliances.map((a) => a.id),
+      ]);
+    }
     if (key.startsWith("room-layout:")) {
       const r = d.rooms.find((r) => r.id === key.slice(12));
       if (!r) return "";

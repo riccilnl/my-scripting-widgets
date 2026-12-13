@@ -9,6 +9,7 @@ import {
   flatRow,
   ClearRow,
   Stat,
+  MenuRow,
 } from "./ui-common";
 import { journal, deviceGuardMessage, verifyPendingDevice, PendingRecord } from "./guard";
 import { displayPrefs, setDisplayChoice } from "./visibility";
@@ -905,10 +906,11 @@ export function Detail({
         toolbar={{
           topBarLeading: [<Button title="返回" disabled={busy} action={() => dismiss()} />],
           topBarTrailing: [
-            <Button disabled={busy} action={refresh}>
+            <Button disabled={busy} action={refresh} accessibilityLabel="刷新设备状态">
               <Image systemName="arrow.clockwise" />
             </Button>,
             <Button
+              accessibilityLabel={star ? "取消收藏" : "加入收藏"}
               disabled={busy}
               action={() => {
                 try {
@@ -938,26 +940,33 @@ export function Detail({
           >
             <HStack>
               <IconTile icon={controlSymbol(s, e) || kind(e)[1]} tone={tone} size={48} />
-              <Spacer />
+              <VStack alignment="leading" spacing={4}>
+                <Text font="subheadline" foregroundStyle={ui.muted} lineLimit={2}>
+                  {area + " · " + kind(e)[0]}
+                </Text>
+                <Text
+                  font="title2"
+                  fontWeight="bold"
+                  foregroundStyle={off ? ui.warn : ui.ink}
+                  lineLimit={3}
+                >
+                  {stateText(e, s)}
+                </Text>
+              </VStack>
+              <Spacer minLength={0} />
               <StatusChip
-                label={off ? "不可用" : fresh ? "状态已同步" : "核实中"}
+                label={off ? "不可用" : fresh ? "已同步" : "核实中"}
                 tone={off ? "warn" : fresh ? "ok" : "neutral"}
                 icon="circle.fill"
               />
             </HStack>
-            <Text font="subheadline" foregroundStyle={ui.muted}>
-              {area + " · " + kind(e)[0]}
-            </Text>
-            <Text font={32} fontWeight="bold" foregroundStyle={ui.ink} lineLimit={2}>
-              {stateText(e, s)}
-            </Text>
             {primary ? (
               <Button buttonStyle="borderless" disabled={blocked} action={() => perform(primary)}>
                 <HStack
                   spacing={10}
                   padding={12}
                   frame={{ maxWidth: "infinity", minHeight: 48, alignment: "leading" }}
-                  background={blocked ? ui.raised : ui.accentBg}
+                  background={blocked ? ui.raised : active ? ui.surface : ui.accentBg}
                   clipShape={{ type: "rect", cornerRadius: 15 }}
                 >
                   <Image
@@ -1093,11 +1102,21 @@ export function Detail({
         ) : null}
         {secondary.length ? (
           <ControlPanel e={e} controls={secondary} busy={blocked} perform={perform} />
-        ) : !primary && !rs.length ? (
+        ) : !primary &&
+          !rs.length &&
+          !["sensor", "binary_sensor", "weather"].includes(domain(e)) ? (
           <Section {...flatRow} listRowBackground={<ClearRow />}>
             {caption("当前设备没有可用的快捷操作，或当前状态不允许操作。")}
           </Section>
         ) : null}
+        <Section {...flatRow} listRowBackground={<ClearRow />}>
+          <MenuRow
+            label="历史记录"
+            icon="clock.arrow.circlepath"
+            disabled={busy}
+            action={() => Navigation.present({ element: <History p={p} e={e} s={s} /> })}
+          />
+        </Section>
         {reg ? (
           <Section title="管理">
             <Button
@@ -1151,13 +1170,6 @@ export function Detail({
             <Text tag="hide">隐藏</Text>
           </Picker>
           {caption("仅影响本机常用列表")}
-        </Section>
-        <Section>
-          <Button
-            title="历史记录"
-            disabled={busy}
-            action={() => Navigation.present({ element: <History p={p} e={e} s={s} /> })}
-          />
         </Section>
         <Section title="详细信息">
           <Button buttonStyle="borderless" action={() => setShowTech(!showTech)}>

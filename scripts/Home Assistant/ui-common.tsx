@@ -1,4 +1,14 @@
-import { HStack, VStack, Spacer, Text, ProgressView, Image, Button, Rectangle } from "scripting";
+import {
+  HStack,
+  VStack,
+  Spacer,
+  Text,
+  ProgressView,
+  Image,
+  Button,
+  Rectangle,
+  TextField,
+} from "scripting";
 export const uiRuntime = { operation: false };
 export const errorText = (e: any) => String(e?.message || e);
 // One semantic palette; contrast is designed independently for light and dark appearance.
@@ -7,14 +17,14 @@ const adaptive = (
   dark: `#${string}`,
 ): { light: `#${string}`; dark: `#${string}` } => ({ light, dark });
 export const ui = {
-  canvas: adaptive("#F2F4F7", "#101318"),
-  surface: adaptive("#FFFFFF", "#1C222B"),
-  raised: adaptive("#F2F5F8", "#282F39"),
+  canvas: adaptive("#F3F5F6", "#0C0E11"),
+  surface: adaptive("#FFFFFF", "#1A1D21"),
+  raised: adaptive("#EFF2F5", "#292D33"),
   ink: adaptive("#17212B", "#F1F5F9"),
   muted: adaptive("#5B6B7C", "#A8B5C5"),
   subtle: adaptive("#647284", "#8C9BAC"),
-  accent: adaptive("#176B68", "#64D9C7"),
-  accentBg: adaptive("#DFEFEC", "#203C3A"),
+  accent: adaptive("#096B60", "#70E1C9"),
+  accentBg: adaptive("#D9F1EC", "#163C37"),
   ok: adaptive("#16734F", "#76DBA8"),
   okBg: adaptive("#E2F2E9", "#203C31"),
   warn: adaptive("#986000", "#F3BE6D"),
@@ -251,9 +261,9 @@ export function BottomNav({ selected, change }: { selected: string; change: (v: 
   return (
     <HStack
       spacing={0}
-      padding={{ top: 7, bottom: 7, leading: 7, trailing: 7 }}
+      padding={{ top: 4, bottom: 4, leading: 4, trailing: 4 }}
       background={ui.surface}
-      clipShape={{ type: "rect", cornerRadius: 31 }}
+      clipShape={{ type: "rect", cornerRadius: 22 }}
     >
       {tabs.map(([v, icon, label]) => (
         <Button
@@ -268,7 +278,7 @@ export function BottomNav({ selected, change }: { selected: string; change: (v: 
             padding={{ top: 6, bottom: 6, leading: 2, trailing: 2 }}
             frame={{ maxWidth: "infinity", minHeight: 48 }}
             background={selected === v ? ui.accentBg : "clear"}
-            clipShape={{ type: "rect", cornerRadius: 24 }}
+            clipShape={{ type: "rect", cornerRadius: 18 }}
           >
             <Image
               systemName={icon}
@@ -276,7 +286,7 @@ export function BottomNav({ selected, change }: { selected: string; change: (v: 
               foregroundStyle={selected === v ? ui.accent : ui.muted}
             />
             <Text
-              font="caption2"
+              font="caption"
               fontWeight={selected === v ? "semibold" : "medium"}
               foregroundStyle={selected === v ? ui.accent : ui.muted}
             >
@@ -305,12 +315,12 @@ export function MenuRow({
     <Button buttonStyle="borderless" action={action} disabled={disabled}>
       <HStack
         spacing={12}
-        padding={13}
-        frame={{ minHeight: 59 }}
+        padding={{ top: 7, bottom: 7, leading: 12, trailing: 12 }}
+        frame={{ minHeight: 50 }}
         background={ui.surface}
         clipShape={{ type: "rect", cornerRadius: 16 }}
       >
-        <IconTile icon={icon} tone="accent" size={36} />
+        <IconTile icon={icon} tone="accent" size={32} />
         <Text
           font="subheadline"
           fontWeight="medium"
@@ -380,5 +390,37 @@ export function EmptyState({
         </Button>
       ) : null}
     </VStack>
+  );
+}
+
+export function SearchField({
+  title,
+  value,
+  change,
+}: {
+  title: string;
+  value: string;
+  change: (value: string) => void;
+}) {
+  return (
+    <HStack
+      spacing={8}
+      padding={{ leading: 12, trailing: 6 }}
+      frame={{ minHeight: 46 }}
+      background={ui.surface}
+      clipShape={{ type: "rect", cornerRadius: 15 }}
+    >
+      <Image systemName="magnifyingglass" foregroundStyle={ui.muted} font="subheadline" />
+      <TextField title={title} value={value} onChanged={change} />
+      {value ? (
+        <Button buttonStyle="plain" accessibilityLabel="清空搜索" action={() => change("")}>
+          <Image
+            systemName="xmark.circle.fill"
+            foregroundStyle={ui.subtle}
+            frame={{ width: 44, height: 44 }}
+          />
+        </Button>
+      ) : null}
+    </HStack>
   );
 }

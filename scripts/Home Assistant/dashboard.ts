@@ -549,3 +549,33 @@ export function metricLabel(s: Snapshot, e: Entity) {
     };
   return labels[dc] || name(e);
 }
+
+export type HomeFilter = "all" | "active" | "offline";
+type Room = ReturnType<typeof dashboardPresentation>["rooms"][number];
+export function selectedControls(room: Room, filter: HomeFilter) {
+  if (filter === "all") return { controls: room.controls, appliances: room.appliances };
+  return {
+    controls: room.controls.filter(filter === "active" ? controlActive : unavailable),
+    appliances: room.appliances.filter((a) =>
+      filter === "active" ? !a.offline && a.power?.state === "on" : a.offline,
+    ),
+  };
+}
+
+export function matchesEntity(s: Snapshot, e: Entity, query: string) {
+  const words = query.toLowerCase().trim();
+  if (!words) return true;
+  const device = deviceFor(s, registryFor(s, e.entity_id)?.device_id);
+  const fields = [
+    areaFor(s, areaID(s, e))?.name || "未分配区域",
+    deviceName(s, e),
+    device?.name_by_user,
+    device?.name,
+    name(e),
+    metricLabel(s, e),
+    e.entity_id,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return words.split(/\s+/).every((word) => fields.includes(word));
+}

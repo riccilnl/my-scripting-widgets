@@ -1,6 +1,7 @@
 {
   "name": "Home Assistant",
-  "version": "1.6.13",
+  "version": "1.7.0",
+  "changelog": "家庭页可按已开启、不可用筛选，支持房间和设备组合搜索。调整设备卡片、详情、收藏与管理页。",
   "description": "智能家居控制与设备管理",
   "icon": "house.fill",
   "color": "rgba(23, 107, 104, 1.00)",

@@ -1,5 +1,5 @@
 import { executeQuick } from "./quick-control";
-import { fullWidthControl, fullWidthAppliance, cardRows } from "./dashboard";
+import { matchesEntity, fullWidthControl, fullWidthAppliance, cardRows } from "./dashboard";
 import { RoomTile, EntityTile, EntityRow, SyncBanner, ApplianceTile } from "./list-ui";
 import { diagnostics } from "./diagnostics";
 import { makeHomeStore } from "./home-store";
@@ -19,7 +19,6 @@ import {
   Text,
   Image,
   Button,
-  TextField,
   Picker,
   useState,
   useEffect,
@@ -38,6 +37,8 @@ import {
   name,
   kind,
   areaID,
+  areaFor,
+  registryFor,
   invoke,
   favorites,
   saveFavorites,
@@ -51,6 +52,7 @@ import {
   caption,
   ui,
   SectionTitle,
+  SearchField,
   BottomNav,
   MenuRow,
   EmptyState,
@@ -73,6 +75,7 @@ function App() {
     [error, setError] = useState(""),
     [time, setTime] = useState(""),
     [view, setView] = useState("home"),
+    [filtersOpen, setFiltersOpen] = useState(false),
     [query, setQuery] = useState(""),
     [room, setRoom] = useState("*"),
     [category, setCategory] = useState("*"),
@@ -315,6 +318,7 @@ function App() {
       setTime("");
       updateError("");
       browse.current = {};
+      setFiltersOpen(false);
       viewRef.current = "home";
       setView("home");
       setRoom("*");
@@ -562,26 +566,28 @@ function App() {
       modal = false;
     }
   }
-  const all = s?.states || [],
-    shown = all.filter(
-      (e) =>
-        s &&
-        (view === "all"
-          ? entityScope === "all" ||
-            (entityScope === "other" && !daily(s, e, prefs, stars)) ||
-            (entityScope === "daily" && daily(s, e, prefs, stars))
-          : daily(s, e, prefs, stars)),
-    );
-  const dailyCount = s ? all.filter((e) => daily(s, e, prefs, stars)).length : 0;
+  const all = s?.states || [];
+  const browsing = view === "all" || view === "favorites";
+  const dailyRows = s && view !== "home" ? all.filter((e) => daily(s, e, prefs, stars)) : [];
+  const dailyCount = dailyRows.length;
+  const shown =
+    !browsing || !s
+      ? []
+      : view === "favorites" || entityScope === "daily"
+        ? dailyRows
+        : entityScope === "other"
+          ? all.filter((e) => !daily(s, e, prefs, stars))
+          : all;
+  const roomOf = (e: Entity) => (s ? areaFor(s, areaID(s, e))?.area_id || "" : "");
   const filtered = shown
     .filter(
       (e) =>
-        (!deviceFilter ||
-          s?.registry.some((r) => r.entity_id === e.entity_id && r.device_id === deviceFilter)) &&
-        (view === "favorites" ? stars.includes(e.entity_id) : true) &&
-        (room === "*" || (s && areaID(s, e) === room)) &&
+        s &&
+        (!deviceFilter || registryFor(s, e.entity_id)?.device_id === deviceFilter) &&
+        (view !== "favorites" || stars.includes(e.entity_id)) &&
+        (room === "*" || roomOf(e) === room) &&
         (category === "*" || domain(e) === category) &&
-        [name(e), e.entity_id].some((x) => x.toLowerCase().includes(query.trim().toLowerCase())),
+        matchesEntity(s, e, query),
     )
     .sort(
       (a, b) =>
@@ -590,7 +596,7 @@ function App() {
     );
   const groups = new Map<string, Entity[]>();
   for (const e of filtered) {
-    const key = s ? areaID(s, e) : "";
+    const key = roomOf(e);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(e);
   }
@@ -623,6 +629,7 @@ function App() {
       next = target
         ? { query: "", room: "*", category: "*", scope: "daily", device: "", ...target }
         : saved;
+    setFiltersOpen(false);
     viewRef.current = v;
     const current = latest();
     if (current) setS(current);
@@ -698,14 +705,28 @@ function App() {
     }
     return [...g.values()];
   })();
-  const roomCards = s
-    ? [...s.areas.map((a) => ({ id: a.area_id, title: a.name })), { id: "", title: "未分配区域" }]
-        .map((a) => ({
-          ...a,
-          items: all.filter((e) => daily(s, e, prefs, stars) && areaID(s, e) === a.id),
-        }))
-        .filter((a) => a.items.length || a.id !== "")
-    : [];
+  const inRoom = view === "rooms" && room !== "*";
+  const roomCards =
+    s && view === "rooms" && !inRoom
+      ? [
+          ...s.areas.map((a) => ({ id: a.area_id })),
+          ...(dailyRows.some((e) => !roomOf(e)) ? [{ id: "" }] : []),
+        ]
+      : [];
+  const filterLabel = [
+    room !== "*" ? (s && areaFor(s, room)?.name) || "未分配区域" : "",
+    category !== "*" ? kind({ entity_id: category + ".x", state: "", attributes: {} })[0] : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const resetFilters = () => {
+    setQuery("");
+    setCategory("*");
+    setRoom("*");
+    setDeviceFilter("");
+    setFiltersOpen(false);
+    setEntityScope("daily");
+  };
   const pairs = <T,>(rows: T[]): T[][] =>
     Array.from({ length: Math.ceil(rows.length / 2) }, (_, i) => rows.slice(i * 2, i * 2 + 2));
   const rowProps = {
@@ -722,7 +743,7 @@ function App() {
     editAutomation,
     setChoice,
   };
-  const roomTile = (a: any) => (
+  const roomTile = (a: { id: string }) => (
     <RoomTile
       key={a.id || "none"}
       store={homeStore}
@@ -747,7 +768,9 @@ function App() {
           view === "manage"
             ? "管理"
             : view === "rooms"
-              ? "房间"
+              ? inRoom
+                ? (s && areaFor(s, room)?.name) || "未分配区域"
+                : "房间"
               : view === "favorites"
                 ? "收藏"
                 : view === "all"
@@ -756,17 +779,43 @@ function App() {
         }
         toolbar={{
           topBarLeading: [
-            <Button
-              disabled={busy}
-              action={() => {
-                if (!uiRuntime.operation) dismiss();
-              }}
-            >
-              <Image systemName="xmark" />
-            </Button>,
+            inRoom ? (
+              <Button
+                disabled={busy}
+                action={() => changeView("rooms", { room: "*" })}
+                accessibilityLabel="返回全部房间"
+              >
+                <Image systemName="chevron.left" />
+              </Button>
+            ) : (
+              <Button
+                disabled={busy}
+                accessibilityLabel="关闭"
+                action={() => {
+                  if (!uiRuntime.operation) dismiss();
+                }}
+              >
+                <Image systemName="xmark" />
+              </Button>
+            ),
           ],
           topBarTrailing: [
-            <Button disabled={busy || !p.token} action={() => reload(true)}>
+            ...(view === "home" && s
+              ? [
+                  <Button
+                    disabled={busy}
+                    accessibilityLabel="搜索全部实体"
+                    action={() => changeView("all", { scope: "all" })}
+                  >
+                    <Image systemName="magnifyingglass" />
+                  </Button>,
+                ]
+              : []),
+            <Button
+              disabled={busy || !p.token}
+              accessibilityLabel="刷新状态"
+              action={() => reload(true)}
+            >
               <Image systemName="arrow.clockwise" />
             </Button>,
           ],
@@ -793,7 +842,7 @@ function App() {
             </Section>
           ) : (
             <>
-              {!s && p.token ? (
+              {!s && p.token && !busy ? (
                 <Section {...flatRow} listRowBackground={<ClearRow />}>
                   <SectionTitle title="本机工具" />
                   {mg("故障诊断", "stethoscope", () => localTools("diagnostics"))}
@@ -821,17 +870,11 @@ function App() {
                   ) : view === "manage" ? (
                     <>
                       <Section {...flatRow} listRowBackground={<ClearRow />}>
-                        <SectionTitle title="设备与实体" subtitle="设备配置与自动化" />
-                        {mg("设备管理", "cpu", devices, String(s.devices.length))}
+                        <SectionTitle title="家庭设置" />
+                        {mg("仪表盘布局", "rectangle.3.group", () => configView("dashboards"))}
                         {mg(
-                          "实体管理",
-                          "list.bullet.rectangle",
-                          registry,
-                          String(s.registry.length),
-                        )}
-                        {mg(
-                          "实体显示管理",
-                          "eye.slash",
+                          "实体显示",
+                          "eye",
                           displayManager,
                           String(all.length - dailyCount) + " 已过滤",
                         )}
@@ -841,9 +884,18 @@ function App() {
                         {mg("新建自动化", "plus.circle", newAutomation)}
                       </Section>
                       <Section {...flatRow} listRowBackground={<ClearRow />}>
-                        <SectionTitle title="系统" subtitle="服务连接与本机维护" />
+                        <SectionTitle title="设备与服务" />
                         {mg("集成", "puzzlepiece.extension", () => configView("integrations"))}
-                        {mg("仪表盘", "rectangle.3.group", () => configView("dashboards"))}
+                        {mg("设备管理", "cpu", devices, String(s.devices.length))}
+                        {mg(
+                          "实体管理",
+                          "list.bullet.rectangle",
+                          registry,
+                          String(s.registry.length),
+                        )}
+                      </Section>
+                      <Section {...flatRow} listRowBackground={<ClearRow />}>
+                        <SectionTitle title="连接与维护" />
                         {mg("连接设置", "network", settings)}
                         {mg("故障诊断", "stethoscope", () => localTools("diagnostics"))}
                         {mg("本机配置备份", "archivebox", () => localTools("backup"))}
@@ -853,7 +905,15 @@ function App() {
                     <>
                       {view === "rooms" && room === "*" ? (
                         <Section {...flatRow} listRowBackground={<ClearRow />}>
-                          <SectionTitle title="全部房间" subtitle={roomCards.length + " 个区域"} />
+                          {!roomCards.length ? (
+                            <EmptyState
+                              icon="house"
+                              title="暂无房间"
+                              message="为设备分配区域后，即可按房间查看和控制。"
+                              action={devices}
+                              label="设备管理"
+                            />
+                          ) : null}
                           {pairs(roomCards).map((pair) => (
                             <HStack
                               key={pair.map((a) => a.id).join("|")}
@@ -870,23 +930,10 @@ function App() {
                       ) : view === "rooms" && room !== "*" ? (
                         <>
                           <Section {...flatRow} listRowBackground={<ClearRow />}>
-                            <Button
-                              buttonStyle="borderless"
-                              action={() => {
-                                setRoom("*");
-                                setQuery("");
-                              }}
-                            >
-                              <HStack>
-                                <Image systemName="chevron.left" foregroundStyle={ui.accent} />
-                                <Text foregroundStyle={ui.accent}>全部房间</Text>
-                                <Spacer />
-                              </HStack>
-                            </Button>
-                            <SectionTitle
-                              title={s.areas.find((x) => x.area_id === room)?.name || "未分配区域"}
-                            />
-                            <TextField title="搜索房间设备" value={query} onChanged={setQuery} />
+                            <SearchField title="搜索房间设备" value={query} change={setQuery} />
+                            {!homeStore.get()?.rooms.some((r) => r.id === room)
+                              ? caption("此房间暂无常用设备，可在全部实体中查看。")
+                              : null}
                           </Section>
                           <HomeRoom
                             {...homeProps!}
@@ -905,117 +952,147 @@ function App() {
                       ) : (
                         <>
                           <Section {...flatRow} listRowBackground={<ClearRow />}>
-                            <SectionTitle
-                              title={
-                                view === "favorites"
-                                  ? "我的收藏"
-                                  : view === "rooms"
-                                    ? "房间设备"
-                                    : "设备与实体"
-                              }
-                              subtitle={filtered.length + " 个匹配实体"}
-                            />
-                            <VStack
-                              alignment="leading"
-                              spacing={10}
-                              padding={13}
-                              background={ui.surface}
-                              clipShape={{ type: "rect", cornerRadius: 18 }}
-                            >
-                              {deviceFilter ? (
-                                <Button
-                                  action={() => {
-                                    setDeviceFilter("");
-                                    setEntityScope("daily");
+                            {deviceFilter ? (
+                              <Button buttonStyle="plain" action={resetFilters}>
+                                <HStack frame={{ minHeight: 44 }}>
+                                  <Image systemName="chevron.left" foregroundStyle={ui.accent} />
+                                  <Text foregroundStyle={ui.ink} lineLimit={1}>
+                                    {String(
+                                      s.devices.find((d) => d.id === deviceFilter)?.name_by_user ||
+                                        s.devices.find((d) => d.id === deviceFilter)?.name ||
+                                        "设备实体",
+                                    )}
+                                  </Text>
+                                  <Spacer />
+                                  {caption("退出设备筛选")}
+                                </HStack>
+                              </Button>
+                            ) : null}
+                            {view === "all" || stars.length || query ? (
+                              <SearchField
+                                title={
+                                  view === "favorites" ? "搜索收藏" : "搜索房间、设备或实体 ID"
+                                }
+                                value={query}
+                                change={setQuery}
+                              />
+                            ) : null}
+                            {view === "all" ? (
+                              <>
+                                <Picker
+                                  title="显示范围"
+                                  pickerStyle="segmented"
+                                  value={entityScope}
+                                  onChanged={(v: string) => {
+                                    setEntityScope(v);
+                                    setCategory("*");
                                   }}
                                 >
-                                  <HStack>
-                                    <Image systemName="chevron.left" />
-                                    <Text>
-                                      {String(
-                                        s.devices.find((d) => d.id === deviceFilter)
-                                          ?.name_by_user ||
-                                          s.devices.find((d) => d.id === deviceFilter)?.name ||
-                                          "设备实体",
-                                      )}
-                                    </Text>
-                                    <Spacer />
-                                    {caption("全部实体")}
-                                  </HStack>
-                                </Button>
-                              ) : null}
-                              {view === "rooms" ? (
-                                <Button action={() => setRoom("*")}>
-                                  <HStack>
-                                    <Image systemName="chevron.left" />
-                                    <Text>所有房间</Text>
-                                    <Spacer />
-                                    <Text foregroundStyle="secondaryLabel">
-                                      {s.areas.find((x) => x.area_id === room)?.name ||
-                                        "未分配区域"}
-                                    </Text>
-                                  </HStack>
-                                </Button>
-                              ) : null}
-                              <TextField
-                                title="搜索设备或实体"
-                                value={query}
-                                onChanged={setQuery}
-                              />
-                              {view === "all" ? (
-                                <>
-                                  <Picker
-                                    title="显示范围"
-                                    pickerStyle="segmented"
-                                    value={entityScope}
-                                    onChanged={(v: string) => {
-                                      setEntityScope(v);
-                                      setCategory("*");
-                                    }}
+                                  <Text tag="daily">常用</Text>
+                                  <Text tag="all">全部</Text>
+                                  <Text tag="other">已过滤</Text>
+                                </Picker>
+                                <HStack spacing={8}>
+                                  {caption(filtered.length + " 个结果")}
+                                  <Spacer minLength={0} />
+                                  {filterLabel ? (
+                                    <Button
+                                      buttonStyle="plain"
+                                      accessibilityLabel="清除房间与类型筛选"
+                                      action={() => {
+                                        setRoom("*");
+                                        setCategory("*");
+                                      }}
+                                    >
+                                      <HStack spacing={5} frame={{ minHeight: 44 }}>
+                                        <Text
+                                          font="caption"
+                                          foregroundStyle={ui.accent}
+                                          lineLimit={1}
+                                        >
+                                          {filterLabel}
+                                        </Text>
+                                        <Image
+                                          systemName="xmark.circle.fill"
+                                          foregroundStyle={ui.accent}
+                                          font="subheadline"
+                                        />
+                                      </HStack>
+                                    </Button>
+                                  ) : null}
+                                  <Button
+                                    buttonStyle="plain"
+                                    action={() => setFiltersOpen(!filtersOpen)}
                                   >
-                                    <Text tag="daily">常用</Text>
-                                    <Text tag="other">已过滤</Text>
-                                    <Text tag="all">全部</Text>
-                                  </Picker>
-                                  {caption(
-                                    "常用 " + dailyCount + " · 已过滤 " + (all.length - dailyCount),
-                                  )}
-                                  {entityScope === "other"
-                                    ? caption(
-                                        "点击眼睛图标直接恢复显示；HA 禁用或隐藏项须在实体管理处理。",
-                                      )
-                                    : null}
-                                  <Picker title="类型" value={category} onChanged={setCategory}>
-                                    <Text tag="*">所有类型</Text>
-                                    {[...new Set(shown.map(domain))].sort().map((d) => (
-                                      <Text key={d} tag={d}>
-                                        {
-                                          kind({
-                                            entity_id: d + ".x",
-                                            state: "",
-                                            attributes: {},
-                                          })[0]
-                                        }
+                                    <HStack spacing={5} frame={{ minHeight: 44 }}>
+                                      <Image
+                                        systemName="line.3.horizontal.decrease.circle"
+                                        foregroundStyle={ui.accent}
+                                      />
+                                      <Text font="subheadline" foregroundStyle={ui.accent}>
+                                        {filtersOpen ? "收起" : "筛选"}
                                       </Text>
-                                    ))}
-                                  </Picker>
-                                  <Picker title="房间" value={room} onChanged={setRoom}>
-                                    <Text tag="*">所有房间</Text>
-                                    <Text tag="">未分配</Text>
-                                    {s.areas.map((a) => (
-                                      <Text key={a.area_id} tag={a.area_id}>
-                                        {a.name}
-                                      </Text>
-                                    ))}
-                                  </Picker>
-                                  {category === "automation" ? (
-                                    <Button title="新建自动化" action={newAutomation} />
-                                  ) : (
-                                    <Button title="调整实体显示" action={displayManager} />
-                                  )}
-                                </>
-                              ) : null}
-                            </VStack>
+                                    </HStack>
+                                  </Button>
+                                </HStack>
+                                {entityScope === "other"
+                                  ? caption("点眼睛恢复显示。HA 隐藏或禁用的实体请在管理页调整。")
+                                  : null}
+                                {filtersOpen ? (
+                                  <VStack
+                                    alignment="leading"
+                                    spacing={10}
+                                    padding={12}
+                                    background={ui.surface}
+                                    clipShape={{ type: "rect", cornerRadius: 16 }}
+                                  >
+                                    <Picker title="类型" value={category} onChanged={setCategory}>
+                                      <Text tag="*">所有类型</Text>
+                                      {[...new Set(shown.map(domain))].sort().map((d) => (
+                                        <Text key={d} tag={d}>
+                                          {
+                                            kind({
+                                              entity_id: d + ".x",
+                                              state: "",
+                                              attributes: {},
+                                            })[0]
+                                          }
+                                        </Text>
+                                      ))}
+                                    </Picker>
+                                    <Picker title="房间" value={room} onChanged={setRoom}>
+                                      <Text tag="*">所有房间</Text>
+                                      <Text tag="">未分配</Text>
+                                      {s.areas.map((a) => (
+                                        <Text key={a.area_id} tag={a.area_id}>
+                                          {a.name}
+                                        </Text>
+                                      ))}
+                                    </Picker>
+                                    <HStack>
+                                      <Button
+                                        title="重置筛选"
+                                        buttonStyle="borderless"
+                                        action={resetFilters}
+                                      />
+                                      <Spacer />
+                                      <Button
+                                        title="调整实体显示"
+                                        buttonStyle="borderless"
+                                        action={displayManager}
+                                      />
+                                    </HStack>
+                                  </VStack>
+                                ) : null}
+                                {category === "automation" ? (
+                                  <Button
+                                    title="新建自动化"
+                                    buttonStyle="borderless"
+                                    action={newAutomation}
+                                  />
+                                ) : null}
+                              </>
+                            ) : null}
                           </Section>
                           {view === "favorites"
                             ? favoriteGroups.map((g) => (
@@ -1083,22 +1160,24 @@ function App() {
                             <Section {...flatRow} listRowBackground={<ClearRow />}>
                               <EmptyState
                                 icon={view === "favorites" ? "star" : "magnifyingglass"}
-                                title={view === "favorites" ? "暂无收藏" : "未找到匹配实体"}
-                                message={
+                                title={
                                   view === "favorites"
-                                    ? "打开设备详情，点击星标即可加入收藏。"
-                                    : "请调整搜索词或筛选范围。"
+                                    ? query
+                                      ? "没有匹配的收藏"
+                                      : "暂无可见收藏"
+                                    : "未找到匹配实体"
+                                }
+                                message={
+                                  view === "favorites" && !query
+                                    ? "在设备详情点星标收藏，已隐藏的实体可在管理页恢复。"
+                                    : "换个关键词，或清除当前筛选。"
                                 }
                                 action={
-                                  view === "favorites"
-                                    ? () => changeView("all")
-                                    : () => {
-                                        setQuery("");
-                                        setRoom("*");
-                                        setCategory("*");
-                                      }
+                                  view === "favorites" && !query
+                                    ? () => changeView("all", { scope: "daily" })
+                                    : resetFilters
                                 }
-                                label={view === "favorites" ? "浏览实体" : "清除筛选"}
+                                label={view === "favorites" && !query ? "浏览常用实体" : "清除筛选"}
                               />
                             </Section>
                           ) : null}
