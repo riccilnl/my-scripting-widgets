@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.76",
+  "version": "0.3.77",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Fix layout stuck on QWERTY after language toggle: publish coalescing never skips ascii state sync, language-key path revalidates ascii mode bypassing cache.",
+  "description": "Fix settings layout switch not taking effect: chinese layout is state re-read from settings on host-field change and adopted from fresh present() props; runtime re-prepares per layout.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

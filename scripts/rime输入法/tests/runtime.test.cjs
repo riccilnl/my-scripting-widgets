@@ -1765,3 +1765,13 @@ test("publish coalesces under backlog; key elements are cached with full deps", 
   const bridge = fs.readFileSync(path.join(root, "core/rime/T9BridgeAsset.ts"), "utf8");
   assert.match(bridge, /local kMenuPrepareLimit = 24/);
 });
+
+test("chinese layout is state re-read from settings, not a mount-time ref", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+  assert.match(src, /const \[chineseLayout, setChineseLayout\] = useState/);
+  assert.match(src, /readKeyboardRuntimeSettings\(\)\.chineseLayout/);
+  assert.match(src, /\}, \[chineseLayout\]\);/);
+  assert.match(src, /lastPropsLayoutRef/);
+});

@@ -121,7 +121,18 @@ function KeyboardRoot(props: {
 
   const initialSettings = props.initialSettings;
   const showToolbar = initialSettings.showToolbar;
+  const [chineseLayout, setChineseLayout] = useState<ChineseLayoutId>(initialSettings.chineseLayout);
   const chineseLayoutRef = useRef<ChineseLayoutId>(initialSettings.chineseLayout);
+  chineseLayoutRef.current = chineseLayout;
+  // present() may reuse this component with fresh initialSettings; adopt a
+  // changed layout prop instead of pinning the first mount's value.
+  const lastPropsLayoutRef = useRef<ChineseLayoutId>(initialSettings.chineseLayout);
+  if (lastPropsLayoutRef.current !== initialSettings.chineseLayout) {
+    lastPropsLayoutRef.current = initialSettings.chineseLayout;
+    if (chineseLayout !== initialSettings.chineseLayout) {
+      setChineseLayout(initialSettings.chineseLayout);
+    }
+  }
   const keyFacePreferences = initialSettings.keyFacePreferences;
   const actionPreferences = initialSettings.actionPreferences;
   const hapticsEnabled = initialSettings.hapticsEnabled;
@@ -161,7 +172,7 @@ function KeyboardRoot(props: {
   const capsLockedRef = useRef(false);
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
-  const effectiveLayout = asciiMode ? "qwerty" : chineseLayoutRef.current;
+  const effectiveLayout = asciiMode ? "qwerty" : chineseLayout;
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
@@ -171,6 +182,7 @@ function KeyboardRoot(props: {
   const compositionActiveRef = useRef(false);
   const candidateActionCountRef = useRef(0);
   const rimeAsciiModeRef = useRef(false);
+  const keyElementCacheRef = useRef(new Map<string, { deps: unknown[]; element: any }>());
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -179,6 +191,11 @@ function KeyboardRoot(props: {
   const expandedLoadTriggerCountRef = useRef(-1);
 
   useEffect(() => {
+    const latestLayout = readKeyboardRuntimeSettings().chineseLayout;
+    if (latestLayout !== chineseLayoutRef.current && !engineRef.current?.hasComposition()) {
+      keyElementCacheRef.current.clear();
+      setChineseLayout(latestLayout);
+    }
     if (appliedHostKindRef.current === hostKind || compositionActive || engineRef.current?.hasComposition()) return;
     appliedHostKindRef.current = hostKind;
     const nextAscii = hostKind === "ascii";
@@ -203,8 +220,7 @@ function KeyboardRoot(props: {
     const startupTrace = props.startupTrace;
     startupTrace?.mark("ui.effect.begin");
     clearKeyboardActionQueue();
-    const chineseLayout = chineseLayoutRef.current;
-    const preferredSchemaId = initialSettings.schemes[chineseLayout];
+    const preferredSchemaId = readKeyboardRuntimeSettings().schemes[chineseLayout];
     const t9ProbeDiagnostics = chineseLayout === "t9" ? createT9ProbeDiagnostics() : null;
     touchDiagnosticsRef.current = t9ProbeDiagnostics;
 
@@ -257,7 +273,7 @@ function KeyboardRoot(props: {
       clearKeyboardActionQueue();
       disposeKeyboardHaptics();
     };
-  }, []);
+  }, [chineseLayout]);
 
 
   function openAuxiliarySurface(surface: AuxiliarySurfaceId) {
@@ -518,7 +534,6 @@ function KeyboardRoot(props: {
   const stableTouchStart = useRef(
     () => playKeyboardHaptic(hapticsEnabledRef.current)
   ).current;
-  const keyElementCacheRef = useRef(new Map<string, { deps: unknown[]; element: any }>());
 
   function pressT9Pinyin(option: string, revision: number) {
     dispatchKeyboardAction(() => {
