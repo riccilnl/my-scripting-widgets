@@ -77,9 +77,7 @@ export function CandidateBar(props: Props) {
       clearTimeout(candidateScrollTimerRef.current);
       candidateScrollTimerRef.current = null;
     }
-    // The first candidate sits at the leading edge; scrolling to it every
-    // keystroke is a native no-op that still costs a timer + bridge call.
-    if (!highlightedKey || userScrollingRef.current || props.highlightedIndex === 0) return;
+    if (!highlightedKey || userScrollingRef.current) return;
     candidateScrollTimerRef.current = setTimeout(() => {
       candidateScrollTimerRef.current = null;
       if (!userScrollingRef.current) candidateScrollProxyRef.current?.scrollTo(highlightedKey, "center");

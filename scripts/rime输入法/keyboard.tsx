@@ -45,7 +45,7 @@ import { t9DisplayedPreedit } from "./keyboard/preedit/t9DisplayedPreedit";
 import { disposeKeyboardHaptics, playKeyboardHaptic } from "./keyboard/feedback/haptics";
 import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordinator";
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
-import { clearKeyboardActionQueue, dispatchKeyboardAction, keyboardActionBacklog } from "./keyboard/input/actionQueue";
+import { clearKeyboardActionQueue, dispatchKeyboardAction } from "./keyboard/input/actionQueue";
 import { executeUnreadyInputFallback } from "./keyboard/input/UnreadyInputFallback";
 import { createT9ProbeDiagnostics, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
@@ -170,7 +170,6 @@ function KeyboardRoot(props: {
   // there is nothing to update without trusting a render closure.
   const compositionActiveRef = useRef(false);
   const candidateActionCountRef = useRef(0);
-  const rimeAsciiModeRef = useRef(false);
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -223,8 +222,7 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
-        rimeAsciiModeRef.current = engine.asciiMode;
-        setAsciiMode(rimeAsciiModeRef.current);
+        setAsciiMode(engine.asciiMode);
         setReady(true);
         startupTrace?.mark("ui.readyRequested");
         publish(engine.peek());
@@ -234,7 +232,6 @@ function KeyboardRoot(props: {
       .catch((error) => {
         if (!disposed) {
           rimeFailedRef.current = true;
-          rimeAsciiModeRef.current = true;
           setAsciiMode(true);
           setError("Rime 启动失败，已切换基础英文输入：" + ((error as Error)?.message ?? String(error)));
           startupTrace?.finish("error");
@@ -279,17 +276,6 @@ function KeyboardRoot(props: {
   }
 
   function publish(snapshot: RimeSnapshot, finalStep = true) {
-    // Publish coalescing: while more key actions are already queued behind
-    // this one, intermediate visual state is stale before it renders. Skip
-    // the probe, store publishes, host marked-text write and root setState;
-    // the last queued key publishes the final state. Commits and the
-    // transition out of composition always publish in full, and processKey
-    // order is untouched, so no input is lost or reordered.
-    if (finalStep && !snapshot.commit && snapshot.context?.preedit &&
-        !candidateExpanded && keyboardActionBacklog() > 0) {
-      compositionActiveRef.current = true;
-      return;
-    }
     const engine = engineRef.current;
     // One ascii sample per publish: the F23 probe cannot change ascii mode,
     // so the same value drives T9 activation and the root state sync below.
@@ -316,18 +302,12 @@ function KeyboardRoot(props: {
       candidateStore.getSnapshot().candidates.length === 0 &&
       !t9PinyinStore.getSnapshot().compositionActive);
     if (finalStep && !idleNoop) {
-      const nextCompositionActive = Boolean(nextPreedit);
-      if (compositionActiveRef.current !== nextCompositionActive) {
-        compositionActiveRef.current = nextCompositionActive;
-        setCompositionActive(nextCompositionActive);
-      }
+      compositionActiveRef.current = Boolean(nextPreedit);
+      setCompositionActive(compositionActiveRef.current);
       const nextCandidates = currentPageEntries(context);
       candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-      const nextActionCount = Math.min(3, nextCandidates.length);
-      if (candidateActionCountRef.current !== nextActionCount) {
-        candidateActionCountRef.current = nextActionCount;
-        setCandidateActionCount(nextActionCount);
-      }
+      candidateActionCountRef.current = Math.min(3, nextCandidates.length);
+      setCandidateActionCount(candidateActionCountRef.current);
 
       const active = Boolean(t9Active && nextPreedit);
       const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
@@ -358,10 +338,7 @@ function KeyboardRoot(props: {
         host: CustomKeyboard
       });
     }
-    if (finalStep && engine && rimeAsciiModeRef.current !== engineAscii) {
-      rimeAsciiModeRef.current = engineAscii;
-      setAsciiMode(engineAscii);
-    }
+    if (finalStep && engine) setAsciiMode(engineAscii);
   }
 
   function dispatch(command: KeyboardCommand) {
@@ -500,20 +477,6 @@ function KeyboardRoot(props: {
     if (options?.feedback !== false) playKeyboardHaptic(hapticsEnabled);
     dispatchKeyboardAction(() => dispatch(command));
   }
-  // Stable identities so cached key elements never capture stale closures:
-  // the wrappers always call the latest render's implementation.
-  const executeKeyCommandRef = useRef(executeKeyCommand);
-  executeKeyCommandRef.current = executeKeyCommand;
-  const stableExecuteKeyCommand = useRef(
-    (command: KeyboardCommand, options?: { feedback?: boolean }) =>
-      executeKeyCommandRef.current(command, options)
-  ).current;
-  const hapticsEnabledRef = useRef(hapticsEnabled);
-  hapticsEnabledRef.current = hapticsEnabled;
-  const stableTouchStart = useRef(
-    () => playKeyboardHaptic(hapticsEnabledRef.current)
-  ).current;
-  const keyElementCacheRef = useRef(new Map<string, { deps: unknown[]; element: any }>());
 
   function pressT9Pinyin(option: string, revision: number) {
     dispatchKeyboardAction(() => {
@@ -645,23 +608,7 @@ function KeyboardRoot(props: {
     metrics: KeyboardMetrics,
     hit?: Partial<HorizontalHitFrame & VerticalHitFrame>
   ) {
-    // Element cache: candidate-only root renders must not rebuild every key.
-    // Returning the identical element object lets the runtime skip the
-    // subtree; every value the element closes over is in deps, and command
-    // callbacks are stable wrappers, so a hit can never go stale.
-    const deps: unknown[] = [
-      definition, keyFacePreferences, skin, colors, width, metrics.keyHeight,
-      hit?.touchWidth, hit?.touchHeight, hit?.visualOffsetX, hit?.visualOffsetY,
-      shifted, capsLocked, asciiMode, compositionActive,
-      candidateActionCount > 0, keyPopupEnabled, effectiveLayout,
-      traits?.returnKeyType, Boolean(touchDiagnosticsRef.current)
-    ];
-    const cached = keyElementCacheRef.current.get(definition.id);
-    if (cached && cached.deps.length === deps.length &&
-        cached.deps.every((dep, index) => dep === deps[index])) {
-      return cached.element;
-    }
-    const element = (
+    return (
       <KeyView
         key={definition.id}
         definition={hostReturnKey(definition, traits?.returnKeyType, compositionActive)}
@@ -689,15 +636,13 @@ function KeyboardRoot(props: {
           : undefined}
         repeatBackspace={definition.actions.tap.type === "backspace"}
         keyPopupEnabled={keyPopupEnabled}
-        onTouchStart={stableTouchStart}
+        onTouchStart={() => playKeyboardHaptic(hapticsEnabled)}
         onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
           : undefined}
-        onCommand={stableExecuteKeyCommand}
+        onCommand={executeKeyCommand}
       />
     );
-    keyElementCacheRef.current.set(definition.id, { deps, element });
-    return element;
   }
 
   function renderPartitionedKey(

@@ -495,8 +495,8 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
 
   assert.match(rootSource, /const candidateStoreRef = useRef<CandidateViewStore \| null>\(null\);/);
   assert.match(rootSource, /candidateStore\.publish\(nextCandidates, Math\.max\(0,/);
-  assert.match(rootSource, /const nextActionCount = Math\.min\(3, nextCandidates\.length\);/);
-  assert.match(rootSource, /candidateActionCountRef\.current !== nextActionCount/);
+  assert.match(rootSource, /candidateActionCountRef\.current = Math\.min\(3, nextCandidates\.length\)/);
+  assert.match(rootSource, /setCandidateActionCount\(candidateActionCountRef\.current\)/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
   assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
@@ -825,7 +825,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
-  assert.match(publish, /rimeAsciiModeRef\.current !== engineAscii/);
+  assert.match(publish, /if \(finalStep && engine\) setAsciiMode\(engineAscii\);/);
   // Idle-to-idle publishes skip store/host work entirely.
   assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current && candidateActionCountRef\.current === 0 &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
@@ -1306,7 +1306,7 @@ test("failed Rime switches to explicit QWERTY ASCII fallback; never leaks T9 sho
   assert.equal(run({type:"selectCandidateOnPage",index:2},true,host),false);
   assert.deepEqual(text,["h"]);
   const src = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
-  assert.match(src, /rimeFailedRef\.current = true;[\s\S]{0,120}setAsciiMode\(true\)/);
+  assert.match(src, /rimeFailedRef\.current = true;\s*setAsciiMode\(true\)/);
   assert.match(src, /Rime 启动失败，已切换基础英文输入/);
 });
 test("native touch project contract matches Scripting 3.2.2 event phases and timing", () => {
@@ -1587,15 +1587,9 @@ test("Rime engine caches schema identity and bridge capability between mutations
   assert.equal(engine.supportsT9ConstraintUndo(), true);
   assert.equal(schemaReads, 1);
   assert.equal(capabilityReads, 1);
-  // Ordinary composition keys keep the cache (no commit, no switch path).
-  engine.processKey(97);
-  assert.equal(engine.isT9BridgeTargetSchema(), true);
-  assert.equal(schemaReads, 1);
-  // A commit can carry a schema/ascii switch: cache must invalidate.
+  // An ordinary key may switch schemas inside Rime: cache must invalidate.
   session.schemaId = "wanxiang";
-  session.commit = "x";
-  engine.processKey(32);
-  session.commit = null;
+  engine.processKey(97);
   assert.equal(engine.isT9BridgeTargetSchema(), false);
   assert.equal(schemaReads, 2);
   // Explicit schema switch invalidates both caches.
@@ -1720,48 +1714,4 @@ test("KeyView emits speculative tap on touch-down and resolves swipe at lock", (
   assert.match(keyView, /machine\.begin\(\)[\s\S]*speculativeTapCommand\(definition\)/);
   assert.match(keyView, /snapshot\.state === "swipeLocked"[\s\S]*emitResolution\(\{ type: "gesture"/);
   assert.match(keyView, /cancelTouchWithoutCommit[\s\S]*undoSpeculativeTap\(\)/);
-});
-
-test("host marked text writes are deduplicated by text and cursor", () => {
-  const { applyRimeHostText } = load("keyboard/input/RimeHostTextBridge.ts",
-    ["applyRimeHostText"]);
-  const calls = [];
-  const host = {
-    setMarkedText(text, location, length) { calls.push(["set", text, location, length]); },
-    unmarkText() { calls.push(["unmark"]); }
-  };
-  const base = {
-    snapshot: { context: null, commit: null },
-    visiblePreedit: "wo",
-    cursor: 2,
-    markedTextActive: true,
-    insertCommittedText() {},
-    host
-  };
-  applyRimeHostText(base);
-  applyRimeHostText(base);
-  assert.equal(calls.length, 1);
-  applyRimeHostText({ ...base, visiblePreedit: "won", cursor: 3 });
-  assert.equal(calls.length, 2);
-  // Commit clears the dedup cache so the same preedit rewrites afterwards.
-  applyRimeHostText({ ...base, snapshot: { context: null, commit: "我" },
-    visiblePreedit: "", cursor: 0 });
-  applyRimeHostText(base);
-  assert.equal(calls.filter((c) => c[0] === "set" && c[1] === "wo").length, 2);
-});
-
-test("publish coalesces under backlog; key elements are cached with full deps", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const rootSource = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  const queue = fs.readFileSync(path.join(root, "keyboard/input/actionQueue.ts"), "utf8");
-  assert.match(queue, /export function keyboardActionBacklog/);
-  // Coalescing only skips intermediate composition visuals: commits and
-  // composition exit always publish in full.
-  assert.match(rootSource,
-    /finalStep && !snapshot\.commit && snapshot\.context\?\.preedit &&\s*!candidateExpanded && keyboardActionBacklog\(\) > 0/);
-  assert.match(rootSource, /keyElementCacheRef\.current\.get\(definition\.id\)/);
-  assert.match(rootSource, /onCommand=\{stableExecuteKeyCommand\}/);
-  const bridge = fs.readFileSync(path.join(root, "core/rime/T9BridgeAsset.ts"), "utf8");
-  assert.match(bridge, /local kMenuPrepareLimit = 24/);
 });

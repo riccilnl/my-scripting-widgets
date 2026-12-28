@@ -19,10 +19,7 @@ local kSelectedProperty = "t9_bridge_selected"
 local kPartialPrefixProperty = "t9_bridge_partial_prefix"
 local kCandidateIndexProperty = "t9_bridge_candidate_index"
 local kPendingConsumeProperty = "t9_bridge_pending_consume"
--- 24 keeps the left-column label set complete via the canonical fallback
--- while forcing librime to materialize far fewer candidates per keystroke.
--- Label ordering can differ from a 96-deep scan; the set does not.
-local kMenuPrepareLimit = 24
+local kMenuPrepareLimit = 96
 local kOptionLimit = 48
 
 -- Exact T9 spelling lookup. It validates the user's confirmed syllable offsets
