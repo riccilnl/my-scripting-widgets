@@ -498,7 +498,6 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
   assert.match(rootSource, /const nextActionCount = Math\.min\(3, nextCandidates\.length\);/);
   assert.match(rootSource, /candidateActionCountRef\.current !== nextActionCount/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
-  assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
   assert.match(subscriber, /const unsubscribe = store\.subscribe\(setSnapshot\)/);
   assert.match(subscriber, /setSnapshot\(store\.getSnapshot\(\)\)/);
@@ -591,7 +590,6 @@ test("T9 pinyin updates repaint subscribed column without changing frozen touch 
 
   assert.match(rootSource, /const t9PinyinStoreRef = useRef<T9PinyinViewStore \| null>\(null\)/);
   assert.match(rootSource, /t9PinyinStore\.publish\(\{/);
-  assert.match(rootSource, /t9PinyinStore\.dispose\(\)/);
   assert.match(rootSource, /<T9PinyinColumnSubscriber[\s\S]*?store=\{t9PinyinStore\}[\s\S]*?asciiMode=\{asciiMode\}/);
   assert.doesNotMatch(rootSource, /setT9PinyinOptions\(/);
   assert.doesNotMatch(rootSource, /options=\{asciiMode \? \[\] : t9PinyinOptions\}/);
@@ -1771,7 +1769,40 @@ test("chinese layout is state re-read from settings, not a mount-time ref", () =
   const path = require("node:path");
   const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
   assert.match(src, /const \[chineseLayout, setChineseLayout\] = useState/);
-  assert.match(src, /readKeyboardRuntimeSettings\(\)\.chineseLayout/);
+  assert.match(src, /const settings = readKeyboardRuntimeSettings\(\)/);
   assert.match(src, /\}, \[chineseLayout\]\);/);
   assert.match(src, /lastPropsLayoutRef/);
+});
+
+test("settings layout switch is adopted on summon, not only on host-kind change", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+  // Every summon-capable signal drives adoption; the old hostKind-keyed
+  // effect alone never fires when the field type is unchanged.
+  assert.match(src, /onAppear=\{syncLayoutFromSettings\}/);
+  assert.match(src, /setInterval\(syncLayoutFromSettings, 1000\)/);
+  assert.match(src, /layoutSyncNow - lastLayoutSyncRef\.current > 500/);
+  // Pending signal distinguishes a settings switch from a fresh mount and
+  // forces Chinese mode so persisted ascii cannot pin qwerty.
+  assert.match(src, /settings\.pendingChineseLayout/);
+  assert.match(src, /clearPendingChineseLayout\(\)/);
+  assert.match(src, /forceChineseRef\.current = true/);
+  assert.match(src, /engine\.setAsciiMode\(false\)/);
+  // Layout-change cleanup must not dispose component-lifetime stores.
+  assert.doesNotMatch(src, /candidateStore\.dispose\(\)/);
+  assert.doesNotMatch(src, /t9PinyinStore\.dispose\(\)/);
+  const home = fs.readFileSync(path.join(root, "ui/settings/SettingsHomePage.tsx"), "utf8");
+  assert.match(home, /pendingChineseLayout: before\.chineseLayout !== layout \? layout/);
+  const prefs = fs.readFileSync(path.join(root, "contracts/preferences.ts"), "utf8");
+  assert.match(prefs, /pendingChineseLayout: value\.pendingChineseLayout === "t9"/);
+});
+
+test("script version constant matches script.json", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const settings = fs.readFileSync(path.join(root, "settings/keyboardSettings.ts"), "utf8");
+  const declared = settings.match(/RIME_SCRIPT_VERSION = "([^"]+)"/)[1];
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "script.json"), "utf8"));
+  assert.equal(declared, pkg.version);
 });

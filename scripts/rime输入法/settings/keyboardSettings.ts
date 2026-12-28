@@ -7,6 +7,10 @@ export type { ChineseLayoutId, SchemePreferences } from "../contracts/preference
 
 export type KeyboardSettings = KeyboardSettingsValue;
 
+// Mirrors script.json version; a runtime test asserts they stay in sync.
+// Shown on the settings page so a stale install is observable.
+export const RIME_SCRIPT_VERSION = "0.3.79";
+
 const SETTINGS_STORAGE_KEY = "rime_input_method_settings_v1";
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
@@ -44,4 +48,11 @@ export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
     }
   } catch {}
   return false;
+}
+
+/** Keyboard-side consumption of the settings layout-switch signal. */
+export function clearPendingChineseLayout(): void {
+  const current = readKeyboardSettings();
+  if (current.pendingChineseLayout == null) return;
+  writeKeyboardSettings({ ...current, pendingChineseLayout: null });
 }

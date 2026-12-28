@@ -11,6 +11,7 @@ import {
 import {
   readKeyboardSettings,
   writeKeyboardSettings,
+  RIME_SCRIPT_VERSION,
   type ChineseLayoutId,
   type KeyboardSettings,
   type SchemePreferences
@@ -111,7 +112,15 @@ export function SettingsHomePage() {
 
     const before = readKeyboardSettings();
     const nextSchemes: SchemePreferences = { ...before.schemes, [layout]: target.id };
-    const next: KeyboardSettings = { ...before, chineseLayout: layout, schemes: nextSchemes };
+    const next: KeyboardSettings = {
+      ...before,
+      chineseLayout: layout,
+      // Signal the keyboard to adopt this layout in Chinese mode on next
+      // summon, even if its component/process was never recreated and
+      // even if ascii/English mode was persisted.
+      pendingChineseLayout: before.chineseLayout !== layout ? layout : before.pendingChineseLayout,
+      schemes: nextSchemes
+    };
     if (!writeKeyboardSettings(next)) {
       setSchemeStatus("保存输入法设置失败。");
       return;
@@ -185,7 +194,7 @@ export function SettingsHomePage() {
         <NavigationLink title="常用语" destination={<CommonPhrasesSettingsPage />} />
       </Section>
 
-      <Section header={<Text>其他</Text>}>
+      <Section header={<Text>其他</Text>} footer={<Text>版本 {RIME_SCRIPT_VERSION}</Text>}>
         <NavigationLink title="功能指令" destination={<FunctionInstructionsPage />} />
         <NavigationLink title="性能诊断" destination={<StartupDiagnosticsPage />} />
         <Button title={deploying ? "正在部署 Rime…" : "部署 Rime"} disabled={deploying}

@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.78",
+  "version": "0.3.79",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Ascii mode revalidated at startup and on idle publish so a scheme-side reset cannot pin layout to QWERTY via the ascii cache.",
+  "description": "Settings layout switch is adopted on next keyboard summon via a pending-layout signal (onAppear/render/poll), forcing Chinese mode so persisted ascii cannot pin QWERTY; candidate/T9 stores survive layout switches.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

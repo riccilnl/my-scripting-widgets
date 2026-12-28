@@ -15,6 +15,7 @@ import type { KeyDefinition } from "./contracts/key";
 import type { ChineseLayoutId, KeyboardRuntimeSettings } from "./contracts/preferences";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
+import { clearPendingChineseLayout } from "./settings/keyboardSettings";
 import { hostInputKind, hostReturnKey } from "./keyboard/runtime/HostInputTraits";
 import { recordClipboardText } from "./keyboard/runtime/AuxiliaryStorage";
 import { FROZEN_NUMERIC_SYMBOLS } from "./layout/numeric";
@@ -190,12 +191,49 @@ function KeyboardRoot(props: {
   const expandedLoadLimitRef = useRef(EXPANDED_CANDIDATE_BATCH);
   const expandedLoadTriggerCountRef = useRef(-1);
 
-  useEffect(() => {
-    const latestLayout = readKeyboardRuntimeSettings().chineseLayout;
-    if (latestLayout !== chineseLayoutRef.current && !engineRef.current?.hasComposition()) {
-      keyElementCacheRef.current.clear();
-      setChineseLayout(latestLayout);
+  // A settings layout switch must take effect on the next summon even when
+  // iOS keeps this component (and process) alive: same input-field type
+  // means hostKind/compositionActive never change, so an effect keyed on
+  // them never re-reads settings. Adoption is therefore driven by every
+  // signal that can fire on summon -- onAppear, any render (throttled),
+  // host-kind change -- plus a 1s poll as the final net. Adopting a
+  // settings switch also forces Chinese mode: the persisted ascii/English
+  // state would otherwise pin effectiveLayout to qwerty and the switch
+  // would look like it never happened.
+  const forceChineseRef = useRef(false);
+  const lastLayoutSyncRef = useRef(0);
+
+  function syncLayoutFromSettings() {
+    if (engineRef.current?.hasComposition()) return;
+    const settings = readKeyboardRuntimeSettings();
+    const pending = settings.pendingChineseLayout;
+    const target = pending ?? settings.chineseLayout;
+    if (!pending && target === chineseLayoutRef.current) return;
+    if (pending) clearPendingChineseLayout();
+    forceChineseRef.current = true;
+    keyElementCacheRef.current.clear();
+    rimeAsciiModeRef.current = false;
+    setAsciiMode(false);
+    if (target !== chineseLayoutRef.current) setChineseLayout(target);
+    else if (engineRef.current) {
+      forceChineseRef.current = false;
+      engineRef.current.setAsciiMode(false);
     }
+  }
+
+  const layoutSyncNow = Date.now();
+  if (layoutSyncNow - lastLayoutSyncRef.current > 500) {
+    lastLayoutSyncRef.current = layoutSyncNow;
+    syncLayoutFromSettings();
+  }
+
+  useEffect(() => {
+    const timer = setInterval(syncLayoutFromSettings, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    syncLayoutFromSettings();
     if (appliedHostKindRef.current === hostKind || compositionActive || engineRef.current?.hasComposition()) return;
     appliedHostKindRef.current = hostKind;
     const nextAscii = hostKind === "ascii";
@@ -217,6 +255,7 @@ function KeyboardRoot(props: {
   }
   useEffect(() => {
     let disposed = false;
+    setError(null);
     const startupTrace = props.startupTrace;
     startupTrace?.mark("ui.effect.begin");
     clearKeyboardActionQueue();
@@ -239,6 +278,10 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
+        if (forceChineseRef.current) {
+          forceChineseRef.current = false;
+          engine.setAsciiMode(false);
+        }
         rimeAsciiModeRef.current = engine.refreshAsciiMode();
         setAsciiMode(rimeAsciiModeRef.current);
         setReady(true);
@@ -263,8 +306,10 @@ function KeyboardRoot(props: {
       controllerRef.current = null;
       touchDiagnosticsRef.current = null;
       t9ProbeDiagnostics?.flush();
-      candidateStore.dispose();
-      t9PinyinStore.dispose();
+      // candidateStore/t9PinyinStore are component-lifetime (refs are never
+      // recreated); disposing them here would permanently kill the
+      // candidate bar and T9 column after a layout switch, because this
+      // cleanup also runs when chineseLayout changes, not only on unmount.
       try { engineRef.current?.close(); } catch {}
       engineRef.current = null;
       try { CustomKeyboard.unmarkText(); } catch {}
@@ -1129,6 +1174,7 @@ function KeyboardRoot(props: {
         return (
           <ZStack
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
+            onAppear={syncLayoutFromSettings}
           >
             <VStack
               frame={{ width, height: totalHeight }}

@@ -495,6 +495,11 @@ export class RimeEngine {
     return this.asciiCache;
   }
 
+  setAsciiMode(value: boolean): void {
+    this.session.setOption("ascii_mode", value);
+    this.asciiCache = value;
+  }
+
   /** Bypass the ascii cache; used on explicit language-key presses. */
   refreshAsciiMode(): boolean {
     this.asciiCache = Boolean(this.session.getOption("ascii_mode"));
