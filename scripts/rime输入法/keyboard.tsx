@@ -286,7 +286,8 @@ function KeyboardRoot(props: {
     // transition out of composition always publish in full, and processKey
     // order is untouched, so no input is lost or reordered.
     if (finalStep && !snapshot.commit && snapshot.context?.preedit &&
-        !candidateExpanded && keyboardActionBacklog() > 0) {
+        !candidateExpanded && keyboardActionBacklog() > 0 &&
+        engineRef.current?.asciiMode === rimeAsciiModeRef.current) {
       compositionActiveRef.current = true;
       return;
     }
@@ -405,7 +406,11 @@ function KeyboardRoot(props: {
       hostAsciiRef.current = false;
       setHostAscii(false);
       setSurfaceLayer("main");
-      if (!engineRef.current?.asciiMode) {
+      if (!engineRef.current?.refreshAsciiMode()) {
+        if (rimeAsciiModeRef.current) {
+          rimeAsciiModeRef.current = false;
+          setAsciiMode(false);
+        }
         shiftedRef.current = false;
         capsLockedRef.current = false;
         lastShiftTapRef.current = 0;

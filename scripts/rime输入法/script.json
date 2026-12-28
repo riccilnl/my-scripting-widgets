@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.75",
+  "version": "0.3.76",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Medium-risk perf batch: T9 menu prepare 96->24 (label set preserved via canonical fallback, ordering may differ), publish coalescing under action backlog (commits always publish), cached key elements with stable callbacks.",
+  "description": "Fix layout stuck on QWERTY after language toggle: publish coalescing never skips ascii state sync, language-key path revalidates ascii mode bypassing cache.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {
