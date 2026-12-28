@@ -90,3 +90,8 @@ export function clearKeyboardActionQueue() {
   draining = false;
   resetConsumed();
 }
+
+/** Actions still waiting behind the one currently executing. */
+export function keyboardActionBacklog() {
+  return pendingCount();
+}

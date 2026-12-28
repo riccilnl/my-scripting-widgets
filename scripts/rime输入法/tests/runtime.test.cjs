@@ -1749,3 +1749,19 @@ test("host marked text writes are deduplicated by text and cursor", () => {
   applyRimeHostText(base);
   assert.equal(calls.filter((c) => c[0] === "set" && c[1] === "wo").length, 2);
 });
+
+test("publish coalesces under backlog; key elements are cached with full deps", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const rootSource = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+  const queue = fs.readFileSync(path.join(root, "keyboard/input/actionQueue.ts"), "utf8");
+  assert.match(queue, /export function keyboardActionBacklog/);
+  // Coalescing only skips intermediate composition visuals: commits and
+  // composition exit always publish in full.
+  assert.match(rootSource,
+    /finalStep && !snapshot\.commit && snapshot\.context\?\.preedit &&\s*!candidateExpanded && keyboardActionBacklog\(\) > 0/);
+  assert.match(rootSource, /keyElementCacheRef\.current\.get\(definition\.id\)/);
+  assert.match(rootSource, /onCommand=\{stableExecuteKeyCommand\}/);
+  const bridge = fs.readFileSync(path.join(root, "core/rime/T9BridgeAsset.ts"), "utf8");
+  assert.match(bridge, /local kMenuPrepareLimit = 24/);
+});
