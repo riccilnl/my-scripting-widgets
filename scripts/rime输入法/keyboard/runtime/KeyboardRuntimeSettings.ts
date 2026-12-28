@@ -1,13 +1,16 @@
 import {
+  defaultKeyboardSettingsValue,
   resolveT9CustomKeyCommandValue,
   type KeyboardRuntimeSettings
 } from "../../contracts/preferences";
-import { readKeyboardSettings } from "../../settings/keyboardSettings";
+import { readKeyboardSettingsSnapshot } from "../../settings/keyboardSettings";
 
 /** Keyboard-only projection of the single normalized settings source. */
-export function readKeyboardRuntimeSettings(): KeyboardRuntimeSettings {
-  const settings = readKeyboardSettings();
+export function readKeyboardRuntimeSettings(): KeyboardRuntimeSettings & { revision: number } {
+  const snapshot = readKeyboardSettingsSnapshot();
+  const settings = snapshot?.settings ?? defaultKeyboardSettingsValue();
   return {
+    revision: snapshot?.revision ?? 0,
     skinId: settings.skinId,
     chineseLayout: settings.chineseLayout,
     schemes: { ...settings.schemes },

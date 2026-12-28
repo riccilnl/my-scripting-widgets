@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.87",
+  "version": "0.3.88",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Clean 0.3.73 baseline plus one fix: layout choice is saved first and never rolled back when scheme enabling fails. Storage unchanged from baseline.",
+  "description": "Refresh the Chinese layout and active Rime scheme on keyboard appearance and input focus changes. Preserve unfinished composition.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

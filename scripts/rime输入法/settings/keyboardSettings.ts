@@ -32,30 +32,77 @@ function readRawSettings(storage: any, options?: unknown): unknown {
   return value;
 }
 
-export function readKeyboardSettings(): KeyboardSettings {
+// Storage is the full settings store. The keyboard extension may still see an
+// older snapshot on resume. Share only the selected layout and active scheme.
+let lastRevision = 0;
+
+function selectionPath(fm: any): string | null {
+  const root = fm?.appGroupDocumentsDirectory;
+  return root ? root + "/rime_input_method_layout_v1.json" : null;
+}
+
+function readSelection() {
+  try {
+    const fm = (globalThis as any).FileManager;
+    const path = selectionPath(fm);
+    if (!path) return null;
+    const item = JSON.parse(fm.readAsStringSync(path, "utf-8"));
+    if (Number.isSafeInteger(item?.revision) && item.revision > 0 &&
+        (item.layout === "t9" || item.layout === "qwerty") &&
+        typeof item.schema === "string" && item.schema.length > 0) return item;
+  } catch {}
+  return null;
+}
+
+export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; revision: number } | null {
   const storage = storageApi();
-  if (!storage) return defaultKeyboardSettingsValue();
-  for (const options of [SHARED_STORAGE_OPTIONS, undefined] as const) {
-    try {
-      const raw = readRawSettings(storage, options);
-      if (raw != null) return normalizeKeyboardSettingsValue(raw);
-    } catch {}
+  let raw: any = null;
+  if (storage) {
+    for (const options of [SHARED_STORAGE_OPTIONS, undefined] as const) {
+      try {
+        const value = readRawSettings(storage, options);
+        if (value && typeof value === "object") { raw = value; break; }
+      } catch {}
+    }
   }
-  return defaultKeyboardSettingsValue();
+  const selection = readSelection();
+  if (!raw && !selection) return null;
+  const settings = raw ? normalizeKeyboardSettingsValue(raw) : defaultKeyboardSettingsValue();
+  let revision = Number.isSafeInteger(raw?.layoutRevision) ? raw.layoutRevision : 0;
+  if (selection && selection.revision > revision) {
+    settings.chineseLayout = selection.layout;
+    settings.schemes[settings.chineseLayout] = selection.schema;
+    revision = selection.revision;
+  }
+  lastRevision = Math.max(lastRevision, revision);
+  return { settings, revision };
+}
+
+export function readKeyboardSettings(): KeyboardSettings {
+  return readKeyboardSettingsSnapshot()?.settings ?? defaultKeyboardSettingsValue();
 }
 
 export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
   const storage = storageApi();
   if (!storage) return false;
   const normalized = normalizeKeyboardSettingsValue(settings);
+  const revision = Math.max(Date.now(), lastRevision + 1);
+  const value = { ...normalized, layoutRevision: revision };
   try {
     if (typeof storage.set === "function") {
-      return storage.set(SETTINGS_STORAGE_KEY, normalized, SHARED_STORAGE_OPTIONS) !== false;
-    }
-    if (typeof storage.setString === "function") {
-      storage.setString(SETTINGS_STORAGE_KEY, JSON.stringify(normalized), SHARED_STORAGE_OPTIONS);
-      return true;
-    }
-  } catch {}
-  return false;
+      if (storage.set(SETTINGS_STORAGE_KEY, value, SHARED_STORAGE_OPTIONS) === false) return false;
+    } else if (typeof storage.setString === "function") {
+      storage.setString(SETTINGS_STORAGE_KEY, JSON.stringify(value), SHARED_STORAGE_OPTIONS);
+    } else return false;
+  } catch { return false; }
+
+  lastRevision = revision;
+  try {
+    const fm = (globalThis as any).FileManager;
+    const path = selectionPath(fm);
+    const layout = normalized.chineseLayout;
+    const schema = normalized.schemes[layout];
+    if (path && schema) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema }));
+  } catch {} // The saved settings remain usable without file access.
+  return true;
 }

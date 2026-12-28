@@ -1723,3 +1723,127 @@ test("layout choice is saved first and never rolled back", () => {
   assert.doesNotMatch(page, /writeKeyboardSettings\(before\)/);
   assert.match(page, /已保存：/);
 });
+
+function layoutStorageFixture() {
+  const disk = new Map();
+  let stored = null, refuse = false, denyFile = false;
+  const api = load("settings/keyboardSettings.ts", [
+    "readKeyboardSettings", "readKeyboardSettingsSnapshot", "writeKeyboardSettings"
+  ], {
+    defaultKeyboardSettingsValue: () => ({ chineseLayout: "t9", schemes: { t9: "wanxiang_t9", qwerty: "" } }),
+    normalizeKeyboardSettingsValue: x => JSON.parse(JSON.stringify(x)),
+    Storage: {
+      get: (_, opts) => opts?.shared ? stored : null,
+      set: (_, value, opts) => {
+        if (refuse || !opts?.shared) return false;
+        stored = value;
+        return true;
+      }
+    },
+    FileManager: {
+      appGroupDocumentsDirectory: "/shared",
+      readAsStringSync: p => { if (denyFile) throw Error("blocked"); return disk.get(p); },
+      writeAsStringSync: (p, value) => { if (denyFile) throw Error("blocked"); disk.set(p, value); }
+    }
+  });
+  return { ...api, disk, get: () => stored, restore: x => { stored = x; },
+    refuse: () => { refuse = true; }, blockFile: () => { denyFile = true; } };
+}
+
+test("a stale extension snapshot picks up the selected Chinese layout and its scheme in both directions", () => {
+  const f = layoutStorageFixture();
+  const q = { chineseLayout: "qwerty", schemes: { t9: "wanxiang_t9", qwerty: "wanxiang" }, custom: "private" };
+  assert.equal(f.writeKeyboardSettings(q), true);
+  const old = f.get();
+  assert.equal(f.writeKeyboardSettings({ ...q, chineseLayout: "t9" }), true);
+  const t9 = f.get();
+  f.restore(old);
+  assert.equal(f.readKeyboardSettings().chineseLayout, "t9");
+  assert.equal(f.writeKeyboardSettings({ ...q, schemes: { ...q.schemes, qwerty: "wanxiang_lite" } }), true);
+  f.restore(t9);
+  const fresh = f.readKeyboardSettings();
+  assert.equal(fresh.chineseLayout, "qwerty");
+  assert.equal(fresh.schemes.qwerty, "wanxiang_lite");
+  assert.equal(f.disk.size, 1);
+  assert.ok(![...f.disk.values()][0].includes("private"));
+  f.refuse();
+  assert.equal(f.writeKeyboardSettings({ ...q, chineseLayout: "t9" }), false);
+  assert.equal(f.readKeyboardSettings().chineseLayout, "qwerty");
+});
+
+test("corrupt or inaccessible layout file cannot override a successful Storage save", () => {
+  const f = layoutStorageFixture();
+  assert.equal(f.readKeyboardSettingsSnapshot(), null);
+  const q = { chineseLayout: "qwerty", schemes: { t9: "wanxiang_t9", qwerty: "wanxiang" } };
+  f.restore({ __rime_script_storage_v1__: true, v: q });
+  assert.equal(f.readKeyboardSettings().chineseLayout, "qwerty");
+  assert.ok(f.writeKeyboardSettings(q));
+  const [path, oldFile] = [...f.disk][0];
+  f.disk.set(path, "{");
+  assert.equal(f.readKeyboardSettings().chineseLayout, "qwerty");
+  assert.ok(f.writeKeyboardSettings({ ...q, chineseLayout: "t9" }));
+  f.disk.set(path, oldFile);
+  assert.equal(f.readKeyboardSettings().chineseLayout, "t9");
+  f.blockFile();
+  assert.ok(f.writeKeyboardSettings(q));
+  assert.equal(f.readKeyboardSettings().chineseLayout, "qwerty");
+  assert.ok(f.writeKeyboardSettings({ ...q, chineseLayout: "t9" }));
+  assert.equal(f.readKeyboardSettings().chineseLayout, "t9");
+});
+
+test("reused keyboard refreshes on appearance or resume, defers composition and rejects stale reads", () => {
+  const { createLayoutSync } = load("keyboard/runtime/LayoutSync.ts", ["createLayoutSync"]);
+  const q = { chineseLayout: "qwerty", preferredSchemaId: "wanxiang", revision: 1 };
+  const t = { chineseLayout: "t9", preferredSchemaId: "wanxiang_t9", revision: 2 };
+  let value = q, reads = 0, composing = false, time = 1000;
+  const changes = [];
+  const sync = createLayoutSync(q, () => { reads++; return value; }, () => composing,
+    next => changes.push(next), () => time);
+  sync.appear();
+  for (let i = 0; i < 50; i++) { time += 100; sync.hostEvent(); }
+  assert.equal(reads, 1);
+  value = t;
+  sync.appear();
+  sync.appear();
+  assert.deepEqual(changes, [t]);
+  value = q;
+  sync.appear();
+  assert.deepEqual(changes, [t]);
+  composing = true;
+  value = { ...q, revision: 3 };
+  time += 3000;
+  sync.hostEvent();
+  assert.equal(changes.length, 1);
+  value = { ...q, preferredSchemaId: "wanxiang_lite", revision: 4 };
+  composing = false;
+  sync.idle();
+  assert.deepEqual(changes, [t, value]);
+  value = { ...q, revision: 5 };
+  sync.appear();
+  assert.equal(changes.length, 3);
+  value = null;
+  sync.appear();
+  assert.equal(changes.length, 3);
+});
+
+test("a pending switch survives an old resume callback but is cancelled by a newer reversal", () => {
+  const { createLayoutSync } = load("keyboard/runtime/LayoutSync.ts", ["createLayoutSync"]);
+  const q = { chineseLayout: "qwerty", preferredSchemaId: "wanxiang", revision: 1 };
+  const t = { chineseLayout: "t9", preferredSchemaId: "wanxiang_t9", revision: 2 };
+  let saved = t, busy = true;
+  const changes = [];
+  const sync = createLayoutSync(q, () => saved, () => busy, x => changes.push(x));
+  sync.appear();
+  saved = q;
+  busy = false;
+  sync.idle();
+  assert.deepEqual(changes, [t]);
+  busy = true;
+  saved = { ...q, revision: 3 };
+  sync.appear();
+  saved = { ...t, revision: 4 };
+  sync.appear();
+  busy = false;
+  sync.idle();
+  assert.deepEqual(changes, [t]);
+});

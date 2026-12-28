@@ -12,7 +12,8 @@ import {
 } from "scripting";
 import type { KeyboardCommand, SurfaceLayerId } from "./contracts/action";
 import type { KeyDefinition } from "./contracts/key";
-import type { ChineseLayoutId, KeyboardRuntimeSettings } from "./contracts/preferences";
+import { createLayoutSync, type LayoutSelection } from "./keyboard/runtime/LayoutSync";
+import { readKeyboardSettingsSnapshot } from "./settings/keyboardSettings";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
 import { hostInputKind, hostReturnKey } from "./keyboard/runtime/HostInputTraits";
@@ -87,7 +88,7 @@ function keyboardBackgroundStyle(style: SkinShapeStyle): SkinShapeStyle {
 }
 
 function KeyboardRoot(props: {
-  initialSettings: KeyboardRuntimeSettings;
+  initialSettings: ReturnType<typeof readKeyboardRuntimeSettings>;
   layout: ResolvedKeyboardLayout;
   skin: KeyboardSkin;
   startupTrace: StartupTrace | null;
@@ -121,7 +122,11 @@ function KeyboardRoot(props: {
 
   const initialSettings = props.initialSettings;
   const showToolbar = initialSettings.showToolbar;
-  const chineseLayoutRef = useRef<ChineseLayoutId>(initialSettings.chineseLayout);
+  const [selection, setSelection] = useState<LayoutSelection>(() => ({
+    chineseLayout: initialSettings.chineseLayout,
+    preferredSchemaId: initialSettings.schemes[initialSettings.chineseLayout],
+    revision: initialSettings.revision
+  }));
   const keyFacePreferences = initialSettings.keyFacePreferences;
   const actionPreferences = initialSettings.actionPreferences;
   const hapticsEnabled = initialSettings.hapticsEnabled;
@@ -161,7 +166,7 @@ function KeyboardRoot(props: {
   const capsLockedRef = useRef(false);
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
-  const effectiveLayout = asciiMode ? "qwerty" : chineseLayoutRef.current;
+  const effectiveLayout = asciiMode ? "qwerty" : selection.chineseLayout;
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
@@ -193,17 +198,63 @@ function KeyboardRoot(props: {
     setCapsLocked(false);
   }, [hostKind, compositionActive]);
 
+  const syncRef = useRef<ReturnType<typeof createLayoutSync> | null>(null);
+  if (!syncRef.current) {
+    syncRef.current = createLayoutSync(selection, () => {
+      const snapshot = readKeyboardSettingsSnapshot();
+      if (!snapshot) return null;
+      const { chineseLayout, schemes } = snapshot.settings;
+      return { chineseLayout, preferredSchemaId: schemes[chineseLayout], revision: snapshot.revision };
+    }, () => compositionActiveRef.current || Boolean(engineRef.current?.hasComposition()), setSelection);
+  }
+  const sync = syncRef.current;
+  useEffect(() => {
+    CustomKeyboard.addListener("textDidChange", sync.hostEvent);
+    CustomKeyboard.addListener("selectionDidChange", sync.hostEvent);
+    return () => {
+      CustomKeyboard.removeListener("textDidChange", sync.hostEvent);
+      CustomKeyboard.removeListener("selectionDidChange", sync.hostEvent);
+    };
+  }, []);
+
+  // Stores and the edit controller live for the view, across Rime sessions.
+  useEffect(() => () => {
+    candidateStore.dispose();
+    t9PinyinStore.dispose();
+    editController.dispose();
+    disposeKeyboardHaptics();
+  }, []);
+
+  const firstSession = useRef(true);
   if (startupRenderMarked.current === "started") {
     props.startupTrace?.mark("ui.root.hooksReady");
     startupRenderMarked.current = "done";
   }
   useEffect(() => {
     let disposed = false;
-    const startupTrace = props.startupTrace;
+    const { chineseLayout, preferredSchemaId } = selection;
+    const startupTrace = firstSession.current ? props.startupTrace : createStartupTrace();
+    startupTrace?.setLayout(chineseLayout);
     startupTrace?.mark("ui.effect.begin");
     clearKeyboardActionQueue();
-    const chineseLayout = chineseLayoutRef.current;
-    const preferredSchemaId = initialSettings.schemes[chineseLayout];
+    if (!firstSession.current) {
+      rimeFailedRef.current = false;
+      lastT9ActiveRef.current = false;
+      setError(null);
+      setReady(false);
+      setAsciiMode(false);
+      setSurfaceLayer(appliedHostKindRef.current === "numeric" ? "numeric" : "main");
+      setAuxiliarySurface(null);
+      resetExpandedCandidates();
+      candidateActionCountRef.current = 0;
+      setCandidateActionCount(0);
+      candidateStore.publish([], 0);
+      t9PinyinStore.publish({
+        options: [], selected: [], partial: "", compositionActive: false,
+        canUndo: false, revision: candidateStore.getSnapshot().revision
+      });
+    }
+    firstSession.current = false;
     const t9ProbeDiagnostics = chineseLayout === "t9" ? createT9ProbeDiagnostics() : null;
     touchDiagnosticsRef.current = t9ProbeDiagnostics;
 
@@ -244,17 +295,15 @@ function KeyboardRoot(props: {
       controllerRef.current = null;
       touchDiagnosticsRef.current = null;
       t9ProbeDiagnostics?.flush();
-      candidateStore.dispose();
-      t9PinyinStore.dispose();
       try { engineRef.current?.close(); } catch {}
       engineRef.current = null;
-      try { CustomKeyboard.unmarkText(); } catch {}
-      markedTextActiveRef.current = false;
-      editController.dispose();
+      if (markedTextActiveRef.current) {
+        try { CustomKeyboard.unmarkText(); } catch {}
+        markedTextActiveRef.current = false;
+      }
       clearKeyboardActionQueue();
-      disposeKeyboardHaptics();
     };
-  }, []);
+  }, [selection]);
 
 
   function openAuxiliarySurface(surface: AuxiliarySurfaceId) {
@@ -339,6 +388,7 @@ function KeyboardRoot(props: {
       });
     }
     if (finalStep && engine) setAsciiMode(engineAscii);
+    if (finalStep && !nextPreedit) sync.idle();
   }
 
   function dispatch(command: KeyboardCommand) {
@@ -1051,6 +1101,7 @@ function KeyboardRoot(props: {
         const totalHeight = layout.requestedHeight;
         return (
           <ZStack
+            onAppear={sync.appear}
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
           >
             <VStack
