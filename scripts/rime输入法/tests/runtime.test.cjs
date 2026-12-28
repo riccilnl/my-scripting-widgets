@@ -1021,7 +1021,8 @@ function runtimeFixture(overrides = {}) {
         resolveSchemaForChineseLayout: () => ({ id: "wanxiang", name: "万象" }),
         describeSchemes: () => "wanxiang",
         listInstalledRimeSchemes: async () => [],
-        prepareT9BridgeRuntime: async () => ({ ready: true, changed: false })
+        prepareT9BridgeRuntime: async () => ({ ready: true, changed: false }),
+        prepareCorrectionRuntime: async () => ({ ready: true, changed: false })
       });
   return {
     stats, RimeRuntimeCancelled, prepareKeyboardRimeRuntime,
@@ -1637,4 +1638,39 @@ test("old bridge answering ready without capability is not cached as capable", (
   // bridge publishes v1, the next check sees it without a schema switch.
   props.set("t9_bridge_batch_capability", "v1");
   assert.equal(engine.supportsT9ConstraintUndo(), true);
+});
+
+test("correction registration patches custom.yaml once and preserves existing patch entries", () => {
+  const { ensureCorrectionRegistration } = load(
+    "core/rime/CorrectionRuntime.ts",
+    ["ensureCorrectionRegistration"],
+    { Path: { join: (...parts) => parts.join("/"), dirname: (p) => p.split("/").slice(0, -1).join("/") },
+      TYPO_CORRECTOR_LUA: "-- test asset" }
+  );
+  const empty = ensureCorrectionRegistration("");
+  assert.equal(empty.changed, true);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n$/);
+  const again = ensureCorrectionRegistration(empty.text);
+  assert.equal(again.changed, false);
+  assert.equal(again.text, empty.text);
+  const existing = ensureCorrectionRegistration(
+    "patch:\n  \"engine/translators/@before 0\": lua_translator@*other\n  translator/enable_correction: true\n"
+  );
+  assert.equal(existing.changed, true);
+  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector/);
+  assert.match(existing.text, /translator\/enable_correction: true/);
+  assert.throws(
+    () => ensureCorrectionRegistration("patch: { translator/enable_correction: true }\n"),
+    /行内 patch/
+  );
+});
+
+test("correction runtime is fail-open and wired only for qwerty layout", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const runtime = fs.readFileSync(path.join(root, "core/rime/CorrectionRuntime.ts"), "utf8");
+  assert.match(runtime, /catch \{[\s\S]*ready: false, changed: false/);
+  const coordinator = fs.readFileSync(
+    path.join(root, "keyboard/runtime/RimeRuntimeCoordinator.ts"), "utf8");
+  assert.match(coordinator, /chineseLayout === "qwerty"[\s\S]*prepareCorrectionRuntime/);
 });

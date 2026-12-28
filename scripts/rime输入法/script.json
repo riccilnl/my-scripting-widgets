@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.70",
+  "version": "0.3.71",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Review fix for 0.3.69: bridge capability cache now verifies the published v1 property instead of assuming it after a successful probe, and negative capability reads are never cached. Restores store dispose/subscriber/idle-publish test assertions.",
+  "description": "26-key typo correction: Lua translator offers adjacent-key/transposition/missing/extra-letter corrections (e.g. eu -> ru, zhognguo -> zhongguo) only when the spelling cannot be a valid in-progress pinyin; exact candidates are never displaced and installation is fail-open.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

@@ -1,0 +1,81 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const vm = require("node:vm");
+const { spawnSync } = require("node:child_process");
+const { stripTypeScriptTypes } = require("node:module");
+
+const root = path.join(__dirname, "..");
+
+function load(relative, exportsList, overrides = {}) {
+  let code = fs.readFileSync(path.join(root, relative), "utf8");
+  code = code.replace(/^import\b[\s\S]*?;\s*/gm, "");
+  code = stripTypeScriptTypes(code, { mode: "transform" });
+  code = code.replace(/\bexport\s+(?=(?:async\s+)?(?:class|function|const|let|var)\b)/g, "");
+  const scope = vm.createContext({
+    console, Promise, Intl, Date, Math, Set, Map, Uint8Array,
+    setTimeout, clearTimeout, ...overrides
+  });
+  const statement = "\nglobalThis.__exports = {" + exportsList.join(",") + "};";
+  vm.runInContext(code + statement, scope, { filename: relative, timeout: 1000 });
+  return scope.__exports;
+}
+
+test("production typo-correction Lua: trigger, ranking and guard simulation", () => {
+  const original = fs.readFileSync(path.join(root, "core/rime/CorrectionAsset.ts"), "utf8");
+  const embeddedLua = /^export const TYPO_CORRECTOR_LUA = `([\s\S]*?)`;\s*$/m.exec(original);
+  assert.ok(embeddedLua, "must extract exactly the production Lua source");
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rime-correction-"));
+  try {
+    const correctorPath = path.join(temp, "typo_corrector.lua");
+    fs.writeFileSync(correctorPath, embeddedLua[1]);
+    const result = spawnSync("luajit", [
+      path.join(__dirname, "correction_simulation.lua"), correctorPath
+    ], { encoding: "utf8", timeout: 15000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, (result.stdout || "") + (result.stderr || ""));
+    assert.match(result.stdout, /^CORRECTION_SIM_PASS assertions=\d+/m);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("correction registration patches custom.yaml once and preserves existing patch entries", () => {
+  const { ensureCorrectionRegistration } = load(
+    "core/rime/CorrectionRuntime.ts",
+    ["ensureCorrectionRegistration"],
+    { Path: { join: (...parts) => parts.join("/"), dirname: (p) => p.split("/").slice(0, -1).join("/") },
+      TYPO_CORRECTOR_LUA: "-- test asset" }
+  );
+
+  const empty = ensureCorrectionRegistration("");
+  assert.equal(empty.changed, true);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n$/);
+
+  const again = ensureCorrectionRegistration(empty.text);
+  assert.equal(again.changed, false);
+  assert.equal(again.text, empty.text);
+
+  const existing = ensureCorrectionRegistration(
+    "patch:\n  \"engine/translators/@before 0\": lua_translator@*other\n  translator/enable_correction: true\n"
+  );
+  assert.equal(existing.changed, true);
+  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector/);
+  assert.match(existing.text, /translator\/enable_correction: true/);
+
+  assert.throws(
+    () => ensureCorrectionRegistration("patch: { translator/enable_correction: true }\n"),
+    /行内 patch/
+  );
+});
+
+test("correction runtime is fail-open and wired only for qwerty layout", () => {
+  const runtime = fs.readFileSync(path.join(root, "core/rime/CorrectionRuntime.ts"), "utf8");
+  assert.match(runtime, /catch \{[\s\S]*ready: false, changed: false/);
+  const coordinator = fs.readFileSync(
+    path.join(root, "keyboard/runtime/RimeRuntimeCoordinator.ts"), "utf8");
+  assert.match(coordinator, /chineseLayout === "qwerty"[\s\S]*prepareCorrectionRuntime/);
+});

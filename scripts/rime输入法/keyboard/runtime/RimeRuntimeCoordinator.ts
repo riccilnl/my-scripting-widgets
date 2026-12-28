@@ -7,6 +7,7 @@ import {
   resolveSchemaForChineseLayout
 } from "../../core/rime/SchemeCatalog";
 import { prepareT9BridgeRuntime } from "../../core/rime/T9BridgeRuntime";
+import { prepareCorrectionRuntime } from "../../core/rime/CorrectionRuntime";
 import type { StartupTrace } from "./StartupTrace";
 
 export type RimeRuntimeRequest = {
@@ -79,6 +80,24 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
       trace?.mark("t9.schemasAfterBridge.begin");
       runtimeSchemas = await Rime.listSchemas();
       trace?.mark("t9.schemasAfterBridge.end");
+      requireActive();
+    }
+  }
+
+  if (chineseLayout === "qwerty") {
+    // Typo correction is an enhancement: installation failure must never
+    // block the keyboard, so this path is fail-open by design.
+    trace?.mark("correction.bridge.begin");
+    const qwertySchemaIds = listRuntimeSupportedRimeSchemes(runtimeSchemas)
+      .filter((scheme) => scheme.layout === "qwerty")
+      .map((scheme) => scheme.id);
+    const correction = await prepareCorrectionRuntime(qwertySchemaIds, trace);
+    trace?.mark("correction.bridge.end");
+    requireActive();
+    if (correction.changed) {
+      trace?.mark("correction.schemasAfterBridge.begin");
+      runtimeSchemas = await Rime.listSchemas();
+      trace?.mark("correction.schemasAfterBridge.end");
       requireActive();
     }
   }
