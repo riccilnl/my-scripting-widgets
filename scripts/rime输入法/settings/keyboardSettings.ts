@@ -9,7 +9,7 @@ export type KeyboardSettings = KeyboardSettingsValue;
 
 // Mirrors script.json version; a runtime test asserts they stay in sync.
 // Shown on the settings page so a stale install is observable.
-export const RIME_SCRIPT_VERSION = "0.3.80";
+export const RIME_SCRIPT_VERSION = "0.3.81";
 
 const SETTINGS_STORAGE_KEY = "rime_input_method_settings_v1";
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;

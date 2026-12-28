@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.80",
+  "version": "0.3.81",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Layout switch fix rebuilt from 0.3.75 baseline: settings save is verified by read-back and never rolled back by scheme enabling; keyboard adopts pending layout on summon (onAppear/render/poll) forcing Chinese mode.",
+  "description": "Phrase typo correction with high decode gain ranks on the first candidate page (wofacian -> wofaxian).",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {
