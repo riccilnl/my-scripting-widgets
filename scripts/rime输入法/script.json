@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.71",
+  "version": "0.3.72",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "26-key typo correction: Lua translator offers adjacent-key/transposition/missing/extra-letter corrections (e.g. eu -> ru, zhognguo -> zhongguo) only when the spelling cannot be a valid in-progress pinyin; exact candidates are never displaced and installation is fail-open.",
+  "description": "Press-down input for letter/T9 keys: character emits on touch-down instead of touch-up (removing touch-duration lag); swipe/long-press/cancel undoes the speculative character with one backspace before running the gesture. Includes 0.3.71 typo correction.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

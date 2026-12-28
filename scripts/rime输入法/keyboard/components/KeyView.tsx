@@ -21,7 +21,11 @@ import {
   type TouchIntentResolution,
   type TouchTranslation
 } from "../input/TouchIntentMachine";
-import { commandForTouchResolution } from "../input/keyActionResolver";
+import {
+  commandForTouchResolution,
+  commandsForSpeculativeResolution,
+  speculativeTapCommand
+} from "../input/keyActionResolver";
 import {
   BACKSPACE_LONG_PRESS_DURATION,
   BACKSPACE_REPEAT_SAFETY_DURATION,
@@ -109,6 +113,8 @@ export function KeyView(props: Props) {
   const spaceDragRef = useRef<ReturnType<typeof createSpaceDragController> | null>(null);
   const backspaceRepeatRef = useRef<ReturnType<typeof createBackspaceRepeatController> | null>(null);
   const backspaceRepeatConsumedRef = useRef(false);
+  const speculativeTapRef = useRef(false);
+  const speculativeResolvedRef = useRef(false);
   const backspaceRepeatStartTimerRef = useRef<any>(null);
   const longPressTimerRef = useRef<any>(null);
   const actionsRef = useRef(definition.actions);
@@ -204,8 +210,25 @@ export function KeyView(props: Props) {
   }
 
   function emitResolution(resolution: TouchIntentResolution) {
+    if (speculativeResolvedRef.current) {
+      speculativeResolvedRef.current = false;
+      return;
+    }
+    if (speculativeTapRef.current) {
+      speculativeTapRef.current = false;
+      for (const command of commandsForSpeculativeResolution(actionsRef.current, resolution)) {
+        onCommandRef.current(command, { feedback: false });
+      }
+      return;
+    }
     const command = commandForTouchResolution(actionsRef.current, resolution);
     if (command) onCommandRef.current(command, { feedback: false });
+  }
+
+  function undoSpeculativeTap() {
+    if (!speculativeTapRef.current) return;
+    speculativeTapRef.current = false;
+    onCommandRef.current({ type: "backspace" }, { feedback: false });
   }
 
   function scheduleLongPress() {
@@ -241,6 +264,12 @@ export function KeyView(props: Props) {
         if (machine.begin()) {
           setPressedVisual(true);
           onTouchStartRef.current?.();
+          speculativeResolvedRef.current = false;
+          const speculative = speculativeTapCommand(definition);
+          if (speculative) {
+            speculativeTapRef.current = true;
+            onCommandRef.current(speculative, { feedback: false });
+          }
           activeHorizontalDragRef.current = horizontalDragRef.current;
           spaceDrag.begin();
           scheduleLongPress();
@@ -255,6 +284,7 @@ export function KeyView(props: Props) {
             clearLongPressTimer();
             clearBackspaceRepeatStartTimer();
             stopBackspaceRepeat();
+            undoSpeculativeTap();
             machine.cancel();
             if (drag.steps !== 0) activeDrag.onSteps(drag.steps);
             return;
@@ -263,6 +293,12 @@ export function KeyView(props: Props) {
 
         machine.update(translation);
         const snapshot = machine.snapshot();
+        if (speculativeTapRef.current && snapshot.state === "swipeLocked" && snapshot.lockedSwipe) {
+          // Resolve the swipe as soon as it locks: undo the speculative
+          // character and run the gesture without waiting for touch-up.
+          emitResolution({ type: "gesture", gesture: snapshot.lockedSwipe });
+          speculativeResolvedRef.current = true;
+        }
         if (snapshot.state !== "pending" || !snapshot.longPressEligible) {
           clearLongPressTimer();
         }
@@ -295,6 +331,7 @@ export function KeyView(props: Props) {
           const drag = spaceDrag.update(translation, horizontalDrag.stepSize);
           if (drag.consumed) {
             if (drag.steps !== 0) horizontalDrag.onSteps(drag.steps);
+            undoSpeculativeTap();
             setPressedVisual(false);
             machine.cancel();
             spaceDrag.reset();
@@ -313,6 +350,7 @@ export function KeyView(props: Props) {
     clearBackspaceRepeatStartTimer();
     stopBackspaceRepeat();
     backspaceRepeatConsumedRef.current = false;
+    undoSpeculativeTap();
     machineRef.current?.cancel();
     spaceDragRef.current?.reset();
     activeHorizontalDragRef.current = undefined;

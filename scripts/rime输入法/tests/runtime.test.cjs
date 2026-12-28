@@ -1674,3 +1674,44 @@ test("correction runtime is fail-open and wired only for qwerty layout", () => {
     path.join(root, "keyboard/runtime/RimeRuntimeCoordinator.ts"), "utf8");
   assert.match(coordinator, /chineseLayout === "qwerty"[\s\S]*prepareCorrectionRuntime/);
 });
+
+test("press-down speculative tap: eligibility and undo command plans", () => {
+  const { speculativeTapCommand, commandsForSpeculativeResolution } =
+    load("keyboard/input/keyActionResolver.ts",
+      ["speculativeTapCommand", "commandsForSpeculativeResolution"]);
+  const letter = {
+    semantic: { kind: "letter", text: "q" },
+    actions: { tap: { type: "character", text: "q" }, swipeUp: { type: "rimeText", text: "1" } }
+  };
+  assert.equal(JSON.stringify(speculativeTapCommand(letter)), JSON.stringify({ type: "character", text: "q" }));
+  assert.equal(speculativeTapCommand({
+    semantic: { kind: "space" }, actions: { tap: { type: "space" } }
+  }), null);
+  assert.equal(speculativeTapCommand({
+    semantic: { kind: "letter", text: "q" },
+    actions: { tap: { type: "rimeText", text: "onl" } }
+  }), null);
+  // Tap resolution: character already emitted on touch-down, emit nothing.
+  assert.equal(
+    commandsForSpeculativeResolution(letter.actions, { type: "gesture", gesture: "tap" }).length, 0);
+  // Swipe/long-press: undo speculative character, then gesture command.
+  assert.equal(
+    JSON.stringify(commandsForSpeculativeResolution(letter.actions, { type: "gesture", gesture: "swipeUp" })),
+    JSON.stringify([{ type: "backspace" }, { type: "rimeText", text: "1" }]));
+  // Consumed/cancelled touch: undo only.
+  assert.equal(
+    JSON.stringify(commandsForSpeculativeResolution(letter.actions, { type: "consumed" })),
+    JSON.stringify([{ type: "backspace" }]));
+  assert.equal(
+    JSON.stringify(commandsForSpeculativeResolution(letter.actions, { type: "none" })),
+    JSON.stringify([{ type: "backspace" }]));
+});
+
+test("KeyView emits speculative tap on touch-down and resolves swipe at lock", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const keyView = fs.readFileSync(path.join(root, "keyboard/components/KeyView.tsx"), "utf8");
+  assert.match(keyView, /machine\.begin\(\)[\s\S]*speculativeTapCommand\(definition\)/);
+  assert.match(keyView, /snapshot\.state === "swipeLocked"[\s\S]*emitResolution\(\{ type: "gesture"/);
+  assert.match(keyView, /cancelTouchWithoutCommit[\s\S]*undoSpeculativeTap\(\)/);
+});
