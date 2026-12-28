@@ -22,6 +22,10 @@ export type ApplyRimeHostTextOptions = {
  * implementations append insertText() after marked text instead of replacing it.
  * setMarkedText() has the stronger contract: it replaces the existing marked range.
  */
+// Last marked text written per host, so identical preedit/cursor rewrites
+// (highlight moves, keys that leave preedit unchanged) skip the native call.
+const lastMarkedByHost = new WeakMap<object, { text: string; cursor: number }>();
+
 export function applyRimeHostText(options: ApplyRimeHostTextOptions): boolean {
   const {
     snapshot,
@@ -35,6 +39,7 @@ export function applyRimeHostText(options: ApplyRimeHostTextOptions): boolean {
   const commit = snapshot.commit ?? "";
 
   if (commit) {
+    lastMarkedByHost.delete(host);
     if (markedTextActive) {
       // Replace the whole active marked range with the committed text, then
       // explicitly finalize it. This avoids host-specific insertText() behavior
@@ -47,11 +52,12 @@ export function applyRimeHostText(options: ApplyRimeHostTextOptions): boolean {
   }
 
   if (visiblePreedit) {
-    host.setMarkedText(
-      visiblePreedit,
-      Math.max(0, Math.min(cursor, visiblePreedit.length)),
-      0
-    );
+    const clampedCursor = Math.max(0, Math.min(cursor, visiblePreedit.length));
+    const last = lastMarkedByHost.get(host);
+    if (!last || last.text !== visiblePreedit || last.cursor !== clampedCursor) {
+      host.setMarkedText(visiblePreedit, clampedCursor, 0);
+      lastMarkedByHost.set(host, { text: visiblePreedit, cursor: clampedCursor });
+    }
     return true;
   }
 
@@ -60,6 +66,7 @@ export function applyRimeHostText(options: ApplyRimeHostTextOptions): boolean {
   if (!commit && markedTextActive) {
     host.setMarkedText("", 0, 0);
     host.unmarkText();
+    lastMarkedByHost.delete(host);
   }
 
   return false;

@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.73",
+  "version": "0.3.74",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Phrase-level typo correction for long compositions (rangeokankan -> rangwokankan) via segmentation scoring, on top of word correction and press-down input.",
+  "description": "Deterministic per-key cost cuts: same-value setState guards in publish, candidate scrollTo skipped for first candidate, marked-text write dedup, ascii/schema identity cached across composition keys (invalidated on commit/selection/toggle), phrase-correction result cache.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

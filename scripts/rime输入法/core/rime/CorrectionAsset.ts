@@ -30596,7 +30596,23 @@ local function decode(s)
   return dp_score[n], dp_text[n]
 end
 
+local phrase_cache = {}
+local phrase_cache_size = 0
+local phrase_correct_uncached
 local function phrase_correct(s)
+  local cached = phrase_cache[s]
+  if cached then return cached end
+  local result = phrase_correct_uncached(s)
+  if phrase_cache_size >= 128 then
+    phrase_cache = {}
+    phrase_cache_size = 0
+  end
+  phrase_cache[s] = result
+  phrase_cache_size = phrase_cache_size + 1
+  return result
+end
+
+phrase_correct_uncached = function(s)
   local orig_score = decode(s)
   if orig_score and orig_score / #s >= -2.0 then return {} end
   local base = orig_score or -30

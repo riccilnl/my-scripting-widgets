@@ -170,6 +170,7 @@ function KeyboardRoot(props: {
   // there is nothing to update without trusting a render closure.
   const compositionActiveRef = useRef(false);
   const candidateActionCountRef = useRef(0);
+  const rimeAsciiModeRef = useRef(false);
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -222,7 +223,8 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
-        setAsciiMode(engine.asciiMode);
+        rimeAsciiModeRef.current = engine.asciiMode;
+        setAsciiMode(rimeAsciiModeRef.current);
         setReady(true);
         startupTrace?.mark("ui.readyRequested");
         publish(engine.peek());
@@ -232,6 +234,7 @@ function KeyboardRoot(props: {
       .catch((error) => {
         if (!disposed) {
           rimeFailedRef.current = true;
+          rimeAsciiModeRef.current = true;
           setAsciiMode(true);
           setError("Rime 启动失败，已切换基础英文输入：" + ((error as Error)?.message ?? String(error)));
           startupTrace?.finish("error");
@@ -302,12 +305,18 @@ function KeyboardRoot(props: {
       candidateStore.getSnapshot().candidates.length === 0 &&
       !t9PinyinStore.getSnapshot().compositionActive);
     if (finalStep && !idleNoop) {
-      compositionActiveRef.current = Boolean(nextPreedit);
-      setCompositionActive(compositionActiveRef.current);
+      const nextCompositionActive = Boolean(nextPreedit);
+      if (compositionActiveRef.current !== nextCompositionActive) {
+        compositionActiveRef.current = nextCompositionActive;
+        setCompositionActive(nextCompositionActive);
+      }
       const nextCandidates = currentPageEntries(context);
       candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-      candidateActionCountRef.current = Math.min(3, nextCandidates.length);
-      setCandidateActionCount(candidateActionCountRef.current);
+      const nextActionCount = Math.min(3, nextCandidates.length);
+      if (candidateActionCountRef.current !== nextActionCount) {
+        candidateActionCountRef.current = nextActionCount;
+        setCandidateActionCount(nextActionCount);
+      }
 
       const active = Boolean(t9Active && nextPreedit);
       const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
@@ -338,7 +347,10 @@ function KeyboardRoot(props: {
         host: CustomKeyboard
       });
     }
-    if (finalStep && engine) setAsciiMode(engineAscii);
+    if (finalStep && engine && rimeAsciiModeRef.current !== engineAscii) {
+      rimeAsciiModeRef.current = engineAscii;
+      setAsciiMode(engineAscii);
+    }
   }
 
   function dispatch(command: KeyboardCommand) {

@@ -69,6 +69,12 @@ export class RimeEngine {
   // The private bridge keys (probe/batch/prepare/finalize) cannot switch
   // schemas, so the cache survives a whole publish transaction.
   private t9SchemaCache: boolean | null = null;
+  // ascii_mode only changes through toggleAsciiMode, selectSchema, or a
+  // scheme-internal switch, which can only ride on a commit/selection.
+  // Letter keys without a commit cannot flip it (Shift/Caps are handled in
+  // JS and never reach the session), so cache it between those events
+  // instead of paying a native getOption on every keystroke.
+  private asciiCache: boolean | null = null;
   // The deployed bridge revision cannot change inside a live session. Only
   // a verified "v1" is cached: a negative read may just mean no probe has
   // run yet in this session, and must not poison later checks.
@@ -76,6 +82,7 @@ export class RimeEngine {
 
   private invalidateSchemaCache(): void {
     this.t9SchemaCache = null;
+    this.asciiCache = null;
   }
 
   setT9ProbeObserver(observer: ((timing: T9ProbeTiming) => void) | null): void {
@@ -100,9 +107,14 @@ export class RimeEngine {
    * session.commit, so each commit has one explicit owner.
    */
   private captureMutation(): RimeSnapshot {
+    const commit = this.session.commit ?? null;
+    // A commit is the only ordinary-key path that can carry a scheme or
+    // ascii-mode switch (candidate selection, schema menu). Revalidate the
+    // cached identity after it; plain composition keys keep the cache.
+    if (commit) this.invalidateSchemaCache();
     return {
       context: this.session.context,
-      commit: this.session.commit ?? null
+      commit
     };
   }
 
@@ -112,7 +124,9 @@ export class RimeEngine {
 
   processKey(keyCode: number, modifiers?: number): RimeProcessResult {
     const consumed = Boolean(this.session.processKey(keyCode, modifiers));
-    this.invalidateSchemaCache();
+    // No per-key cache invalidation: ordinary keys cannot switch schema or
+    // ascii mode without committing, and captureMutation invalidates on
+    // commit. Selection/clear/toggle entry points invalidate explicitly.
     return {
       ...this.captureMutation(),
       consumed
@@ -470,11 +484,15 @@ export class RimeEngine {
     const current = Boolean(this.session.getOption("ascii_mode"));
     this.session.setOption("ascii_mode", !current);
     this.invalidateSchemaCache();
+    this.asciiCache = !current;
     return this.peek();
   }
 
   get asciiMode(): boolean {
-    return Boolean(this.session.getOption("ascii_mode"));
+    if (this.asciiCache === null) {
+      this.asciiCache = Boolean(this.session.getOption("ascii_mode"));
+    }
+    return this.asciiCache;
   }
 
   close() {
