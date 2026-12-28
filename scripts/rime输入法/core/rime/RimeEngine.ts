@@ -69,7 +69,9 @@ export class RimeEngine {
   // The private bridge keys (probe/batch/prepare/finalize) cannot switch
   // schemas, so the cache survives a whole publish transaction.
   private t9SchemaCache: boolean | null = null;
-  // The deployed bridge revision cannot change inside a live session.
+  // The deployed bridge revision cannot change inside a live session. Only
+  // a verified "v1" is cached: a negative read may just mean no probe has
+  // run yet in this session, and must not poison later checks.
   private t9BatchCapabilityCache: boolean | null = null;
 
   private invalidateSchemaCache(): void {
@@ -197,11 +199,9 @@ export class RimeEngine {
     const count = Math.floor(limit) - Math.max(0, Math.floor(skip));
     if (count < 1 || count > 64 || start + count > 2048 || menu.candidates.length > 64) return null;
     try {
-      if (this.t9BatchCapabilityCache === false) return null;
-      if (this.t9BatchCapabilityCache === null) {
-        this.t9BatchCapabilityCache =
-          this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1";
-        if (!this.t9BatchCapabilityCache) return null;
+      if (this.t9BatchCapabilityCache !== true) {
+        if (this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) !== "v1") return null;
+        this.t9BatchCapabilityCache = true;
       }
       this.session.setProperty(T9_BRIDGE_BATCH_RESULT, "");
       this.session.setProperty(T9_BRIDGE_BATCH_REQUEST, [base, menu.candidates.length, start, count].join(","));
@@ -359,7 +359,13 @@ export class RimeEngine {
       const consumed = Boolean(this.session.processKey(T9_BRIDGE_PROBE_KEY));
       const ready = this.session.getProperty(T9_BRIDGE_READY_PROPERTY) === "1";
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
-      if (consumed && ready) this.t9BatchCapabilityCache = true;
+      // Verify the capability the bridge actually published instead of
+      // assuming it: an older bridge can answer ready without F27/F28, and
+      // install verification relies on this distinction.
+      if (consumed && ready &&
+          this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1") {
+        this.t9BatchCapabilityCache = true;
+      }
       return consumed && ready;
     } catch {
       return false;
@@ -420,12 +426,12 @@ export class RimeEngine {
   supportsT9ConstraintUndo(): boolean {
     // F28 capability v1 is the first deployed bridge revision that guarantees F27.
     if (!this.isT9BridgeTargetSchema()) return false;
-    if (this.t9BatchCapabilityCache !== null) return this.t9BatchCapabilityCache;
+    if (this.t9BatchCapabilityCache === true) return true;
     try {
-      this.t9BatchCapabilityCache =
-        this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1";
+      if (this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) !== "v1") return false;
     } catch { return false; }
-    return this.t9BatchCapabilityCache;
+    this.t9BatchCapabilityCache = true;
+    return true;
   }
 
   undoT9Selection(): RimeProcessResult {

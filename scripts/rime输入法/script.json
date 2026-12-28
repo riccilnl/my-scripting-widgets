@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.69",
+  "version": "0.3.70",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Low-risk performance pass: T9 Lua pinyin normalization cache + plain-pinyin fast path, schema/capability caching, candidate/T9 store publish dedup, idle publish short-circuit for English/QWERTY typing, and Shift no longer snapshots Rime context. No input behavior change intended.",
+  "description": "Review fix for 0.3.69: bridge capability cache now verifies the published v1 property instead of assuming it after a successful probe, and negative capability reads are never cached. Restores store dispose/subscriber/idle-publish test assertions.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

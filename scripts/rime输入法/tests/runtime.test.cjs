@@ -548,9 +548,18 @@ test("nine-key pinyin choices are published only when displayed values change", 
   assert.equal(store.getSnapshot(), changed);
   assert.equal(updates.length, 3);
   unsubscribe();
-  store.dispose();
-  assert.equal(store.publish(snap(["late"], 3)), false);
+  assert.equal(store.publish(snap(["after-unsubscribe"], 3)), true);
   assert.equal(updates.length, 3);
+  store.dispose();
+  assert.equal(JSON.stringify(store.getSnapshot()), JSON.stringify({
+    options: [], selected: [], partial: "", compositionActive: false,
+    canUndo: false, revision: 0
+  }));
+  assert.equal(store.publish(snap(["late"], 4)), false);
+  const lateUpdates = [];
+  store.subscribe(snapshot => lateUpdates.push(snapshot));
+  assert.equal(store.publish(snap(["late"], 5)), false);
+  assert.equal(lateUpdates.length, 0);
 });
 
 test("T9 right-rail custom key shares the system color role with delete and enter", () => {
@@ -590,7 +599,7 @@ test("T9 pinyin updates repaint subscribed column without changing frozen touch 
   assert.match(subscriber, /setSnapshot\(store\.getSnapshot\(\)\)/);
   assert.match(subscriber, /return unsubscribe/);
   // When switching to ASCII mode, show punctuation rather than stale pinyin.
-  assert.match(subscriber, /snapshot=\{asciiMode/);
+  assert.match(subscriber, /snapshot=\{asciiMode\s*\? \{ options: \[\], selected: \[\], partial: "", compositionActive: false, canUndo: false, revision: snapshot\.revision \}\s*: snapshot\}/);
   assert.match(column, /compositionActive && options\.length === 0/);
   assert.match(column, /<ScrollView[\s\S]*?axes="vertical"/);
   assert.match(column, /props\.onPunctuation\?\.\(option\)/);
@@ -818,7 +827,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
   assert.match(publish, /if \(finalStep && engine\) setAsciiMode\(engineAscii\);/);
   // Idle-to-idle publishes skip store/host work entirely.
-  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&/);
+  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current && candidateActionCountRef\.current === 0 &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
 
 test("keyboard metrics cache reuses geometry and invalidates on width/layout/skin changes", () => {
@@ -1598,4 +1607,34 @@ test("T9 Lua normalization keeps a bounded cache and plain-pinyin fast path", ()
   assert.equal((asset.match(/unresolved_tail\(context, selected\)/g) || []).length >= 1, true);
   const filter = asset.slice(asset.indexOf("local function filter_func"));
   assert.equal((filter.match(/unresolved_tail\(/g) || []).length, 1);
+});
+
+test("old bridge answering ready without capability is not cached as capable", () => {
+  const props = new Map();
+  const session = {
+    schemaId: "wanxiang_t9",
+    get currentSchema() { return { id: this.schemaId }; },
+    context: { preedit: "", menu: null },
+    commit: null,
+    // Old bridge: F23 consumed and ready published, capability never set.
+    processKey() { props.set("t9_bridge_ready", "1"); return true; },
+    getProperty(name) { return props.get(name) ?? ""; },
+    setProperty(name, value) { props.set(name, value); },
+    getOption() { return false; },
+    setOption() {},
+    clearComposition() {},
+    selectSchema(id) { this.schemaId = id; return true; }
+  };
+  const { RimeEngine } = load("core/rime/RimeEngine.ts", ["RimeEngine"], {
+    T9_SCHEMA_ID: "wanxiang_t9",
+    KEY_DOWN: 1, KEY_ESCAPE: 2, KEY_PAGE_DOWN: 3, KEY_PAGE_UP: 4, KEY_UP: 5,
+    t9ProbeNow: () => 0
+  });
+  const engine = new RimeEngine(session);
+  assert.equal(engine.probeT9Bridge(), true);
+  assert.equal(engine.supportsT9ConstraintUndo(), false);
+  // A negative capability read must not poison the session: once a current
+  // bridge publishes v1, the next check sees it without a schema switch.
+  props.set("t9_bridge_batch_capability", "v1");
+  assert.equal(engine.supportsT9ConstraintUndo(), true);
 });
