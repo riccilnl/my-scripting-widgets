@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.77",
+  "version": "0.3.78",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Fix settings layout switch not taking effect: chinese layout is state re-read from settings on host-field change and adopted from fresh present() props; runtime re-prepares per layout.",
+  "description": "Ascii mode revalidated at startup and on idle publish so a scheme-side reset cannot pin layout to QWERTY via the ascii cache.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

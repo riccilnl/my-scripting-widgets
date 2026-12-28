@@ -239,7 +239,7 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
-        rimeAsciiModeRef.current = engine.asciiMode;
+        rimeAsciiModeRef.current = engine.refreshAsciiMode();
         setAsciiMode(rimeAsciiModeRef.current);
         setReady(true);
         startupTrace?.mark("ui.readyRequested");
@@ -310,7 +310,9 @@ function KeyboardRoot(props: {
     const engine = engineRef.current;
     // One ascii sample per publish: the F23 probe cannot change ascii mode,
     // so the same value drives T9 activation and the root state sync below.
-    const engineAscii = engine ? engine.asciiMode : false;
+    const engineAscii = engine
+      ? (snapshot.context?.preedit ? engine.asciiMode : engine.refreshAsciiMode())
+      : false;
     const t9Active = Boolean(engine && !hostAsciiRef.current && !engineAscii && engine.isT9BridgeTargetSchema());
     // F23 may reconcile constraints and refresh Rime's menu. Publish only
     // the final context, preserving the commit already drained by the mutation.

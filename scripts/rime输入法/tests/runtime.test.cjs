@@ -821,7 +821,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   // One ascii sample drives T9 activation and the root state sync; the
   // probe cannot change ascii mode in between.
   assert.equal((publish.match(/engine\.asciiMode/g) || []).length, 1);
-  assert.match(publish, /const engineAscii = engine \? engine\.asciiMode : false;/);
+  assert.match(publish, /engine\.refreshAsciiMode\(\)/);
   assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
