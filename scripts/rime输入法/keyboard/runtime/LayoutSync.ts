@@ -50,6 +50,9 @@ export function createLayoutSync(
       // Focus can change without a new view or a change in keyboardType.
       if (gap >= 800 || gap < 0) refresh();
     },
+    // UIKit text/selection notifications caused by our own write are not
+    // focus changes. Do not reread shared preferences inside a keypress.
+    noteLocalEdit() { lastEvent = now(); },
     idle() {
       if (pending) refresh();
     }

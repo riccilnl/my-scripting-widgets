@@ -5,6 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { stripTypeScriptTypes } = require("node:module");
 
 const root = path.join(__dirname, "..");
@@ -83,4 +84,16 @@ test("correction runtime is fail-open and wired only for qwerty layout", () => {
   const coordinator = fs.readFileSync(
     path.join(root, "keyboard/runtime/RimeRuntimeCoordinator.ts"), "utf8");
   assert.match(coordinator, /chineseLayout === "qwerty"[\s\S]*prepareCorrectionRuntime/);
+});
+
+
+test("lazy prefix buckets preserve all 30,000 original correction dictionary rows", () => {
+  const original = fs.readFileSync(path.join(root, "core/rime/CorrectionAsset.ts"), "utf8");
+  const data=original.slice(original.indexOf("local DATA = {"),original.indexOf("local SYLLABLE_DATA"));
+  const rows=data.match(/^[a-z]+\|[^|\r\n]+\|[\d.]+$/gm);
+  assert.equal(rows.length,30000);
+  assert.equal(new Set(rows.map(row=>row.split("|",1)[0])).size,30000);
+  const digest=createHash("sha256").update(rows.sort().join("\n"),"utf8").digest("hex");
+  assert.equal(digest,"f43afa12de3e7c6230b3a8b4ee384182a2eb0cb417ab8d117b2d56bd6c91ac51");
+  assert.equal((data.match(/^  \["[a-z]+"\] = \[\[$/gm)||[]).length,1623);
 });

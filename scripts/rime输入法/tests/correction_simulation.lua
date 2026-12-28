@@ -131,4 +131,28 @@ check(ordered[1] == exact, "exact correct spelling remains native")
 local jin = run("jintain")
 ordered = ranked("jintain",{Candidate("sentence",0,7,"金台恩",""),jin[1]})
 check(ordered[1].text == "今天", "generalizes to independent high-confidence transposition")
+
+-- Physical repeated keys at beginning, middle and end. No word-specific
+-- rules: the dictionary, edit cost and gain-margin determine the candidate.
+for _, raw in ipairs({"nnihao","niihao","nihaao","nihaoo"}) do
+  local corrections = run(raw)
+  check(corrections[1].text == "你好", raw .. " first correction")
+  check(corrections[1].quality == -1.25, raw .. " high-confidence repeated-key typo")
+  local menu = ranked(raw,{Candidate("sentence",0,#raw,"生成句",""),corrections[1]})
+  check(menu[1].text == "你好", raw .. " native menu priority signal")
+end
+local sentence_typo = run("nnihaoshijie")
+check(sentence_typo[1].text == "你好世界" and sentence_typo[1].quality == -1.25,
+  "repeated physical key in a multi-word sentence")
+for raw,target in pairs({taen="他们",woen="我们",sheme="什么",meiou="没有",fazan="发展",
+  wonen="我们"}) do
+  check(contains(run(raw),target), raw .. " complete dictionary recovery")
+end
+
+for _, raw in ipairs({"meiyo","tiananme","daibia","xueyua","guidin","ziyua"}) do
+  local correction = run(raw)[1]
+  check(not correction or correction.quality <= -1.5, raw .. " unfinished dictionary prefix never promoted")
+end
+check(#run("nihao")==0 and #run("niha")==0 and #run("lingwai")==0,
+  "correct and unfinished ordinary pinyin unaffected")
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

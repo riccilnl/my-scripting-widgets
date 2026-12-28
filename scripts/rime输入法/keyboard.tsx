@@ -48,7 +48,7 @@ import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordi
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
 import { clearKeyboardActionQueue, dispatchKeyboardAction } from "./keyboard/input/actionQueue";
 import { executeUnreadyInputFallback } from "./keyboard/input/UnreadyInputFallback";
-import { createT9ProbeDiagnostics, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
+import { createT9ProbeDiagnostics, t9ProbeNow, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
 import { executeHostCommand, isHostCommand } from "./keyboard/toolbar/hostCommand";
 import { KeyboardEditController } from "./keyboard/edit/EditController";
@@ -186,6 +186,7 @@ function KeyboardRoot(props: {
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
   const [expandedRevision, setExpandedRevision] = useState(-1);
+  const expandedDirtyRef = useRef(false);
   const expandedLoadLimitRef = useRef(EXPANDED_CANDIDATE_BATCH);
   const expandedLoadTriggerCountRef = useRef(-1);
 
@@ -267,7 +268,7 @@ function KeyboardRoot(props: {
       });
     }
     firstSession.current = false;
-    const t9ProbeDiagnostics = chineseLayout === "t9" ? createT9ProbeDiagnostics() : null;
+    const t9ProbeDiagnostics = createT9ProbeDiagnostics();
     touchDiagnosticsRef.current = t9ProbeDiagnostics;
 
     void prepareKeyboardRimeRuntime({
@@ -282,7 +283,7 @@ function KeyboardRoot(props: {
           return;
         }
         engineRef.current = engine;
-        if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
+        if (t9ProbeDiagnostics && chineseLayout === "t9") engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
         syncAsciiMode(engine.asciiMode);
@@ -329,19 +330,25 @@ function KeyboardRoot(props: {
   }
 
   function resetExpandedCandidates() {
-    setCandidateExpanded((value) => value ? false : value);
-    setExpandedCandidates((items) => items.length > 0 ? [] : items);
-    setExpandedHasMore((value) => value ? false : value);
+    if (expandedDirtyRef.current) {
+      expandedDirtyRef.current = false;
+      setCandidateExpanded(false);
+      setExpandedCandidates([]);
+      setExpandedHasMore(false);
+    }
     expandedLoadLimitRef.current = EXPANDED_CANDIDATE_BATCH;
     expandedLoadTriggerCountRef.current = -1;
   }
 
   function publish(snapshot: RimeSnapshot, finalStep = true) {
     const engine = engineRef.current;
-    // One ascii sample per publish: the F23 probe cannot change ascii mode,
-    // so the same value drives T9 activation and the root state sync below.
-    const engineAscii = engine ? engine.asciiMode : false;
-    const t9Active = Boolean(engine && !hostAsciiRef.current && !engineAscii && engine.isT9BridgeTargetSchema());
+    // The nine-key bridge is only part of the selected nine-key layout.
+    // A 26-key publish does not need another schema/status read before
+    // host text. Its mode still gets sampled once after the host write.
+    const t9Layout = selection.chineseLayout === "t9";
+    const engineAsciiBefore = engine && t9Layout ? engine.asciiMode : undefined;
+    const t9Active = Boolean(t9Layout && engine && !hostAsciiRef.current &&
+      !engineAsciiBefore && engine.isT9BridgeTargetSchema());
     // F23 may reconcile constraints and refresh Rime's menu. Publish only
     // the final context, preserving the commit already drained by the mutation.
     // Probe after real composition changes, including the transition back to
@@ -373,6 +380,13 @@ function KeyboardRoot(props: {
         const visiblePreedit = finalStep && t9Active
           ? t9DisplayedPreedit(nextPreedit, t9Options)
           : nextPreedit;
+        const diagnostics = touchDiagnosticsRef.current;
+        const hasHostWrite = Boolean(snapshot.commit || visiblePreedit || markedTextActiveRef.current);
+        if (hasHostWrite) {
+          sync.noteLocalEdit();
+          diagnostics?.markHostRequest();
+        }
+        const hostStarted = diagnostics && hasHostWrite ? t9ProbeNow() : 0;
         markedTextActiveRef.current = applyRimeHostText({
           snapshot,
           visiblePreedit,
@@ -384,9 +398,12 @@ function KeyboardRoot(props: {
           insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
           host: CustomKeyboard
         });
+        if (diagnostics && hasHostWrite) diagnostics.recordStage("hostWrite", t9ProbeNow() - hostStarted);
       }
     } finally {
       if (finalStep && !idleNoop) {
+        const diagnostics = touchDiagnosticsRef.current;
+        const uiStarted = diagnostics ? t9ProbeNow() : 0;
         if (compositionChanged) setCompositionActive(nextCompositionActive);
         const nextCandidates = currentPageEntries(context);
         candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
@@ -396,21 +413,33 @@ function KeyboardRoot(props: {
           setCandidateActionCount(nextCandidateActionCount);
         }
 
-        const active = Boolean(t9Active && nextPreedit);
-        const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
-        t9PinyinStore.publish({
-          options: active ? t9Options : [],
-          ...constraints,
-          compositionActive: active,
-          canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
-          revision: candidateStore.getSnapshot().revision
-        });
+        if (t9Layout || t9PinyinStore.getSnapshot().compositionActive) {
+          const active = Boolean(t9Active && nextPreedit);
+          const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
+          t9PinyinStore.publish({
+            options: active ? t9Options : [],
+            ...constraints,
+            compositionActive: active,
+            canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
+            revision: candidateStore.getSnapshot().revision
+          });
+        }
 
-        if (!nextPreedit || candidateExpanded) resetExpandedCandidates();
+        if (!nextPreedit || candidateExpanded || expandedDirtyRef.current) resetExpandedCandidates();
+        if (diagnostics) diagnostics.recordStage("candidateUI", t9ProbeNow() - uiStarted);
       }
     }
-    if (finalStep && engine) syncAsciiMode(engineAscii);
+    if (finalStep && engine) syncAsciiMode(engineAsciiBefore ?? engine.asciiMode);
     if (finalStep && !nextPreedit) sync.idle();
+  }
+
+  function insertHostText(text: string) {
+    sync.noteLocalEdit();
+    const diagnostics = touchDiagnosticsRef.current;
+    diagnostics?.markHostRequest();
+    const started = diagnostics ? t9ProbeNow() : 0;
+    editController.insertTextReplacingSelectAll(text);
+    if (diagnostics) diagnostics.recordStage("hostWrite", t9ProbeNow() - started);
   }
 
   function dispatch(command: KeyboardCommand) {
@@ -477,6 +506,8 @@ function KeyboardRoot(props: {
       }
       return;
     }
+    const diagnostics = touchDiagnosticsRef.current;
+    const rimeStarted = diagnostics ? t9ProbeNow() : 0;
     const effect = controller.dispatch(command, {
       shifted: shiftedRef.current,
       capsLocked: capsLockedRef.current,
@@ -486,21 +517,26 @@ function KeyboardRoot(props: {
         !compositionActiveRef.current && !candidateExpanded && candidateActionCountRef.current === 0 &&
         !candidateStore.getSnapshot().candidates.length && !t9PinyinStore.getSnapshot().compositionActive
     });
+    if (diagnostics) diagnostics.recordStage("rimeDispatch", t9ProbeNow() - rimeStarted);
     if (effect.steps) {
       for (let index = 0; index < effect.steps.length; index++) {
         const step = effect.steps[index];
-        if (step.insertText) editController.insertTextReplacingSelectAll(step.insertText);
+        if (step.insertText) insertHostText(step.insertText);
         publish(step.snapshot, index === effect.steps.length - 1);
       }
     } else if (effect.insertText) {
-      editController.insertTextReplacingSelectAll(effect.insertText);
+      insertHostText(effect.insertText);
     }
     if (effect.deleteBackward) {
+      sync.noteLocalEdit();
+      diagnostics?.markHostRequest();
+      const hostStarted = diagnostics ? t9ProbeNow() : 0;
       if (!editController.consumeSelectionForDeletion()) {
         const before = CustomKeyboard.textBeforeCursor ?? "";
         editController.rememberDeletedText(before.slice(-1));
         CustomKeyboard.deleteBackward();
       }
+      if (diagnostics) diagnostics.recordStage("hostWrite", t9ProbeNow() - hostStarted);
     }
     if (effect.shifted !== shiftedRef.current) {
       shiftedRef.current = effect.shifted;
@@ -630,6 +666,7 @@ function KeyboardRoot(props: {
     }
     expandedLoadLimitRef.current = EXPANDED_CANDIDATE_BATCH;
     expandedLoadTriggerCountRef.current = -1;
+    expandedDirtyRef.current = true;
     setExpandedRevision(candidateStore.getSnapshot().revision);
     setExpandedCandidates(batch.items);
     setExpandedHasMore(batch.hasMore);
@@ -713,8 +750,11 @@ function KeyboardRoot(props: {
         repeatBackspace={definition.actions.tap.type === "backspace"}
         keyPopupEnabled={keyPopupEnabled}
         onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
-        onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
+        onNativeTiming={touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
+          : undefined}
+        onNativePhase={touchDiagnosticsRef.current
+          ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase)
           : undefined}
         onCommand={executeKeyCommand}
       />
@@ -924,8 +964,11 @@ function KeyboardRoot(props: {
               asciiMode={asciiMode}
               keyPopupEnabled={keyPopupEnabled}
               onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
-        onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
+        onNativeTiming={touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
+          : undefined}
+        onNativePhase={touchDiagnosticsRef.current
+          ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase)
           : undefined}
               onCommand={executeKeyCommand}
             />

@@ -65,6 +65,7 @@ type Props = {
   keyPopupEnabled: boolean;
   onTouchStart?: () => void;
   onNativeTiming?: (timing: NativeTouchTiming) => void;
+  onNativePhase?: (phase: "began" | null) => void;
   onCommand: (command: KeyboardCommand, options?: { feedback?: boolean }) => void;
 };
 
@@ -123,6 +124,8 @@ export function KeyView(props: Props) {
   const onCommandRef = useRef(props.onCommand);
   const onTouchStartRef = useRef(props.onTouchStart);
   const nativeTimingRef = useRef(props.onNativeTiming);
+  const nativePhaseRef = useRef(props.onNativePhase);
+  nativePhaseRef.current = props.onNativePhase;
   nativeTimingRef.current = props.onNativeTiming;
   actionsRef.current = definition.actions;
   horizontalDragRef.current = props.horizontalDrag;
@@ -387,8 +390,10 @@ export function KeyView(props: Props) {
           return;
         }
         const started = t9ProbeNow();
+        if (event.phase === "began") nativePhaseRef.current?.("began");
         try { nativeTouchAdapterRef.current?.receive(event); }
         finally {
+          if (event.phase === "began") nativePhaseRef.current?.(null);
           // Uptime timestamps share a native clock; JS uses only its own elapsed time.
           try { observe({
             phase: event.phase,

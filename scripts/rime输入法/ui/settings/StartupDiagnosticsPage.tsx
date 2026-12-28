@@ -67,11 +67,11 @@ export function StartupDiagnosticsPage() {
 
   function toggleProbe(value: boolean) {
     if (!setT9ProbeEnabled(value)) {
-      setProbeNotice("无法保存九键诊断开关。");
+      setProbeNotice("无法保存输入诊断开关。");
       return;
     }
     setProbeEnabled(value);
-    setProbeNotice(value ? "已开启，重新唤起九键并输入后刷新记录。" : "已关闭，下次唤起键盘将停止记录。");
+    setProbeNotice(value ? "已开启，重新唤起键盘并正常输入后刷新记录。" : "已关闭，下次唤起键盘将停止记录。");
   }
 
   function refreshProbe() {
@@ -92,7 +92,7 @@ export function StartupDiagnosticsPage() {
   async function copyProbe() {
     const latest = readT9ProbeReport();
     if (!latest) {
-      setProbeNotice("暂无 F23 耗时记录。");
+      setProbeNotice("暂无输入耗时记录。");
       return;
     }
     try {
@@ -136,10 +136,10 @@ export function StartupDiagnosticsPage() {
         : <Section><Text foregroundStyle="secondaryLabel">还没有启动记录；请先开启诊断、唤起键盘，再回到此处刷新。</Text></Section>}
       {report ? <Section><Button title="清除上次记录" role="destructive" action={clear} /></Section> : null}
       <Section
-        header={<Text>九键输入性能</Text>}
-        footer={<Text>默认关闭。统计 F23 和原生触摸的匿名聚合耗时，不记录输入内容、键位或手指 ID。每 32 次探测或 64 次触摸采样保存一次；退出时补存。触摸数据不代表屏幕绘制延迟。</Text>}
+        header={<Text>输入性能</Text>}
+        footer={<Text>默认关闭。26 键和九键均记录匿名分段耗时，仅保存聚合统计，不记录输入、键位、手指 ID，也不联网。每 32 次 F23 或 64 次触摸采样保存；退出补存。P50/P95 为分桶上限，宿主调用返回不是实际屏幕上屏。</Text>}
       >
-        <Toggle title="启用九键输入耗时诊断" value={probeEnabled} onChanged={toggleProbe} />
+        <Toggle title="启用输入耗时诊断" value={probeEnabled} onChanged={toggleProbe} />
         <Button title="刷新输入性能记录" action={refreshProbe} />
         <Button title="复制输入性能数据" systemImage="doc.on.doc" action={() => { void copyProbe(); }} />
         {probeNotice ? <Text foregroundStyle="secondaryLabel">{probeNotice}</Text> : null}
@@ -159,10 +159,17 @@ export function StartupDiagnosticsPage() {
                   <Text>{"JS 同步回调 ≥8ms：" + probeReport.touch.jsSlowCount + " 次"}</Text>
                 </VStack>
               ) : null}
+              {Object.entries(probeReport.stages ?? {}).map(([stage, stat]) => {
+                const names: Record<string,string> = { beganDelivery:"按下事件送达", beganNative:"原生分派（按下）",
+                  beganJS:"JS 按下回调", endedJS:"JS 抬起回调", beganToHostRequest:"JS 按下至宿主请求",
+                  rimeDispatch:"输入控制器（含 Rime）", hostWrite:"宿主写入调用", candidateUI:"候选/UI 更新请求" };
+                return stat ? <Text key={stage}>{(names[stage] ?? stage) + "：" + stat.count + " 次；P50≤" +
+                  stat.p50UpperMs.toFixed(2) + " / P95≤" + stat.p95UpperMs.toFixed(2) + " ms"}</Text> : null;
+              })}
               <Button title="清除输入性能记录" role="destructive" action={clearProbe} />
             </VStack>
           )
-          : <Text foregroundStyle="secondaryLabel">尚无九键探测记录。</Text>}
+          : <Text foregroundStyle="secondaryLabel">尚无输入采样。</Text>}
       </Section>
       <Section header={<Text>计时范围</Text>}>
         <Text foregroundStyle="secondaryLabel">起点为 keyboard.tsx 及其静态依赖加载完成后、main() 开始执行时；present.return 只表示呈现接口返回，不等于实际画面出现。startup.ready 表示完成首次 Rime 发布，不代表屏幕绘制完成。要比较视觉首帧、系统键盘切换和真正的输入响应延迟，仍需使用 iPhone 真机计时。</Text>

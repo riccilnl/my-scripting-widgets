@@ -846,12 +846,12 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.ok(start >= 0 && end > start);
   // One ascii sample drives T9 activation and the root state sync; the
   // probe cannot change ascii mode in between.
-  assert.equal((publish.match(/engine\.asciiMode/g) || []).length, 1);
-  assert.match(publish, /const engineAscii = engine \? engine\.asciiMode : false;/);
-  assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
+  assert.match(publish, /const t9Layout = selection\.chineseLayout === "t9";/);
+  assert.match(publish, /engineAsciiBefore = engine && t9Layout \? engine\.asciiMode : undefined/);
+  assert.match(publish, /const t9Active = Boolean\(t9Layout && engine && !hostAsciiRef\.current &&\s*!engineAsciiBefore && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
-  assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAscii\);/);
+  assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAsciiBefore \?\? engine\.asciiMode\);/);
   // Idle-to-idle publishes skip store/host work entirely.
   assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current && candidateActionCountRef\.current === 0 &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
@@ -1968,9 +1968,16 @@ test("actual root publish notifies key-surface state only on composition, gestur
   let candidateChanges = 0;
   candidateStore.subscribe(() => { candidateChanges++; order.push("candidates"); });
   const t9PinyinStore = new T9PinyinViewStore();
-  const engine = { asciiMode:false, isT9BridgeTargetSchema:() => false };
+  let ascii = false;
+  const engine = {
+    get asciiMode(){ order.push("mode");return ascii },
+    set asciiMode(v){ ascii=v },
+    isT9BridgeTargetSchema(){ throw Error("26-key path queried nine-key schema") }
+  };
   const scope = vm.createContext({
-    engineRef:{current:engine}, rimeAsciiModeRef:{current:false}, hostAsciiRef:{current:false},
+    engineRef:{current:engine}, selection:{chineseLayout:"qwerty"},
+    touchDiagnosticsRef:{current:null}, expandedDirtyRef:{current:false},
+    rimeAsciiModeRef:{current:false}, hostAsciiRef:{current:false},
     lastT9ActiveRef:{current:false}, markedTextActiveRef:{current:false},
     compositionActiveRef:{current:false}, candidateActionCountRef:{current:0}, candidateExpanded:false,
     candidateStore, t9PinyinStore, currentPageEntries, applyRimeHostText,
@@ -1981,7 +1988,7 @@ test("actual root publish notifies key-surface state only on composition, gestur
     setCandidateActionCount(v){calls.push(["count",v])},
     setAsciiMode(v){calls.push(["ascii",v])},
     resetExpandedCandidates(){},
-    sync:{idle(){}}
+    sync:{idle(){}, noteLocalEdit(){}}
   });
   vm.runInContext(stripTypeScriptTypes(syncAsciiMode+"\n"+body+"\n globalThis.publishTest=publish", {mode:"transform"}),scope);
   for (let i=0;i<6;i++) {
@@ -1992,7 +1999,7 @@ test("actual root publish notifies key-surface state only on composition, gestur
   assert.deepEqual(calls,[["composition",true],["count",3]]);
   assert.equal(candidateChanges,6,"candidate bar still updates for each changed candidate list");
   assert.equal(host.length,6,"marked text still reaches host for each key");
-  assert.deepEqual(order,Array.from({length:6},()=>["host","candidates"]).flat(),"host always precedes candidate repaint");
+  assert.deepEqual(order,Array.from({length:6},()=>["host","candidates","mode"]).flat(),"host always precedes candidate repaint");
   scope.publishTest({context:null,commit:"你"});
   assert.deepEqual(calls,[["composition",true],["count",3],["composition",false],["count",0]]);
   assert.deepEqual(host.slice(-2),["你","unmark"]);
@@ -2030,4 +2037,48 @@ test("actual touch-down starts Chinese haptic before Rime and English output bef
     assert.deepEqual(trace,expected);
     assert.equal(scope.speculativeTapRef.current,speculative);
   }
+});
+
+
+test("local text notifications do not run synchronous preference reads after typing pauses", () => {
+  const { createLayoutSync } = load("keyboard/runtime/LayoutSync.ts", ["createLayoutSync"]);
+  let now=1000, reads=0, updates=0;
+  const initial={chineseLayout:"qwerty",preferredSchemaId:"test",revision:1};
+  const sync=createLayoutSync(initial,()=>{reads++;return initial;},()=>false,()=>{updates++},()=>now);
+  sync.appear();
+  for(let i=0;i<20;i++){
+    now+=900;
+    sync.noteLocalEdit();
+    sync.hostEvent();sync.hostEvent();
+  }
+  assert.equal(reads,1,"self-generated events do not reread settings during input");
+  now+=900;sync.hostEvent();
+  assert.equal(reads,2,"external focus remains a settings-refresh path");
+  assert.equal(updates,0);
+});
+
+test("26-key opt-in stage histograms separate press delivery, JS, and host writes", () => {
+  let clock=0;
+  const mem=new Map();
+  const { createT9ProbeDiagnostics, setT9ProbeEnabled, readT9ProbeReport } =
+    load("keyboard/runtime/T9ProbeDiagnostics.ts",["createT9ProbeDiagnostics","setT9ProbeEnabled","readT9ProbeReport"],{
+      performance:{now:()=>clock}, Storage:{get:k=>mem.get(k),set:(k,v)=>{mem.set(k,v);return true;}}
+    });
+  assert.equal(createT9ProbeDiagnostics(),null);
+  setT9ProbeEnabled(true);const d=createT9ProbeDiagnostics();
+  for(let i=0;i<40;i++){
+    clock+=100;d.setNativePhase("began");clock+=2;
+    d.markHostRequest();d.markHostRequest();d.setNativePhase(null);
+    d.recordStage("hostWrite",i===39?17:1);
+    d.recordTouch({phase:"began",deliveryMs:3,nativeMs:1,jsMs:4});
+    d.recordTouch({phase:"ended",deliveryMs:1,nativeMs:2,jsMs:0.25});
+  }
+  d.flush();const r=readT9ProbeReport();
+  assert.equal(r.stages.beganToHostRequest.count,40);
+  assert.equal(r.stages.beganToHostRequest.p95UpperMs,2);
+  assert.equal(r.stages.beganJS.p50UpperMs,4);
+  assert.equal(r.stages.endedJS.p95UpperMs,0.25);
+  assert.equal(r.stages.hostWrite.maxMs,17);
+  assert.equal(r.stages.hostWrite.p95UpperMs,1);
+  assert.equal(r.stages.beganDelivery.count,40);
 });
