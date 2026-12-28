@@ -1718,8 +1718,9 @@ test("KeyView emits speculative tap on touch-down and resolves swipe at lock", (
 
 test("script data uses private storage with legacy shared migration", () => {
   const storage = fs.readFileSync(path.join(root, "core/scriptStorage.ts"), "utf8");
-  assert.match(storage, /LEGACY_SHARED_OPTIONS = \{ shared: true \}/);
-  assert.match(storage, /storage\.remove\(key, LEGACY_SHARED_OPTIONS\)/);
+  assert.match(storage, /SHARED_OPTIONS = \{ shared: true \}/);
+  assert.match(storage, /__rime_script_storage_v1__/);
+  assert.doesNotMatch(storage, /storage\.remove/);
   for (const file of [
     "settings/keyboardSettings.ts",
     "settings/clipboardHistory.ts",

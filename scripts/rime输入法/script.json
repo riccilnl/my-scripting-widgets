@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.85",
+  "version": "0.3.86",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Type fix for runtime marker reads after private-storage migration.",
+  "description": "Script storage writes timestamped envelopes to both private and shared storage and reads the newest, so settings and keyboard processes cannot serve each other stale values.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

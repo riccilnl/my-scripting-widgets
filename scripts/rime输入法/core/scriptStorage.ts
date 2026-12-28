@@ -1,18 +1,23 @@
 /**
- * Script-private Storage with one-time migration from legacy shared Storage.
+ * Script data storage across the settings page and keyboard extension.
  *
- * Settings and auxiliary data used to live in { shared: true } storage.
- * In practice the keyboard extension could keep reading a stale shared
- * snapshot after the settings page wrote new values (layout switches only
- * took effect after a reboot), so all script data now lives in private
- * storage, which the settings page and the keyboard entry of this script
- * both access. The first read of a key migrates any legacy shared value
- * into private storage and removes the shared copy.
+ * Neither container alone is reliable across both processes: shared
+ * Storage could serve a stale snapshot to the keyboard after the settings
+ * page wrote new values, and private Storage is not guaranteed to be the
+ * same container in both processes. So every write goes to BOTH private
+ * and shared storage, wrapped in a timestamped envelope, and every read
+ * checks both and takes the newest envelope. Legacy unenveloped values
+ * (pre-0.3.84 shared data) count as timestamp 0.
  */
 
-const LEGACY_SHARED_OPTIONS = { shared: true } as const;
+const SHARED_OPTIONS = { shared: true } as const;
+const ENVELOPE_KEY = "__rime_script_storage_v1__";
 
-const migratedKeys = new Set<string>();
+type Envelope = {
+  [ENVELOPE_KEY]: true;
+  t: number;
+  v: unknown;
+};
 
 function storageApi(): any {
   return (globalThis as any).Storage;
@@ -27,59 +32,60 @@ function readRaw(storage: any, key: string, options?: unknown): unknown {
   return typeof raw === "string" ? JSON.parse(raw) : raw;
 }
 
-function writeRaw(storage: any, key: string, value: unknown): boolean {
+function writeRaw(
+  storage: any,
+  key: string,
+  value: unknown,
+  options?: unknown
+): boolean {
   if (typeof storage.set === "function") {
-    return storage.set(key, value) !== false;
+    return storage.set(key, value, options) !== false;
   }
   if (typeof storage.setString === "function") {
-    storage.setString(key, JSON.stringify(value));
+    storage.setString(key, JSON.stringify(value), options);
     return true;
   }
   return false;
 }
 
-function removeLegacyShared(storage: any, key: string): void {
-  if (migratedKeys.has(key)) return;
-  migratedKeys.add(key);
-  try {
-    if (typeof storage.remove === "function") {
-      storage.remove(key, LEGACY_SHARED_OPTIONS);
-    }
-  } catch {}
+function unwrap(raw: unknown): { t: number; v: unknown } | null {
+  if (raw == null) return null;
+  if (
+    typeof raw === "object" &&
+    (raw as Envelope)[ENVELOPE_KEY] === true &&
+    typeof (raw as Envelope).t === "number"
+  ) {
+    return { t: (raw as Envelope).t, v: (raw as Envelope).v };
+  }
+  return { t: 0, v: raw };
 }
 
 export function readScriptStorage(key: string): unknown {
   const storage = storageApi();
   if (!storage) return null;
-  try {
-    const local = readRaw(storage, key);
-    if (local != null) {
-      removeLegacyShared(storage, key);
-      return local;
-    }
-  } catch {
-    return null;
+  let best: { t: number; v: unknown } | null = null;
+  for (const options of [undefined, SHARED_OPTIONS] as const) {
+    try {
+      const candidate = unwrap(readRaw(storage, key, options));
+      if (candidate && (!best || candidate.t > best.t)) best = candidate;
+    } catch {}
   }
-  try {
-    const legacy = readRaw(storage, key, LEGACY_SHARED_OPTIONS);
-    if (legacy == null) return null;
-    if (writeRaw(storage, key, legacy)) {
-      removeLegacyShared(storage, key);
-    }
-    return legacy;
-  } catch {
-    return null;
-  }
+  return best ? best.v : null;
 }
 
 export function writeScriptStorage(key: string, value: unknown): boolean {
   const storage = storageApi();
   if (!storage) return false;
-  try {
-    const ok = writeRaw(storage, key, value);
-    if (ok) removeLegacyShared(storage, key);
-    return ok;
-  } catch {
-    return false;
+  const envelope: Envelope = {
+    [ENVELOPE_KEY]: true,
+    t: Date.now(),
+    v: value
+  };
+  let ok = false;
+  for (const options of [undefined, SHARED_OPTIONS] as const) {
+    try {
+      if (writeRaw(storage, key, envelope, options)) ok = true;
+    } catch {}
   }
+  return ok;
 }
