@@ -45,7 +45,7 @@ type RimePaths = {
 
 function readRuntimeMarker(): RuntimeMarker | null {
   try {
-    const value = readScriptStorage(RUNTIME_MARKER_KEY);
+    const value = readScriptStorage(RUNTIME_MARKER_KEY) as any;
     if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION || value.asset !== assetFingerprint()) return null;
     const lua = value.lua;
     const custom = value.custom;

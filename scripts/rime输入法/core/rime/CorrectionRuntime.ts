@@ -44,7 +44,7 @@ function validStamp(value: any): FileStamp | null {
 
 function readRuntimeMarker(): RuntimeMarker | null {
   try {
-    const value = readScriptStorage(RUNTIME_MARKER_KEY);
+    const value = readScriptStorage(RUNTIME_MARKER_KEY) as any;
     if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION) return null;
     if (value.asset !== assetFingerprint()) return null;
     const lua = validStamp(value.lua);
