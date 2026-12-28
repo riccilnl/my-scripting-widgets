@@ -968,7 +968,7 @@ test("official haptic toggle writes existing preference and uses live value", ()
 });
 test("keyboard gestures continue to use the common haptic wrapper", () => {
   const keyboard = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  assert.match(keyboard, /onTouchStart=\{\(\) => playKeyboardHaptic\(hapticsEnabled\)\}/);
+  assert.match(keyboard, /onTouchStart=\{\(\) => playKeyboardHaptic\(feedbackRef\.current\.hapticsEnabled\)\}/);
   assert.match(keyboard, /dispatchKeyboardAction\(\(\) => dispatch\(command\)\)/);
   assert.doesNotMatch(keyboard, /\bHaptics\.transient\(|new HapticEngine\(/);
 });
@@ -1846,4 +1846,39 @@ test("a pending switch survives an old resume callback but is cancelled by a new
   busy = false;
   sync.idle();
   assert.deepEqual(changes, [t]);
+});
+
+test("cached extension observes haptics off/on and popup changes with the default QWERTY scheme", () => {
+  const f = layoutStorageFixture();
+  const prefs = (on) => ({ hapticsEnabled: on, keyPopupEnabled: on });
+  const q = { chineseLayout: "qwerty", schemes: { t9: "wanxiang_t9", qwerty: "" },
+    feedbackPreferences: prefs(true) };
+  assert.ok(f.writeKeyboardSettings(q));
+  const staleOn = f.get();
+  assert.ok(f.writeKeyboardSettings({ ...q, feedbackPreferences: prefs(false) }));
+  const staleOff = f.get();
+  f.restore(staleOn);
+  assert.deepEqual({ ...f.readKeyboardSettings().feedbackPreferences }, prefs(false));
+  assert.ok(f.writeKeyboardSettings(q));
+  f.restore(staleOff);
+  assert.deepEqual({ ...f.readKeyboardSettings().feedbackPreferences }, prefs(true));
+});
+
+test("idle English letters insert immediately without fetching the native candidate context", () => {
+  let peeks = 0;
+  const engine = { asciiMode: true, peek: () => { peeks++; return { context: null, commit: null }; } };
+  const { InputController } = load("core/input/InputController.ts", ["InputController"]);
+  const ic = new InputController(engine);
+  let out = "";
+  for (const ch of "hello") {
+    const effect = ic.dispatch({ type: "character", text: ch }, { ...state, idleAsciiView: true });
+    out += effect.insertText;
+    assert.equal(effect.skipPublish, true);
+  }
+  assert.equal(out, "hello");
+  assert.equal(peeks, 0);
+  const pending = ic.dispatch({ type: "character", text: "a" }, { ...state, shifted: true });
+  assert.equal(pending.insertText, "A");
+  assert.equal(pending.skipPublish, undefined);
+  assert.equal(peeks, 1);
 });

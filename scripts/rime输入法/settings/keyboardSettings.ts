@@ -33,7 +33,7 @@ function readRawSettings(storage: any, options?: unknown): unknown {
 }
 
 // Storage is the full settings store. The keyboard extension may still see an
-// older snapshot on resume. Share only the selected layout and active scheme.
+// older snapshot on resume. Mirror only the small set of live preferences.
 let lastRevision = 0;
 
 function selectionPath(fm: any): string | null {
@@ -49,7 +49,7 @@ function readSelection() {
     const item = JSON.parse(fm.readAsStringSync(path, "utf-8"));
     if (Number.isSafeInteger(item?.revision) && item.revision > 0 &&
         (item.layout === "t9" || item.layout === "qwerty") &&
-        typeof item.schema === "string" && item.schema.length > 0) return item;
+        typeof item.schema === "string" && (item.layout === "qwerty" || item.schema.length > 0)) return item;
   } catch {}
   return null;
 }
@@ -72,6 +72,12 @@ export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; re
   if (selection && selection.revision > revision) {
     settings.chineseLayout = selection.layout;
     settings.schemes[settings.chineseLayout] = selection.schema;
+    // Older mirrors have no feedback fields. Keep the Storage values then.
+    if (typeof selection.hapticsEnabled === "boolean" && typeof selection.keyPopupEnabled === "boolean") {
+      settings.feedbackPreferences = {
+        hapticsEnabled: selection.hapticsEnabled, keyPopupEnabled: selection.keyPopupEnabled
+      };
+    }
     revision = selection.revision;
   }
   lastRevision = Math.max(lastRevision, revision);
@@ -102,7 +108,7 @@ export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
     const path = selectionPath(fm);
     const layout = normalized.chineseLayout;
     const schema = normalized.schemes[layout];
-    if (path && schema) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema }));
+    if (path) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema, ...normalized.feedbackPreferences }));
   } catch {} // The saved settings remain usable without file access.
   return true;
 }

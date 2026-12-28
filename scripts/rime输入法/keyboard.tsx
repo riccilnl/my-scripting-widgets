@@ -129,8 +129,9 @@ function KeyboardRoot(props: {
   }));
   const keyFacePreferences = initialSettings.keyFacePreferences;
   const actionPreferences = initialSettings.actionPreferences;
-  const hapticsEnabled = initialSettings.hapticsEnabled;
-  const keyPopupEnabled = initialSettings.keyPopupEnabled;
+  const feedbackRef = useRef({ revision: initialSettings.revision,
+    hapticsEnabled: initialSettings.hapticsEnabled, keyPopupEnabled: initialSettings.keyPopupEnabled });
+  const [keyPopupEnabled, setKeyPopupEnabled] = useState(initialSettings.keyPopupEnabled);
 
   const toolbarItemsRef = useRef<ReturnType<typeof toolbarItemsForIds> | null>(null);
   if (!toolbarItemsRef.current) {
@@ -203,7 +204,12 @@ function KeyboardRoot(props: {
     syncRef.current = createLayoutSync(selection, () => {
       const snapshot = readKeyboardSettingsSnapshot();
       if (!snapshot) return null;
-      const { chineseLayout, schemes } = snapshot.settings;
+      const { chineseLayout, schemes, feedbackPreferences } = snapshot.settings;
+      if (snapshot.revision >= feedbackRef.current.revision) {
+        const popupChanged = feedbackRef.current.keyPopupEnabled !== feedbackPreferences.keyPopupEnabled;
+        feedbackRef.current = { revision: snapshot.revision, ...feedbackPreferences };
+        if (popupChanged) setKeyPopupEnabled(feedbackPreferences.keyPopupEnabled);
+      }
       return { chineseLayout, preferredSchemaId: schemes[chineseLayout], revision: snapshot.revision };
     }, () => compositionActiveRef.current || Boolean(engineRef.current?.hasComposition()), setSelection);
   }
@@ -459,7 +465,10 @@ function KeyboardRoot(props: {
       shifted: shiftedRef.current,
       capsLocked: capsLockedRef.current,
       lastShiftTapAt: lastShiftTapRef.current,
-      forceAscii: hostAsciiRef.current
+      forceAscii: hostAsciiRef.current,
+      idleAsciiView: command.type === "character" && asciiMode && !markedTextActiveRef.current &&
+        !compositionActiveRef.current && !candidateExpanded && candidateActionCountRef.current === 0 &&
+        !candidateStore.getSnapshot().candidates.length && !t9PinyinStore.getSnapshot().compositionActive
     });
     if (effect.steps) {
       for (let index = 0; index < effect.steps.length; index++) {
@@ -490,7 +499,8 @@ function KeyboardRoot(props: {
     // Shift/Caps modifies only keyboard-side state: Rime, its candidates and
     // host marked text have not changed. Avoid an extra T9 Lua probe and
     // native marked-text write on every Shift tap.
-    if (!effect.steps && command.type !== "toggleShift") publish(effect.snapshot);
+    if (effect.skipPublish) sync.idle();
+    else if (!effect.steps && command.type !== "toggleShift") publish(effect.snapshot);
   }
 
   function moveSpaceDrag(steps: number, mode: "candidate" | "cursor") {
@@ -502,7 +512,7 @@ function KeyboardRoot(props: {
       if (!engine || !engine.hasComposition()) return;
       const result = engine.moveHighlightedCandidate(requested);
       if (result.movedSteps === 0) return;
-      playKeyboardHaptic(hapticsEnabled);
+      playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
       publish(result.snapshot);
       return;
     }
@@ -517,14 +527,14 @@ function KeyboardRoot(props: {
     if (distance <= 0) return;
     const actual = requested < 0 ? -distance : distance;
     editController.execute({ type: "moveCursor", offset: actual });
-    playKeyboardHaptic(hapticsEnabled);
+    playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
   }
 
   function executeKeyCommand(
     command: KeyboardCommand,
     options?: { feedback?: boolean }
   ) {
-    if (options?.feedback !== false) playKeyboardHaptic(hapticsEnabled);
+    if (options?.feedback !== false) playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
     dispatchKeyboardAction(() => dispatch(command));
   }
 
@@ -533,7 +543,7 @@ function KeyboardRoot(props: {
       const current = t9PinyinStore.getSnapshot();
       if (current.revision !== revision || candidateStore.getSnapshot().revision !== revision ||
           !current.compositionActive || !current.options.includes(option)) return;
-      playKeyboardHaptic(hapticsEnabled);
+      playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
       selectT9Pinyin(option);
     });
   }
@@ -547,14 +557,14 @@ function KeyboardRoot(props: {
           (!current.partial && current.selected.length === 0)) return;
       const result = engine.undoT9Selection();
       if (result.consumed) {
-        playKeyboardHaptic(hapticsEnabled);
+        playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
         publish(result);
       }
     });
   }
 
   function pressRimeText(text: string) {
-    playKeyboardHaptic(hapticsEnabled);
+    playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
     dispatchKeyboardAction(() => insertRimeText(text));
   }
 
@@ -570,7 +580,7 @@ function KeyboardRoot(props: {
     dispatchKeyboardAction(() => {
       const engine = engineRef.current;
       if (!engine || revision !== candidateStore.getSnapshot().revision) return;
-      playKeyboardHaptic(hapticsEnabled);
+      playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
       resetExpandedCandidates();
       publish(engine.selectCandidate(index));
     });
@@ -686,7 +696,7 @@ function KeyboardRoot(props: {
           : undefined}
         repeatBackspace={definition.actions.tap.type === "backspace"}
         keyPopupEnabled={keyPopupEnabled}
-        onTouchStart={() => playKeyboardHaptic(hapticsEnabled)}
+        onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
         onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
           : undefined}
@@ -897,7 +907,7 @@ function KeyboardRoot(props: {
               shifted={false}
               asciiMode={asciiMode}
               keyPopupEnabled={keyPopupEnabled}
-              onTouchStart={() => playKeyboardHaptic(hapticsEnabled)}
+              onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
         onNativeTiming={effectiveLayout === "t9" && touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
           : undefined}
@@ -933,7 +943,7 @@ function KeyboardRoot(props: {
                     frame={{ width: metrics.numeric.leftWidth, height: leftTopHeight / 4, alignment: "center" as any }}
                     contentShape="rect"
                     onTapGesture={() => {
-                      playKeyboardHaptic(hapticsEnabled);
+                      playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
                       dispatchKeyboardAction(() => insertLiteral(item.value));
                     }}
                   >
@@ -1064,7 +1074,7 @@ function KeyboardRoot(props: {
               background={"rgba(0,0,0,0.001)" as any}
               contentShape="rect"
               onTapGesture={() => {
-                playKeyboardHaptic(hapticsEnabled);
+                playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
                 if (item.id === "back") setSurfaceLayer("main");
                 else setSymbolCategory(item.id);
               }}
@@ -1120,7 +1130,7 @@ function KeyboardRoot(props: {
                   height={totalHeight}
                   onClose={closeAuxiliarySurface}
                   onInsertText={(text) => editController.insertTextReplacingSelectAll(text)}
-                  onHaptic={() => playKeyboardHaptic(hapticsEnabled)}
+                  onHaptic={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
                 />
               )
               : (

@@ -8,6 +8,8 @@ type InputState = {
   lastShiftTapAt: number;
   /** Host email/URL override; does not change the Rime session's saved mode. */
   forceAscii?: boolean;
+  /** Host and candidate UI already agree that this is idle ASCII input. */
+  idleAsciiView?: boolean;
 };
 
 type InputEffect = {
@@ -17,6 +19,7 @@ type InputEffect = {
   lastShiftTapAt: number;
   insertText?: string;
   deleteBackward?: boolean;
+  skipPublish?: true;
   steps?: Array<{ snapshot: RimeSnapshot; insertText?: string }>;
 };
 
@@ -90,9 +93,12 @@ export class InputController {
           ? command.text.toUpperCase()
           : command.text;
         // Frozen 4.6.24 semantics: English/ascii input bypasses Rime entirely.
-        if ((this.engine.asciiMode || state.forceAscii)) {
+        if ((state.forceAscii || this.engine.asciiMode)) {
+          // A direct insert does not mutate the Rime session. An already idle
+          // ASCII view needs neither the native menu/context nor another publish.
           return {
-            snapshot: this.engine.peek(),
+            snapshot: state.idleAsciiView ? { context: null, commit: null } : this.engine.peek(),
+            ...(state.idleAsciiView ? { skipPublish: true as const } : {}),
             shifted: state.capsLocked ? true : false,
             capsLocked: state.capsLocked,
             lastShiftTapAt: state.lastShiftTapAt,

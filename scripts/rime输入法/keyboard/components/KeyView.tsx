@@ -262,14 +262,16 @@ export function KeyView(props: Props) {
         }
 
         if (machine.begin()) {
-          setPressedVisual(true);
-          onTouchStartRef.current?.();
           speculativeResolvedRef.current = false;
           const speculative = speculativeTapCommand(definition);
           if (speculative) {
             speculativeTapRef.current = true;
             onCommandRef.current(speculative, { feedback: false });
           }
+          // Submit the letter before allocating its pressed view or calling
+          // the native feedback helper. Gestures still resolve on the same touch.
+          setPressedVisual(true);
+          onTouchStartRef.current?.();
           activeHorizontalDragRef.current = horizontalDragRef.current;
           spaceDrag.begin();
           scheduleLongPress();
