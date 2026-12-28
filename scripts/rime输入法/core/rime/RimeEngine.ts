@@ -63,6 +63,18 @@ function decodeBatchRows(raw: string, start: number, limit: number): IndexedRime
 
 export class RimeEngine {
   private t9ProbeObserver: ((timing: T9ProbeTiming) => void) | null = null;
+  // Publish reads the schema identity several times per key. Cache it between
+  // mutations; every engine entry point that can change the schema (ordinary
+  // keys, selection, commit, clear, mode/schema switches) invalidates it.
+  // The private bridge keys (probe/batch/prepare/finalize) cannot switch
+  // schemas, so the cache survives a whole publish transaction.
+  private t9SchemaCache: boolean | null = null;
+  // The deployed bridge revision cannot change inside a live session.
+  private t9BatchCapabilityCache: boolean | null = null;
+
+  private invalidateSchemaCache(): void {
+    this.t9SchemaCache = null;
+  }
 
   setT9ProbeObserver(observer: ((timing: T9ProbeTiming) => void) | null): void {
     this.t9ProbeObserver = observer;
@@ -98,6 +110,7 @@ export class RimeEngine {
 
   processKey(keyCode: number, modifiers?: number): RimeProcessResult {
     const consumed = Boolean(this.session.processKey(keyCode, modifiers));
+    this.invalidateSchemaCache();
     return {
       ...this.captureMutation(),
       consumed
@@ -126,6 +139,7 @@ export class RimeEngine {
     this.prepareT9CandidateSelection(index);
     const changed = Boolean(this.session.selectCandidate(index));
     if (changed) this.finalizeT9CandidateSelection();
+    this.invalidateSchemaCache();
     return this.captureMutation();
   }
 
@@ -136,6 +150,7 @@ export class RimeEngine {
     this.prepareT9CandidateSelection(pageNo * pageSize + index);
     const changed = Boolean(this.session.selectCandidateOnCurrentPage(index));
     if (changed) this.finalizeT9CandidateSelection();
+    this.invalidateSchemaCache();
     return this.captureMutation();
   }
 
@@ -162,6 +177,7 @@ export class RimeEngine {
       movedSteps += direction;
     }
 
+    this.invalidateSchemaCache();
     return { snapshot: this.peek(), movedSteps };
   }
 
@@ -181,7 +197,12 @@ export class RimeEngine {
     const count = Math.floor(limit) - Math.max(0, Math.floor(skip));
     if (count < 1 || count > 64 || start + count > 2048 || menu.candidates.length > 64) return null;
     try {
-      if (this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) !== "v1") return null;
+      if (this.t9BatchCapabilityCache === false) return null;
+      if (this.t9BatchCapabilityCache === null) {
+        this.t9BatchCapabilityCache =
+          this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1";
+        if (!this.t9BatchCapabilityCache) return null;
+      }
       this.session.setProperty(T9_BRIDGE_BATCH_RESULT, "");
       this.session.setProperty(T9_BRIDGE_BATCH_REQUEST, [base, menu.candidates.length, start, count].join(","));
       if (!this.session.processKey(T9_BRIDGE_BATCH_KEY)) return null;
@@ -285,6 +306,7 @@ export class RimeEngine {
         menu = this.session.context?.menu;
         highlightGuard += 1;
       }
+      this.invalidateSchemaCache();
     }
 
     return {
@@ -294,9 +316,15 @@ export class RimeEngine {
   }
 
   selectSchema(id: string): boolean {
-    if (this.session.currentSchema?.id === id) return true;
+    if (this.session.currentSchema?.id === id) {
+      this.t9SchemaCache = id === T9_BRIDGE_TARGET_SCHEMA_ID;
+      return true;
+    }
     this.session.clearComposition();
-    return Boolean(this.session.selectSchema(id));
+    const changed = Boolean(this.session.selectSchema(id));
+    this.invalidateSchemaCache();
+    this.t9BatchCapabilityCache = null;
+    return changed;
   }
 
   get currentSchemaId(): string | null {
@@ -304,7 +332,10 @@ export class RimeEngine {
   }
 
   isT9BridgeTargetSchema(): boolean {
-    return this.session.currentSchema?.id === T9_BRIDGE_TARGET_SCHEMA_ID;
+    if (this.t9SchemaCache === null) {
+      this.t9SchemaCache = this.session.currentSchema?.id === T9_BRIDGE_TARGET_SCHEMA_ID;
+    }
+    return this.t9SchemaCache;
   }
 
   enforceWanxiangT9RuntimeContract(): void {
@@ -328,6 +359,7 @@ export class RimeEngine {
       const consumed = Boolean(this.session.processKey(T9_BRIDGE_PROBE_KEY));
       const ready = this.session.getProperty(T9_BRIDGE_READY_PROPERTY) === "1";
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
+      if (consumed && ready) this.t9BatchCapabilityCache = true;
       return consumed && ready;
     } catch {
       return false;
@@ -388,8 +420,12 @@ export class RimeEngine {
   supportsT9ConstraintUndo(): boolean {
     // F28 capability v1 is the first deployed bridge revision that guarantees F27.
     if (!this.isT9BridgeTargetSchema()) return false;
-    try { return this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1"; }
-    catch { return false; }
+    if (this.t9BatchCapabilityCache !== null) return this.t9BatchCapabilityCache;
+    try {
+      this.t9BatchCapabilityCache =
+        this.session.getProperty(T9_BRIDGE_BATCH_CAPABILITY) === "v1";
+    } catch { return false; }
+    return this.t9BatchCapabilityCache;
   }
 
   undoT9Selection(): RimeProcessResult {
@@ -411,6 +447,7 @@ export class RimeEngine {
       return { ...this.peek(), consumed: false };
     }
     const consumed = Boolean(this.session.commitComposition());
+    this.invalidateSchemaCache();
     return { ...this.captureMutation(), consumed };
   }
 
@@ -419,12 +456,14 @@ export class RimeEngine {
       this.session.clearComposition();
       this.session.processKey(KEY_ESCAPE);
     } catch {}
+    this.invalidateSchemaCache();
     return this.peek();
   }
 
   toggleAsciiMode(): RimeSnapshot {
     const current = Boolean(this.session.getOption("ascii_mode"));
     this.session.setOption("ascii_mode", !current);
+    this.invalidateSchemaCache();
     return this.peek();
   }
 

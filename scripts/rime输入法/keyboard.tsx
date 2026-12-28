@@ -166,6 +166,10 @@ function KeyboardRoot(props: {
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
   const [compositionActive, setCompositionActive] = useState(false);
+  // Mirrors of the two publish-owned states, so an idle publish can prove
+  // there is nothing to update without trusting a render closure.
+  const compositionActiveRef = useRef(false);
+  const candidateActionCountRef = useRef(0);
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -273,7 +277,10 @@ function KeyboardRoot(props: {
 
   function publish(snapshot: RimeSnapshot, finalStep = true) {
     const engine = engineRef.current;
-    const t9Active = Boolean(engine && !hostAsciiRef.current && !engine.asciiMode && engine.isT9BridgeTargetSchema());
+    // One ascii sample per publish: the F23 probe cannot change ascii mode,
+    // so the same value drives T9 activation and the root state sync below.
+    const engineAscii = engine ? engine.asciiMode : false;
+    const t9Active = Boolean(engine && !hostAsciiRef.current && !engineAscii && engine.isT9BridgeTargetSchema());
     // F23 may reconcile constraints and refresh Rime's menu. Publish only
     // the final context, preserving the commit already drained by the mutation.
     // Probe after real composition changes, including the transition back to
@@ -285,11 +292,22 @@ function KeyboardRoot(props: {
     const context = needsProbe && engine ? engine.peek().context : snapshot.context;
     snapshot = { context, commit: snapshot.commit };
     const nextPreedit = context?.preedit ?? "";
-    if (finalStep) {
-      setCompositionActive(Boolean(nextPreedit));
+    // Idle-to-idle publish (English typing, idle space/backspace): no commit,
+    // no preedit, no marked text, empty candidate/T9 stores and root states
+    // already idle. Store publishes, host-text writes and same-value state
+    // sets would all be no-ops; skip them and only sync ascii mode.
+    const idleNoop = Boolean(finalStep && !snapshot.commit && !nextPreedit &&
+      !markedTextActiveRef.current && !candidateExpanded &&
+      !compositionActiveRef.current && candidateActionCountRef.current === 0 &&
+      candidateStore.getSnapshot().candidates.length === 0 &&
+      !t9PinyinStore.getSnapshot().compositionActive);
+    if (finalStep && !idleNoop) {
+      compositionActiveRef.current = Boolean(nextPreedit);
+      setCompositionActive(compositionActiveRef.current);
       const nextCandidates = currentPageEntries(context);
       candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-      setCandidateActionCount(Math.min(3, nextCandidates.length));
+      candidateActionCountRef.current = Math.min(3, nextCandidates.length);
+      setCandidateActionCount(candidateActionCountRef.current);
 
       const active = Boolean(t9Active && nextPreedit);
       const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
@@ -304,21 +322,23 @@ function KeyboardRoot(props: {
       if (!nextPreedit || candidateExpanded) resetExpandedCandidates();
     }
 
-    const visiblePreedit = finalStep && t9Active
-      ? t9DisplayedPreedit(nextPreedit, t9Options)
-      : nextPreedit;
-    markedTextActiveRef.current = applyRimeHostText({
-      snapshot,
-      visiblePreedit,
-      cursor: displayedPreeditCursor(
+    if (!idleNoop) {
+      const visiblePreedit = finalStep && t9Active
+        ? t9DisplayedPreedit(nextPreedit, t9Options)
+        : nextPreedit;
+      markedTextActiveRef.current = applyRimeHostText({
+        snapshot,
         visiblePreedit,
-        context?.cursorPos ?? visiblePreedit.length
-      ),
-      markedTextActive: markedTextActiveRef.current,
-      insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
-      host: CustomKeyboard
-    });
-    if (finalStep && engine) setAsciiMode(engine.asciiMode);
+        cursor: displayedPreeditCursor(
+          visiblePreedit,
+          context?.cursorPos ?? visiblePreedit.length
+        ),
+        markedTextActive: markedTextActiveRef.current,
+        insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
+        host: CustomKeyboard
+      });
+    }
+    if (finalStep && engine) setAsciiMode(engineAscii);
   }
 
   function dispatch(command: KeyboardCommand) {

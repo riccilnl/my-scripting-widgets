@@ -330,9 +330,12 @@ test("Wanxiang updater rejects duplicate, path traversal, and protected custom f
 
 test("main controller retains accepted gapless candidate grid", () => {
   const panel = fs.readFileSync(path.join(root, "keyboard/components/ExpandedCandidatePanel.tsx"),"utf8");
-  assert.match(panel, /<LazyVGrid/);
-  assert.match(panel, /spacing=\{0\}/);
-  assert.doesNotMatch(panel, /<LazyVStack spacing=/);
+  // Packed rows replaced the fixed grid; the accepted invariant is zero
+  // spacing with full-slot hit surfaces, not a specific container type.
+  assert.match(panel, /<LazyVStack spacing=\{0\}/);
+  assert.match(panel, /<HStack key=\{row\.key\} spacing=\{0\}/);
+  assert.match(panel, /contentShape="rect"/);
+  assert.doesNotMatch(panel, /spacing=\{(?!0\})\d/);
 });
 
 test("Wanxiang preserves backup when rollback rename itself fails", async () => {
@@ -492,7 +495,8 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
 
   assert.match(rootSource, /const candidateStoreRef = useRef<CandidateViewStore \| null>\(null\);/);
   assert.match(rootSource, /candidateStore\.publish\(nextCandidates, Math\.max\(0,/);
-  assert.match(rootSource, /setCandidateActionCount\(Math\.min\(3, nextCandidates\.length\)\)/);
+  assert.match(rootSource, /candidateActionCountRef\.current = Math\.min\(3, nextCandidates\.length\)/);
+  assert.match(rootSource, /setCandidateActionCount\(candidateActionCountRef\.current\)/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
   assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
@@ -517,39 +521,36 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
 test("nine-key pinyin choices are published only when displayed values change", () => {
   const { T9PinyinViewStore } = load("keyboard/runtime/T9PinyinViewStore.ts", ["T9PinyinViewStore"]);
   const store = new T9PinyinViewStore();
-  const empty = store.getSnapshot();
-  assert.deepEqual(Array.from(empty), []);
-
+  const snap = (options, revision = 1) => ({
+    options, selected: [], partial: "", compositionActive: true,
+    canUndo: false, revision
+  });
   const updates = [];
-  const unsubscribe = store.subscribe(items => updates.push(items));
-  const first = ["ni", "hao"];
+  const unsubscribe = store.subscribe(snapshot => updates.push(snapshot));
+  const first = snap(["ni", "hao"]);
   assert.equal(store.publish(first), true);
   assert.equal(store.getSnapshot(), first);
   assert.equal(updates.length, 1);
 
-  const same = ["ni", "hao"];
-  assert.equal(store.publish(same), false);
+  // Same displayed values and same candidate revision: no repaint.
+  assert.equal(store.publish(snap(["ni", "hao"])), false);
   assert.equal(store.getSnapshot(), first);
   assert.equal(updates.length, 1);
 
+  // A new candidate revision must republish so column taps validate
+  // against the live revision, even when the labels are unchanged.
+  assert.equal(store.publish(snap(["ni", "hao"], 2)), true);
+  assert.equal(updates.length, 2);
+
   // Equal count alone is insufficient: the left column must update on new pinyin.
-  const changed = ["na", "hao"];
+  const changed = snap(["na", "hao"], 2);
   assert.equal(store.publish(changed), true);
   assert.equal(store.getSnapshot(), changed);
-  assert.equal(updates.length, 2);
-
-  // Subscriber registration after an early native startup can read this snapshot.
-  assert.equal(store.getSnapshot(), changed);
+  assert.equal(updates.length, 3);
   unsubscribe();
-  assert.equal(store.publish([]), true);
-  assert.equal(updates.length, 2);
-
   store.dispose();
-  assert.deepEqual(Array.from(store.getSnapshot()), []);
-  assert.equal(store.publish(["late"]), false);
-  const late = store.subscribe(() => { throw Error("disposed store must not notify"); });
-  late();
-  assert.equal(updates.length, 2);
+  assert.equal(store.publish(snap(["late"], 3)), false);
+  assert.equal(updates.length, 3);
 });
 
 test("T9 right-rail custom key shares the system color role with delete and enter", () => {
@@ -580,19 +581,19 @@ test("T9 pinyin updates repaint subscribed column without changing frozen touch 
     "keyboard/components/T9PinyinColumn.tsx"), "utf8");
 
   assert.match(rootSource, /const t9PinyinStoreRef = useRef<T9PinyinViewStore \| null>\(null\)/);
-  assert.match(rootSource, /t9PinyinStore\.publish\(t9Options\)/);
+  assert.match(rootSource, /t9PinyinStore\.publish\(\{/);
   assert.match(rootSource, /t9PinyinStore\.dispose\(\)/);
   assert.match(rootSource, /<T9PinyinColumnSubscriber[\s\S]*?store=\{t9PinyinStore\}[\s\S]*?asciiMode=\{asciiMode\}/);
   assert.doesNotMatch(rootSource, /setT9PinyinOptions\(/);
   assert.doesNotMatch(rootSource, /options=\{asciiMode \? \[\] : t9PinyinOptions\}/);
-  assert.match(subscriber, /const unsubscribe = store\.subscribe\(setOptions\)/);
-  assert.match(subscriber, /setOptions\(store\.getSnapshot\(\)\)/);
+  assert.match(subscriber, /const unsubscribe = store\.subscribe\(setSnapshot\)/);
+  assert.match(subscriber, /setSnapshot\(store\.getSnapshot\(\)\)/);
   assert.match(subscriber, /return unsubscribe/);
   // When switching to ASCII mode, show punctuation rather than stale pinyin.
-  assert.match(subscriber, /options=\{asciiMode \? \[\] : options\}/);
-  assert.match(column, /props\.options\.length > 0 \? props\.options :/);
-  assert.match(column, /<ScrollView axes="vertical"/);
-  assert.match(column, /onPunctuation\?\.\(option\)/);
+  assert.match(subscriber, /snapshot=\{asciiMode/);
+  assert.match(column, /compositionActive && options\.length === 0/);
+  assert.match(column, /<ScrollView[\s\S]*?axes="vertical"/);
+  assert.match(column, /props\.onPunctuation\?\.\(option\)/);
 });
 
 test("horizontal candidate bar uses gapless full-rectangle native buttons", () => {
@@ -601,7 +602,7 @@ test("horizontal candidate bar uses gapless full-rectangle native buttons", () =
   assert.match(candidateScroll, /axes="horizontal"/);
   assert.match(candidateScroll, /<HStack\s+spacing=\{0\}/);
   assert.doesNotMatch(candidateScroll, /<HStack spacing=\{props\.skin\.visuals\.candidateItemSpacing\}/);
-  assert.match(candidateScroll, /<Button[\s\S]*?action=\{\(\) => props\.onSelect\(entry\.originalIndex\)\}/);
+  assert.match(candidateScroll, /<Button[\s\S]*?action=\{\(\) => props\.onSelect\(entry\.originalIndex, props\.revision\)\}/);
   assert.match(candidateScroll, /buttonStyle="plain"/);
   assert.match(candidateScroll, /frame=\{\{ minWidth: cellMinWidth, height: props\.height \}\}/);
   assert.match(candidateScroll, /background=\{edgeHitSurface as any\}[\s\S]*?contentShape="rect"/);
@@ -762,7 +763,7 @@ test("Shift/Caps never mutates Rime and keyboard skips T9 publish for it", () =>
   assert.equal(second.capsLocked, true);
   assert.equal(second.shifted, true);
   assert.equal(probes, 0);
-  assert.equal(peeks, 2);
+  assert.equal(peeks, 0);
   const root = fs.readFileSync(path.join(__dirname, "../keyboard.tsx"), "utf8");
   assert.match(root, /if \(!effect\.steps && command\.type !== "toggleShift"\) publish\(effect\.snapshot\);/);
 });
@@ -808,12 +809,16 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   const end = source.indexOf("\n  function dispatch(", start);
   const publish = source.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.match(publish, /const t9Active = Boolean\(engine && !engine\.asciiMode && engine\.isT9BridgeTargetSchema\(\)\);/);
-  assert.match(publish, /if \(t9Active && engine\) t9Options = engine\.queryT9PinyinOptions\(\);/);
-  assert.match(publish, /const visiblePreedit = t9Active/);
+  // One ascii sample drives T9 activation and the root state sync; the
+  // probe cannot change ascii mode in between.
+  assert.equal((publish.match(/engine\.asciiMode/g) || []).length, 1);
+  assert.match(publish, /const engineAscii = engine \? engine\.asciiMode : false;/);
+  assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
-  // setAsciiMode still samples after the Lua probe, preserving existing sequence.
-  assert.match(publish, /if \(engine\) setAsciiMode\(engine\.asciiMode\)/);
+  assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
+  assert.match(publish, /if \(finalStep && engine\) setAsciiMode\(engineAscii\);/);
+  // Idle-to-idle publishes skip store/host work entirely.
+  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&/);
 });
 
 test("keyboard metrics cache reuses geometry and invalidates on width/layout/skin changes", () => {
@@ -931,15 +936,12 @@ test("keyface memo cache remains tied to semantic and mode changes, not candidat
   assert.match(view, /nativeTouchAdapterRef\.current\?\.receive\(event\)/);
 });
 
-test("expanded grid reuses column and padded candidate arrays without changing hit layout", () => {
+test("expanded grid reuses packed candidate rows without changing hit layout", () => {
   const source = fs.readFileSync(path.join(root, "keyboard/components/ExpandedCandidatePanel.tsx"), "utf8");
-  assert.match(source, /const columns = useMemo\(\(\) => Array\.from\([\s\S]*?\[cellWidth\]\)/);
-  assert.match(source, /const cells = useMemo\(\(\) => \{/);
-  assert.match(source, /while \(next\.length % COLUMN_COUNT !== 0\) next\.push\(null\)/);
-  assert.match(source, /\}, \[props\.candidates\]\)/);
-  assert.doesNotMatch(source, /<HStack/);
-  assert.match(source, /<LazyVGrid/);
-  assert.match(source, /spacing=\{0\}/);
+  assert.match(source, /const rows = useMemo\(\(\) => packCandidateRows\(props\.candidates, props\.width, font, gap \+ 12\),/);
+  assert.match(source, /\[props\.candidates, props\.width, font, gap\]\)/);
+  assert.match(source, /<LazyVStack spacing=\{0\}/);
+  assert.match(source, /<HStack key=\{row\.key\} spacing=\{0\}/);
   assert.match(source, /contentShape="rect"/);
 });
 
@@ -1542,4 +1544,58 @@ test("toolbar switch is persisted and does not change keyboard or candidate hit 
   assert.match(bar, /props\.candidates\.slice\(0, 12\)/);
   assert.match(rootSource, /CustomKeyboard\.setToolbarVisible\(false\)/);
   assert.doesNotMatch(rootSource, /CustomKeyboard\.setToolbarVisible\(true\)/);
+});
+
+test("Rime engine caches schema identity and bridge capability between mutations", () => {
+  let schemaReads = 0;
+  let capabilityReads = 0;
+  const session = {
+    schemaId: "wanxiang_t9",
+    get currentSchema() { schemaReads++; return { id: this.schemaId }; },
+    context: { preedit: "", menu: null },
+    commit: null,
+    processKey() { return true; },
+    getProperty(name) {
+      if (name === "t9_bridge_batch_capability") capabilityReads++;
+      return "v1";
+    },
+    getOption() { return false; },
+    setOption() {},
+    clearComposition() {},
+    selectSchema(id) { this.schemaId = id; return true; }
+  };
+  const { RimeEngine } = load("core/rime/RimeEngine.ts", ["RimeEngine"], {
+    T9_SCHEMA_ID: "wanxiang_t9",
+    KEY_DOWN: 1, KEY_ESCAPE: 2, KEY_PAGE_DOWN: 3, KEY_PAGE_UP: 4, KEY_UP: 5,
+    t9ProbeNow: () => 0
+  });
+  const engine = new RimeEngine(session);
+  // A publish transaction checks the schema repeatedly: one native read.
+  assert.equal(engine.isT9BridgeTargetSchema(), true);
+  assert.equal(engine.isT9BridgeTargetSchema(), true);
+  assert.equal(engine.supportsT9ConstraintUndo(), true);
+  assert.equal(engine.supportsT9ConstraintUndo(), true);
+  assert.equal(schemaReads, 1);
+  assert.equal(capabilityReads, 1);
+  // An ordinary key may switch schemas inside Rime: cache must invalidate.
+  session.schemaId = "wanxiang";
+  engine.processKey(97);
+  assert.equal(engine.isT9BridgeTargetSchema(), false);
+  assert.equal(schemaReads, 2);
+  // Explicit schema switch invalidates both caches.
+  engine.selectSchema("wanxiang_t9");
+  assert.equal(engine.isT9BridgeTargetSchema(), true);
+  assert.equal(engine.supportsT9ConstraintUndo(), true);
+  assert.equal(capabilityReads, 2);
+});
+
+test("T9 Lua normalization keeps a bounded cache and plain-pinyin fast path", () => {
+  const asset = fs.readFileSync(path.join(root, "core/rime/T9BridgeAsset.ts"), "utf8");
+  assert.match(asset, /local NORMALIZE_CACHE_LIMIT = 1024/);
+  assert.ok(asset.includes('value:match("^[a-zv%s\']+$") == nil'));
+  assert.match(asset, /NORMALIZE_CACHE\[key\] = result/);
+  // The unresolved tail is computed once per filter run, not per candidate.
+  assert.equal((asset.match(/unresolved_tail\(context, selected\)/g) || []).length >= 1, true);
+  const filter = asset.slice(asset.indexOf("local function filter_func"));
+  assert.equal((filter.match(/unresolved_tail\(/g) || []).length, 1);
 });

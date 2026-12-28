@@ -268,4 +268,20 @@ for sample=1,1200 do
   end
 end
 
+-- Normalization equivalence: tone marks, auxiliary codes, tone digits and
+-- uppercase comments must resolve to the same spelling path as plain
+-- lowercase pinyin (the fast path must not change results), and repeated
+-- probes over the same comments (cache hits) must stay identical.
+for _,comment in ipairs({
+  "shi gan lan", "SHI GAN LAN", "shī gān lán",
+  "shi;ab gan;cd lan;ef", "shi1 gan1 lan2", "Shī1;ab gān;cd lán2",
+}) do
+  local sim=setup("shi gan lan","full")
+  sim.menu.candidates={{comment=comment,text="whole"}}
+  includes(sim.probe(),"shi","normalize comment="..comment)
+  same(sim.select("shi"),1,"normalize accept shi comment="..comment)
+  includes(sim.probe(),"gan","normalize gan comment="..comment)
+  same(sim.probe(),sim.probe(),"normalize cache stable comment="..comment)
+end
+
 print("T9_BRIDGE_SIM_PASS sequences="..successful.." assertions="..checks)

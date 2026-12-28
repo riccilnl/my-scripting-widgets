@@ -52,8 +52,10 @@ export class InputController {
           capsLocked = false;
           shifted = !state.shifted;
         }
+        // Shift/Caps is keyboard-side state only and dispatch skips publish
+        // for it, so do not pay a native context snapshot here.
         return {
-          snapshot: this.engine.peek(),
+          snapshot: { context: null, commit: null },
           shifted,
           capsLocked,
           lastShiftTapAt: nowMs,

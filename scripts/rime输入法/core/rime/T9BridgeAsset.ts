@@ -243,24 +243,45 @@ local function split_compact_pinyin(token)
   return solve(1) or { token }
 end
 
+-- Candidate comments repeat across keys and across the probe/filter scans,
+-- while normalization is the hottest Lua loop. Cache by raw text (bounded;
+-- callers only read the returned path) and skip the tone/auxiliary/digit
+-- substitutions entirely for plain lowercase pinyin, where every one of
+-- them is a no-op.
+local NORMALIZE_CACHE = {}
+local NORMALIZE_CACHE_COUNT = 0
+local NORMALIZE_CACHE_LIMIT = 1024
+
 local function normalize_pinyin_text(text)
-  local value = tostring(text or ""):lower()
-  if value == "" then return {} end
-  value = value:gsub("ǖ", "v"):gsub("ǘ", "v"):gsub("ǚ", "v"):gsub("ǜ", "v"):gsub("ü", "v")
-  value = value:gsub("ā", "a"):gsub("á", "a"):gsub("ǎ", "a"):gsub("à", "a")
-  value = value:gsub("ō", "o"):gsub("ó", "o"):gsub("ǒ", "o"):gsub("ò", "o")
-  value = value:gsub("ē", "e"):gsub("é", "e"):gsub("ě", "e"):gsub("è", "e")
-  value = value:gsub("ī", "i"):gsub("í", "i"):gsub("ǐ", "i"):gsub("ì", "i")
-  value = value:gsub("ū", "u"):gsub("ú", "u"):gsub("ǔ", "u"):gsub("ù", "u")
-  value = value:gsub("ń", "n"):gsub("ň", "n"):gsub("ǹ", "n"):gsub("ḿ", "m")
-  -- Wanxiang auxiliary codes after ';' are not pinyin.
-  value = value:gsub(";[^%s'，,]*", "")
-  value = value:gsub("[1-5]", "")
+  local key = tostring(text or "")
+  if key == "" then return {} end
+  local cached = NORMALIZE_CACHE[key]
+  if cached ~= nil then return cached end
+  local value = key:lower()
+  if value:match("^[a-zv%s']+$") == nil then
+    value = value:gsub("ǖ", "v"):gsub("ǘ", "v"):gsub("ǚ", "v"):gsub("ǜ", "v"):gsub("ü", "v")
+    value = value:gsub("ā", "a"):gsub("á", "a"):gsub("ǎ", "a"):gsub("à", "a")
+    value = value:gsub("ō", "o"):gsub("ó", "o"):gsub("ǒ", "o"):gsub("ò", "o")
+    value = value:gsub("ē", "e"):gsub("é", "e"):gsub("ě", "e"):gsub("è", "e")
+    value = value:gsub("ī", "i"):gsub("í", "i"):gsub("ǐ", "i"):gsub("ì", "i")
+    value = value:gsub("ū", "u"):gsub("ú", "u"):gsub("ǔ", "u"):gsub("ù", "u")
+    value = value:gsub("ń", "n"):gsub("ň", "n"):gsub("ǹ", "n"):gsub("ḿ", "m")
+    -- Wanxiang auxiliary codes after ';' are not pinyin.
+    value = value:gsub(";[^%s'，,]*", "")
+    value = value:gsub("[1-5]", "")
+  end
 
   local raw = {}
   for word in value:gmatch("[a-zv]+") do raw[#raw + 1] = word end
-  if #raw ~= 1 then return raw end
-  return split_compact_pinyin(raw[1])
+  local result = raw
+  if #raw == 1 then result = split_compact_pinyin(raw[1]) end
+  if NORMALIZE_CACHE_COUNT >= NORMALIZE_CACHE_LIMIT then
+    NORMALIZE_CACHE = {}
+    NORMALIZE_CACHE_COUNT = 0
+  end
+  NORMALIZE_CACHE[key] = result
+  NORMALIZE_CACHE_COUNT = NORMALIZE_CACHE_COUNT + 1
+  return result
 end
 
 local function candidate_pinyin_path(candidate)
@@ -748,6 +769,8 @@ local function filter_func(input, env)
     return
   end
 
+  -- The unresolved tail cannot change while this filter run iterates.
+  local tail = unresolved_tail(context, selected)
   for candidate in input:iter() do
     local path = candidate_pinyin_path(candidate)
     local keep = false
@@ -763,7 +786,6 @@ local function filter_func(input, env)
       end
     elseif #path > 0 then
       -- Active-tail fallback remains Rime-sourced and exact-code verified.
-      local tail = unresolved_tail(context, selected)
       if exact_tail_match(path[1], tail) and starts_with_text(path[1], partial) then
         keep = true
       end

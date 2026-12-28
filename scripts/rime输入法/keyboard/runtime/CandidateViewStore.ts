@@ -34,6 +34,9 @@ export class CandidateViewStore {
     const previous = this.current;
     const sameCandidates = sameDisplayedCandidates(previous.candidates, candidates);
     const index = Math.max(0, highlightedIndex);
+    // Nothing the bar displays changed: keep the snapshot and revision so
+    // subscribers do not repaint and in-flight taps stay valid.
+    if (sameCandidates && index === previous.highlightedIndex) return false;
     const snapshot = {
       candidates: sameCandidates ? previous.candidates : candidates,
       highlightedIndex: index,
