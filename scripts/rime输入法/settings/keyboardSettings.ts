@@ -7,41 +7,19 @@ export type { ChineseLayoutId, SchemePreferences } from "../contracts/preference
 
 export type KeyboardSettings = KeyboardSettingsValue;
 
-const SETTINGS_STORAGE_KEY = "rime_input_method_settings_v1";
-const SHARED_STORAGE_OPTIONS = { shared: true } as const;
+import { readScriptStorage, writeScriptStorage } from "../core/scriptStorage";
 
-function storageApi(): any {
-  return (globalThis as any).Storage;
-}
+const SETTINGS_STORAGE_KEY = "rime_input_method_settings_v1";
 
 export function readKeyboardSettings(): KeyboardSettings {
-  const storage = storageApi();
-  if (!storage) return defaultKeyboardSettingsValue();
-  try {
-    const raw = typeof storage.get === "function"
-      ? storage.get(SETTINGS_STORAGE_KEY, SHARED_STORAGE_OPTIONS)
-      : typeof storage.getString === "function"
-      ? storage.getString(SETTINGS_STORAGE_KEY, SHARED_STORAGE_OPTIONS)
-      : null;
-    if (raw == null) return defaultKeyboardSettingsValue();
-    return normalizeKeyboardSettingsValue(typeof raw === "string" ? JSON.parse(raw) : raw);
-  } catch {
-    return defaultKeyboardSettingsValue();
-  }
+  const raw = readScriptStorage(SETTINGS_STORAGE_KEY);
+  if (raw == null) return defaultKeyboardSettingsValue();
+  return normalizeKeyboardSettingsValue(raw);
 }
 
 export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
-  const storage = storageApi();
-  if (!storage) return false;
-  const normalized = normalizeKeyboardSettingsValue(settings);
-  try {
-    if (typeof storage.set === "function") {
-      return storage.set(SETTINGS_STORAGE_KEY, normalized, SHARED_STORAGE_OPTIONS) !== false;
-    }
-    if (typeof storage.setString === "function") {
-      storage.setString(SETTINGS_STORAGE_KEY, JSON.stringify(normalized), SHARED_STORAGE_OPTIONS);
-      return true;
-    }
-  } catch {}
-  return false;
+  return writeScriptStorage(
+    SETTINGS_STORAGE_KEY,
+    normalizeKeyboardSettingsValue(settings)
+  );
 }

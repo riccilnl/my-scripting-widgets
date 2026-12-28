@@ -1715,3 +1715,28 @@ test("KeyView emits speculative tap on touch-down and resolves swipe at lock", (
   assert.match(keyView, /snapshot\.state === "swipeLocked"[\s\S]*emitResolution\(\{ type: "gesture"/);
   assert.match(keyView, /cancelTouchWithoutCommit[\s\S]*undoSpeculativeTap\(\)/);
 });
+
+test("script data uses private storage with legacy shared migration", () => {
+  const storage = fs.readFileSync(path.join(root, "core/scriptStorage.ts"), "utf8");
+  assert.match(storage, /LEGACY_SHARED_OPTIONS = \{ shared: true \}/);
+  assert.match(storage, /storage\.remove\(key, LEGACY_SHARED_OPTIONS\)/);
+  for (const file of [
+    "settings/keyboardSettings.ts",
+    "settings/clipboardHistory.ts",
+    "settings/commonPhrases.ts",
+    "keyboard/runtime/AuxiliaryStorage.ts",
+    "core/rime/T9BridgeRuntime.ts",
+    "core/rime/CorrectionRuntime.ts"
+  ]) {
+    const source = fs.readFileSync(path.join(root, file), "utf8");
+    assert.doesNotMatch(source, /shared: true/, file);
+    assert.match(source, /scriptStorage/, file);
+  }
+});
+
+test("layout choice is saved first and never rolled back", () => {
+  const page = fs.readFileSync(
+    path.join(root, "ui/settings/SettingsHomePage.tsx"), "utf8");
+  assert.doesNotMatch(page, /writeKeyboardSettings\(before\)/);
+  assert.match(page, /已保存：/);
+});

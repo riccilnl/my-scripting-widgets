@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.83",
+  "version": "0.3.84",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Rollback to 0.3.73 code (phrase correction, before 0.3.74/0.3.75 perf batches) at user request; version bumped so devices update to the rolled-back code.",
+  "description": "Settings and auxiliary data move from shared to script-private storage (legacy shared values migrate once); layout choice is saved first and never rolled back when scheme enabling fails. Keyboard input path unchanged from 0.3.73.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

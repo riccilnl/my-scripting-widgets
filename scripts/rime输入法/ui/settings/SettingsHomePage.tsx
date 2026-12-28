@@ -117,16 +117,19 @@ export function SettingsHomePage() {
       return;
     }
 
+    // The layout choice is saved first and never rolled back: enabling the
+    // scheme in schema_list is best-effort and must not silently unsave it.
+    setChineseLayout(layout);
+    setSchemes(nextSchemes);
     try {
       const result = await ensureSchemeEnabled(target.id);
-      setChineseLayout(layout);
-      setSchemes(nextSchemes);
       setSchemeStatus(result.changed
         ? `${target.name} 已加入 Rime schema_list；下次唤起键盘会自动部署并使用。`
-        : "");
+        : `已保存：${layout === "t9" ? "九键" : "26 键"}。`);
     } catch (error) {
-      writeKeyboardSettings(before);
-      setSchemeStatus(`启用方案失败：${String((error as any)?.message ?? error)}`);
+      setSchemeStatus(
+        `已保存：${layout === "t9" ? "九键" : "26 键"}；启用方案失败：${String((error as any)?.message ?? error)}`
+      );
     }
   }
 

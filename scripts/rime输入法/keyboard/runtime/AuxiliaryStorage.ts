@@ -9,40 +9,14 @@ import {
   type CommonPhraseCategory
 } from "../../contracts/auxiliary";
 
-const SHARED_STORAGE_OPTIONS = { shared: true } as const;
-
-function storageApi(): any {
-  return (globalThis as any).Storage;
-}
+import { readScriptStorage, writeScriptStorage } from "../../core/scriptStorage";
 
 function readShared(key: string): unknown {
-  const storage = storageApi();
-  if (!storage) return null;
-  try {
-    const raw = typeof storage.get === "function"
-      ? storage.get(key, SHARED_STORAGE_OPTIONS)
-      : typeof storage.getString === "function"
-      ? storage.getString(key, SHARED_STORAGE_OPTIONS)
-      : null;
-    return typeof raw === "string" ? JSON.parse(raw) : raw;
-  } catch {
-    return null;
-  }
+  return readScriptStorage(key);
 }
 
 function writeShared(key: string, value: unknown): boolean {
-  const storage = storageApi();
-  if (!storage) return false;
-  try {
-    if (typeof storage.set === "function") {
-      return storage.set(key, value, SHARED_STORAGE_OPTIONS) !== false;
-    }
-    if (typeof storage.setString === "function") {
-      storage.setString(key, JSON.stringify(value), SHARED_STORAGE_OPTIONS);
-      return true;
-    }
-  } catch {}
-  return false;
+  return writeScriptStorage(key, value);
 }
 
 export function loadClipboardHistory(): string[] {

@@ -1,4 +1,5 @@
 import { Path } from "scripting";
+import { readScriptStorage, writeScriptStorage } from "../scriptStorage";
 import { T9_BRIDGE_LUA } from "./T9BridgeAsset";
 import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 
@@ -18,7 +19,6 @@ function assetFingerprint(): string {
   }
   return `${T9_BRIDGE_LUA.length}:${(hash >>> 0).toString(16)}`;
 }
-const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
 export type T9BridgeRuntimeResult = {
   ready: boolean;
@@ -43,20 +43,9 @@ type RimePaths = {
   userDataDir: string;
 };
 
-function storageApi(): any {
-  return (globalThis as any).Storage;
-}
-
 function readRuntimeMarker(): RuntimeMarker | null {
-  const storage = storageApi();
-  if (!storage) return null;
   try {
-    const raw = typeof storage.get === "function"
-      ? storage.get(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
-      : typeof storage.getString === "function"
-      ? storage.getString(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
-      : null;
-    const value = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const value = readScriptStorage(RUNTIME_MARKER_KEY);
     if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION || value.asset !== assetFingerprint()) return null;
     const lua = value.lua;
     const custom = value.custom;
@@ -75,17 +64,7 @@ function readRuntimeMarker(): RuntimeMarker | null {
 }
 
 function writeRuntimeMarker(marker: RuntimeMarker): void {
-  const storage = storageApi();
-  if (!storage) return;
-  try {
-    if (typeof storage.set === "function") {
-      storage.set(RUNTIME_MARKER_KEY, marker, SHARED_STORAGE_OPTIONS);
-      return;
-    }
-    if (typeof storage.setString === "function") {
-      storage.setString(RUNTIME_MARKER_KEY, JSON.stringify(marker), SHARED_STORAGE_OPTIONS);
-    }
-  } catch {}
+  writeScriptStorage(RUNTIME_MARKER_KEY, marker);
 }
 
 async function fileStamp(fm: any, path: string): Promise<FileStamp | null> {
