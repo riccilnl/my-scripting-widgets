@@ -56,6 +56,13 @@ check(texts(run("zhognguo"))[1] == "中国", "zhognguo -> 中国 first")
 check(texts(run("zhogguo"))[1] == "中国", "zhogguo -> 中国 first")
 check(texts(run("jintain"))[1] == "今天", "jintain -> 今天 first")
 
+-- Phrase-level correction: intended rangwokankan, typed rangeokankan
+-- (w/e adjacent). The phrase is not a dictionary word; segmentation
+-- scoring must still rank 让我看看 first.
+check(texts(run("rangeokankan"))[1] == "让我看看", "rangeokankan -> 让我看看 first")
+check(#run("rangwokankan") == 0, "rangwokankan no correction")
+check(#run("womenquchifanba") == 0, "correct phrase no correction")
+
 -- Correct spellings and in-progress prefixes never trigger.
 check(#run("zhongguo") == 0, "zhongguo no correction")
 check(#run("xuexiao") == 0, "xuexiao no correction")

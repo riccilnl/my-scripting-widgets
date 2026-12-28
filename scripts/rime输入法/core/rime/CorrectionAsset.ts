@@ -30009,7 +30009,413 @@ mibao|密报,秘宝|2.18
 zunzhang|尊长|2.18
 ]]
 
-local SYLLABLES = "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen ceng cha chai chan chang chao che chen cheng chi chong chou chu chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo da dai dan dang dao de dei deng di dian diao die ding diu dong dou du duan dui dun duo e ei en er fa fan fang fei fen feng fo fou fu ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun ka kai kan kang kao ke ken keng kong kou ku kua kuai kuan kuang kui kun kuo la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu long lou lu luan lun luo lv lve ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu n na nai nan nang nao ne nei nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nuo nv nve o ou pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren reng ri rong rou ru rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo ta tai tan tang tao te teng ti tian tiao tie ting tong tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wu xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo"
+local SYLLABLE_DATA = [[
+a|阿|-7.56
+ai|爱|-7.06
+an|安|-5.92
+ang|昂|-9.91
+ao|奥|-8.07
+ba|把|-5.82
+bai|白|-6.18
+ban|半|-5.97
+bang|邦|-7.12
+bao|报|-5.70
+bei|北|-5.33
+ben|本|-5.94
+beng|崩|-9.49
+bi|比|-5.71
+bian|变|-5.70
+biao|表|-6.27
+bie|别|-6.95
+bin|宾|-8.69
+bing|并|-5.90
+bo|波|-6.71
+bu|不|-4.27
+ca|擦|-9.92
+cai|才|-6.00
+can|参|-7.10
+cang|藏|-7.94
+cao|草|-7.41
+ce|策|-7.09
+cen|涔|-10.11
+ceng|曾|-7.13
+cha|察|-6.52
+chai|拆|-8.83
+chan|产|-6.11
+chang|场|-5.49
+chao|朝|-6.74
+che|车|-7.00
+chen|陈|-6.87
+cheng|成|-4.91
+chi|持|-6.32
+chong|冲|-6.75
+chou|抽|-7.66
+chu|出|-5.04
+chuai|揣|-11.13
+chuan|传|-6.58
+chuang|创|-7.18
+chui|吹|-8.46
+chun|春|-7.60
+chuo|戳|-10.18
+ci|此|-5.58
+cong|从|-6.28
+cou|凑|-10.33
+cu|促|-8.29
+cuan|窜|-10.01
+cui|催|-8.58
+cun|存|-7.00
+cuo|错|-7.61
+da|大|-4.69
+dai|代|-5.78
+dan|但|-5.71
+dang|当|-5.90
+dao|到|-4.65
+de|的|-4.93
+dei|得|-11.68
+deng|等|-5.80
+di|地|-4.70
+dian|点|-5.76
+diao|调|-7.27
+die|爹|-8.25
+ding|定|-5.91
+diu|丢|-9.91
+dong|动|-5.46
+dou|都|-5.89
+du|度|-5.80
+duan|段|-6.48
+dui|对|-5.50
+dun|顿|-7.55
+duo|多|-5.79
+e|额|-6.86
+ei|诶|-14.72
+en|恩|-8.54
+er|而|-5.26
+fa|发|-5.18
+fan|反|-5.99
+fang|方|-5.34
+fei|非|-6.23
+fen|分|-5.61
+feng|风|-6.21
+fo|佛|-9.28
+fou|否|-8.42
+fu|府|-5.08
+ga|尬|-10.02
+gai|改|-6.31
+gan|干|-6.17
+gang|刚|-6.89
+gao|高|-5.80
+ge|个|-4.74
+gei|给|-7.06
+gen|根|-6.91
+geng|更|-6.88
+gong|工|-4.90
+gou|构|-6.71
+gu|古|-5.82
+gua|挂|-8.05
+guai|怪|-8.31
+guan|关|-5.44
+guang|光|-6.54
+gui|规|-6.31
+gun|滚|-9.01
+guo|国|-4.54
+ha|哈|-8.48
+hai|还|-5.53
+han|汉|-6.19
+hang|航|-7.20
+hao|好|-5.79
+he|和|-4.60
+hei|黑|-7.79
+hen|很|-6.71
+heng|横|-7.93
+hong|红|-6.74
+hou|后|-5.49
+hu|湖|-5.65
+hua|化|-5.32
+huai|怀|-7.79
+huan|环|-6.60
+huang|黄|-6.36
+hui|会|-5.11
+hun|婚|-7.65
+huo|或|-5.68
+ji|机|-4.04
+jia|家|-5.03
+jian|建|-4.74
+jiang|将|-5.57
+jiao|教|-5.44
+jie|结|-5.18
+jin|进|-5.01
+jing|经|-5.00
+jiong|炯|-10.25
+jiu|就|-5.25
+ju|据|-5.48
+juan|卷|-7.76
+jue|决|-6.28
+jun|军|-5.86
+ka|卡|-8.56
+kai|开|-6.13
+kan|看|-6.33
+kang|抗|-7.41
+kao|考|-7.01
+ke|可|-5.19
+ken|肯|-8.50
+keng|坑|-9.84
+kong|空|-6.76
+kou|口|-6.47
+ku|苦|-7.32
+kua|跨|-8.88
+kuai|快|-7.05
+kuan|宽|-8.01
+kuang|况|-7.07
+kui|亏|-8.32
+kun|困|-8.14
+kuo|括|-7.46
+la|拉|-7.05
+lai|来|-5.29
+lan|兰|-7.19
+lang|朗|-7.73
+lao|老|-6.40
+le|了|-4.62
+lei|类|-6.67
+leng|冷|-8.22
+li|里|-4.44
+lia|俩|-10.03
+lian|联|-6.05
+liang|两|-5.54
+liao|料|-6.78
+lie|列|-7.07
+lin|林|-6.77
+ling|领|-5.90
+liu|流|-6.14
+long|龙|-7.29
+lou|楼|-7.81
+lu|路|-5.96
+luan|乱|-7.98
+lun|论|-6.80
+luo|落|-6.68
+lv|律|-6.40
+lve|略|-7.99
+ma|马|-6.30
+mai|买|-7.23
+man|满|-7.04
+mang|忙|-7.96
+mao|毛|-7.01
+me|么|-6.34
+mei|没|-5.50
+men|们|-5.21
+meng|蒙|-7.37
+mi|米|-6.33
+mian|面|-5.88
+miao|庙|-7.65
+mie|灭|-8.79
+min|民|-5.92
+ming|明|-5.47
+miu|谬|-11.41
+mo|模|-6.48
+mou|某|-7.89
+mu|目|-6.06
+n|嗯|-10.68
+na|那|-5.78
+nai|奶|-8.00
+nan|南|-5.95
+nang|囊|-9.95
+nao|脑|-7.85
+ne|呢|-8.10
+nei|内|-6.43
+nen|嫩|-9.93
+neng|能|-5.96
+ni|你|-5.74
+nian|年|-5.21
+niang|娘|-8.20
+niao|鸟|-8.92
+nie|捏|-9.31
+nin|您|-8.72
+ning|宁|-8.06
+niu|牛|-8.08
+nong|农|-7.05
+nou|鐞|-12.44
+nu|怒|-7.84
+nuan|暖|-9.10
+nuo|诺|-8.84
+nv|女|-6.97
+nve|虐|-11.34
+o|哦|-9.99
+ou|欧|-7.80
+pa|怕|-7.81
+pai|派|-6.77
+pan|判|-7.41
+pang|旁|-8.02
+pao|炮|-7.59
+pei|配|-7.30
+pen|盆|-9.08
+peng|朋|-7.67
+pi|批|-6.86
+pian|片|-7.15
+piao|票|-8.10
+pie|撇|-10.42
+pin|品|-6.55
+ping|平|-6.17
+po|破|-7.01
+pou|剖|-10.76
+pu|普|-7.16
+qi|其|-4.66
+qia|恰|-9.36
+qian|前|-5.58
+qiang|强|-6.62
+qiao|桥|-7.02
+qie|且|-6.98
+qin|亲|-6.74
+qing|情|-5.53
+qiong|穷|-9.13
+qiu|求|-6.59
+qu|去|-5.17
+quan|全|-5.62
+que|却|-6.54
+qun|群|-7.53
+ran|然|-6.11
+rang|让|-7.27
+rao|绕|-8.61
+re|热|-7.57
+ren|人|-4.44
+reng|仍|-8.02
+ri|日|-6.11
+rong|容|-6.92
+rou|肉|-8.03
+ru|如|-5.68
+rua|挼|-15.61
+ruan|软|-8.54
+rui|瑞|-8.81
+run|润|-8.90
+ruo|若|-7.59
+sa|萨|-8.54
+sai|赛|-7.68
+san|三|-6.24
+sang|丧|-8.98
+sao|扫|-8.92
+se|色|-7.01
+sen|森|-9.00
+seng|僧|-9.29
+sha|杀|-6.99
+shai|晒|-10.20
+shan|山|-6.03
+shang|上|-4.98
+shao|少|-6.57
+she|设|-5.87
+shei|谁|-14.98
+shen|身|-5.37
+sheng|生|-4.94
+shi|是|-3.35
+shou|手|-5.34
+shu|数|-5.23
+shua|刷|-9.45
+shuai|率|-8.29
+shuan|拴|-10.84
+shuang|双|-7.59
+shui|水|-6.12
+shun|顺|-8.23
+shuo|说|-5.62
+si|四|-5.39
+song|送|-7.08
+sou|搜|-8.42
+su|速|-6.35
+suan|算|-7.30
+sui|随|-6.56
+sun|孙|-7.85
+suo|所|-6.05
+ta|他|-4.83
+tai|太|-6.10
+tan|谈|-6.74
+tang|堂|-7.10
+tao|讨|-7.12
+te|特|-6.79
+teng|腾|-8.76
+ti|体|-5.49
+tian|天|-5.78
+tiao|条|-6.60
+tie|铁|-7.40
+ting|听|-6.33
+tong|同|-5.27
+tou|头|-6.09
+tu|土|-6.22
+tuan|团|-7.26
+tui|推|-7.12
+tun|吞|-9.17
+tuo|托|-7.49
+wa|瓦|-7.99
+wai|外|-6.28
+wan|万|-5.88
+wang|王|-5.84
+wei|为|-4.43
+wen|文|-5.56
+weng|翁|-9.65
+wo|我|-5.28
+wu|无|-4.88
+xi|西|-5.06
+xia|下|-5.48
+xian|现|-5.00
+xiang|相|-4.88
+xiao|小|-5.36
+xie|些|-5.82
+xin|心|-5.32
+xing|行|-4.93
+xiong|兄|-7.27
+xiu|修|-7.06
+xu|许|-5.99
+xuan|选|-6.58
+xue|学|-5.51
+xun|训|-6.92
+ya|亚|-6.52
+yan|眼|-5.39
+yang|样|-5.61
+yao|要|-5.29
+ye|也|-4.94
+yi|一|-3.63
+yin|因|-5.69
+ying|应|-5.68
+yo|哟|-10.66
+yong|用|-5.68
+you|有|-4.27
+yu|于|-4.63
+yuan|员|-4.91
+yue|月|-5.72
+yun|运|-6.59
+za|杂|-8.28
+zai|在|-4.61
+zan|咱|-7.82
+zang|藏|-8.45
+zao|造|-6.55
+ze|则|-6.64
+zei|贼|-9.09
+zen|怎|-7.64
+zeng|增|-7.20
+zha|炸|-8.10
+zhai|寨|-8.21
+zhan|战|-5.65
+zhang|长|-5.50
+zhao|照|-6.32
+zhe|这|-4.56
+zhen|真|-6.14
+zheng|政|-5.14
+zhi|之|-4.05
+zhong|中|-4.41
+zhou|州|-6.16
+zhu|主|-5.09
+zhua|抓|-8.86
+zhuai|拽|-11.34
+zhuan|专|-6.54
+zhuang|装|-6.68
+zhui|追|-8.24
+zhun|准|-7.48
+zhuo|桌|-7.96
+zi|子|-4.76
+zong|总|-6.33
+zou|走|-6.92
+zu|族|-5.99
+zuan|钻|-9.58
+zui|最|-6.25
+zun|尊|-8.60
+zuo|作|-5.35
+]]
+local LOG_TOTAL = 17.8720
 
 local ADJ = {
   q = "wa", w = "qeas", e = "wrsd", r = "etdf", t = "ryfg", y = "tugh",
@@ -30026,6 +30432,7 @@ local CACHE_LIMIT = 256
 
 local syllable_set = nil
 local syllable_prefix_set = nil
+local syllable_data = nil
 local word_table = nil
 local result_cache = {}
 local result_cache_size = 0
@@ -30034,8 +30441,10 @@ local function ensure_syllables()
   if syllable_set then return end
   syllable_set = {}
   syllable_prefix_set = {}
-  for syl in SYLLABLES:gmatch("[a-z]+") do
+  syllable_data = {}
+  for syl, char, score in SYLLABLE_DATA:gmatch("([a-z]+)|([^|]+)|([-%d%.]+)") do
     syllable_set[syl] = true
+    syllable_data[syl] = { char, tonumber(score) or -12 }
     for i = 1, #syl - 1 do
       syllable_prefix_set[syl:sub(1, i)] = true
     end
@@ -30145,6 +30554,103 @@ local function correct(s)
   return out
 end
 
+
+-- Phrase-level correction for long compositions (rangwokankan typed as
+-- rangeokankan): the intended phrase is not a single dictionary word, so
+-- score one-edit variants by best segmentation (word table + syllable
+-- fallback, log-probability) and offer only variants that decode much
+-- better than the typed spelling itself.
+local function decode(s)
+  ensure_syllables()
+  ensure_table()
+  local n = #s
+  local dp_score = { [0] = 0 }
+  local dp_text = { [0] = "" }
+  for i = 0, n - 1 do
+    local base = dp_score[i]
+    if base then
+      for j = i + 1, math.min(n, i + 12) do
+        local sub = s:sub(i + 1, j)
+        local entry = word_table[sub]
+        if entry then
+          local score = base + entry[3] * 2 - LOG_TOTAL
+          if not dp_score[j] or score > dp_score[j] then
+            dp_score[j] = score
+            dp_text[j] = dp_text[i] .. entry[1]
+          end
+        end
+        if j - i <= 6 then
+          local syl = syllable_data[sub]
+          if syl then
+            local score = base + syl[2] - 2.0
+            if not dp_score[j] or score > dp_score[j] then
+              dp_score[j] = score
+              dp_text[j] = dp_text[i] .. syl[1]
+            end
+          end
+        end
+      end
+    end
+  end
+  if not dp_score[n] then return nil end
+  return dp_score[n], dp_text[n]
+end
+
+local function phrase_correct(s)
+  local orig_score = decode(s)
+  if orig_score and orig_score / #s >= -2.0 then return {} end
+  local base = orig_score or -30
+  local best = {}
+  local function consider(v, cost)
+    if v == s or best[v] then return end
+    local score, text = decode(v)
+    if score then
+      best[v] = { word = text, py = v, gain = score - cost * 1.5 - base }
+    end
+  end
+  local n = #s
+  for i = 1, n do
+    local ch = s:sub(i, i)
+    local pre, post = s:sub(1, i - 1), s:sub(i + 1)
+    local adj = ADJ[ch] or ""
+    for j = 1, #adj do
+      consider(pre .. adj:sub(j, j) .. post, 1.0)
+    end
+    consider(pre .. post, 1.5)
+  end
+  for i = 0, n do
+    local pre, post = s:sub(1, i), s:sub(i + 1)
+    local ctx = (i > 0 and (ADJ[s:sub(i, i)] or "") or "")
+      .. (i < n and (ADJ[s:sub(i + 1, i + 1)] or "") or "")
+    for j = 1, 26 do
+      local c2 = ALPHA:sub(j, j)
+      if ctx:find(c2, 1, true) then
+        consider(pre .. c2 .. post, 1.2)
+      end
+    end
+  end
+  for i = 1, n - 1 do
+    local a, b = s:sub(i, i), s:sub(i + 1, i + 1)
+    if a ~= b then
+      consider(s:sub(1, i - 1) .. b .. a .. s:sub(i + 2), 1.0)
+    end
+  end
+  local ranked = {}
+  for _, item in pairs(best) do
+    if item.gain > 2.0 then ranked[#ranked + 1] = item end
+  end
+  table.sort(ranked, function(x, y) return x.gain > y.gain end)
+  local out, seen = {}, {}
+  for _, item in ipairs(ranked) do
+    if not seen[item.word] then
+      seen[item.word] = true
+      out[#out + 1] = item
+      if #out >= 3 then break end
+    end
+  end
+  return out
+end
+
 local function segmentable_full(s)
   ensure_syllables()
   local n = #s
@@ -30164,6 +30670,7 @@ local function translator(input, seg, env)
   if #input < 2 or #input > MAX_INPUT then return end
   if input:match("^[a-z]+$") == nil then return end
   if seg and seg.has_tag and not seg:has_tag("abc") then return end
+  local phrase_only = false
   if still_typing(input) then
     -- A long, fully segmentable spelling with no exact word is more likely a
     -- finished typo (jintain) than a prefix still being typed. Correction
@@ -30171,16 +30678,32 @@ local function translator(input, seg, env)
     if #input < 6 or not segmentable_full(input) then return end
     ensure_table()
     if word_table[input] then return end
+    phrase_only = true
   end
   local start = seg and seg.start or 0
   local finish = seg and seg._end or #input
+  local seen = {}
+  if #input >= 6 then
+    for _, item in ipairs(phrase_correct(input)) do
+      if not seen[item.word] then
+        seen[item.word] = true
+        local cand = Candidate("typo_correction", start, finish, item.word, item.py)
+        cand.quality = math.min(-1.5, -4.0 + item.gain * 0.3)
+        yield(cand)
+      end
+    end
+  end
+  if phrase_only then return end
   for _, item in ipairs(correct(input)) do
-    local cand = Candidate("typo_correction", start, finish, item.word, item.py)
-    -- Below exact-match candidates, above an empty menu.
-    cand.quality = item.score - 8.0
-    yield(cand)
+    if not seen[item.word] then
+      seen[item.word] = true
+      local cand = Candidate("typo_correction", start, finish, item.word, item.py)
+      -- Below exact-match candidates, above an empty menu.
+      cand.quality = item.score - 8.0
+      yield(cand)
+    end
   end
 end
 
-return { func = translator, _correct = correct, _still_typing = still_typing }
+return { func = translator, _correct = correct, _still_typing = still_typing, _phrase_correct = phrase_correct, _decode = decode }
 `;
