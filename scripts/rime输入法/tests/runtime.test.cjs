@@ -90,36 +90,61 @@ test("queue maintains FIFO for reentrant calls and ignores abandoned promises", 
   assert.deepEqual(a, [1, 2, 3, 5]);
 });
 
-test("lighter keyboard haptics use synchronous selection tick without Core Haptics backlog", () => {
+test("crisp keyboard haptics use one synchronous rigid impact without Core Haptics backlog", () => {
   let now = 1000;
-  const stats = { selection: 0, light: 0, transient: 0, engines: 0 };
+  const stats = { rigid: 0, medium: 0, selection: 0, light: 0, transient: 0, engines: 0 };
   const h = load("keyboard/feedback/haptics.ts",
     ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
       Date: { now: () => now },
-      HapticFeedback: { selection() { stats.selection++; }, lightImpact() { stats.light++; } },
+      HapticFeedback: { rigidImpact() { stats.rigid++; }, mediumImpact() { stats.medium++; }, selection() { stats.selection++; }, lightImpact() { stats.light++; } },
       Haptics: { transient() { stats.transient++; throw new Error("async forbidden"); } },
       HapticEngine: class { constructor() { stats.engines++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 5; }
-  assert.deepEqual(stats, { selection: 2, light: 0, transient: 0, engines: 0 });
+  assert.deepEqual(stats, { rigid: 2, medium: 0, selection: 0, light: 0, transient: 0, engines: 0 });
   h.playKeyboardHaptic(false);
-  assert.equal(stats.selection, 2, "disabled feedback must be silent");
+  assert.equal(stats.rigid, 2, "disabled feedback must be silent");
   h.disposeKeyboardHaptics();
   h.playKeyboardHaptic(true);
-  assert.equal(stats.selection, 3, "after keyboard lifecycle restart live taps resume");
+  assert.equal(stats.rigid, 3, "after keyboard lifecycle restart live taps resume");
+  const before = stats.rigid;
+  for (let i = 0; i < 20; i++) { now += 60; h.playKeyboardHaptic(true); }
+  assert.equal(stats.rigid - before, 20, "normal rapid typing has one pulse per key");
+  assert.equal(stats.medium + stats.selection + stats.light + stats.transient + stats.engines, 0);
 });
 
 test("native feedback failure cannot block input or create a future replay", () => {
   let now = 1000;
   let attempts = 0;
+  let secondPulses = 0;
   const h = load("keyboard/feedback/haptics.ts",
     ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
       Date: { now: () => now },
-      HapticFeedback: { selection() { attempts++; throw new Error("unavailable"); } }
+      HapticFeedback: { rigidImpact() { attempts++; throw new Error("unavailable"); }, mediumImpact() { secondPulses++; }, selection() { secondPulses++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 10; }
   assert.equal(attempts, 20);
+  assert.equal(secondPulses, 0, "failed native call cannot trigger an additional pulse");
   h.disposeKeyboardHaptics();
+});
+
+test("older feedback APIs fall back to one available synchronous impact or selection", () => {
+  const calls = [];
+  const available = {
+    mediumImpact() { calls.push("medium"); },
+    selection() { calls.push("selection"); }
+  };
+  const h = load("keyboard/feedback/haptics.ts", ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
+    HapticFeedback: available, Date: { now: () => 1000 }
+  });
+  h.playKeyboardHaptic(true);
+  delete available.mediumImpact;
+  h.disposeKeyboardHaptics();
+  h.playKeyboardHaptic(true);
+  delete available.selection;
+  h.disposeKeyboardHaptics();
+  h.playKeyboardHaptic(true);
+  assert.deepEqual(calls, ["medium", "selection"]);
 });
 test("bounded clipboard wait unblocks queued typing and drops late paste", async () => {
   let resolvePaste;
@@ -963,7 +988,7 @@ test("official haptic toggle writes existing preference and uses live value", ()
   assert.match(settings, /persistKeyboardPatch\(\{ feedbackPreferences \}\)/);
   assert.match(settings, /feedbackPreferences = \{ \.\.\.current\.feedbackPreferences, hapticsEnabled: value \}/);
   assert.doesNotMatch(settings, /诊断版暂停|disabled=\{true\}/);
-  assert.match(source, /HapticFeedback\.selection\(\)/);
+  assert.match(source, /HapticFeedback\.rigidImpact\(\)/);
   assert.doesNotMatch(source, /HapticEngine|Haptics\.transient\(/);
 });
 test("keyboard gestures continue to use the common haptic wrapper", () => {

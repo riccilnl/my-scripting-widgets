@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.89",
+  "version": "0.3.90",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Refresh feedback preferences on keyboard resume; dispatch letters before touch feedback and avoid redundant idle ASCII context reads.",
+  "description": "Tune keyboard feedback to a crisp, short native rigid impact while preserving responsive input.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

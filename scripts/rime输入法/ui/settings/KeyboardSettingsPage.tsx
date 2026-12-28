@@ -153,7 +153,7 @@ export function KeyboardSettingsPage() {
     <List navigationTitle="键盘设置" navigationBarTitleDisplayMode="inline">
       <Section
         header={<Text>输入反馈</Text>}
-        footer={<Text>按键震动使用 Scripting 同步轻触反馈，关闭时不产生脚本触觉调用；切换设置后重新唤起键盘生效。</Text>}
+        footer={<Text>按键震动为清晰短促的触感，关闭时无震动。重新唤起键盘即应用设置。</Text>}
       >
         <Toggle
           title="按键震动反馈"
