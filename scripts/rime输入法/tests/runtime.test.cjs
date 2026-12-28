@@ -1716,24 +1716,6 @@ test("KeyView emits speculative tap on touch-down and resolves swipe at lock", (
   assert.match(keyView, /cancelTouchWithoutCommit[\s\S]*undoSpeculativeTap\(\)/);
 });
 
-test("script data uses private storage with legacy shared migration", () => {
-  const storage = fs.readFileSync(path.join(root, "core/scriptStorage.ts"), "utf8");
-  assert.match(storage, /SHARED_OPTIONS = \{ shared: true \}/);
-  assert.match(storage, /__rime_script_storage_v1__/);
-  assert.doesNotMatch(storage, /storage\.remove/);
-  for (const file of [
-    "settings/keyboardSettings.ts",
-    "settings/clipboardHistory.ts",
-    "settings/commonPhrases.ts",
-    "keyboard/runtime/AuxiliaryStorage.ts",
-    "core/rime/T9BridgeRuntime.ts",
-    "core/rime/CorrectionRuntime.ts"
-  ]) {
-    const source = fs.readFileSync(path.join(root, file), "utf8");
-    assert.doesNotMatch(source, /shared: true/, file);
-    assert.match(source, /scriptStorage/, file);
-  }
-});
 
 test("layout choice is saved first and never rolled back", () => {
   const page = fs.readFileSync(

@@ -1,5 +1,4 @@
 import { Path } from "scripting";
-import { readScriptStorage, writeScriptStorage } from "../scriptStorage";
 import { TYPO_CORRECTOR_LUA } from "./CorrectionAsset";
 import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 
@@ -12,6 +11,7 @@ const TRANSLATOR_COMPONENT = "lua_translator@*typo_corrector";
 const TRANSLATOR_PATCH_PREFIX = "engine/translators/@before ";
 const RUNTIME_MARKER_KEY = "rime_input_method_typo_corrector_runtime_v1";
 const RUNTIME_MARKER_VERSION = 1;
+const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
 function assetFingerprint(): string {
   let hash = 2166136261;
@@ -34,6 +34,10 @@ type RuntimeMarker = {
   customs: Record<string, FileStamp>;
 };
 
+function storageApi(): any {
+  return (globalThis as any).Storage;
+}
+
 function validStamp(value: any): FileStamp | null {
   if (!value || typeof value !== "object") return null;
   const size = Number(value.size);
@@ -43,8 +47,15 @@ function validStamp(value: any): FileStamp | null {
 }
 
 function readRuntimeMarker(): RuntimeMarker | null {
+  const storage = storageApi();
+  if (!storage) return null;
   try {
-    const value = readScriptStorage(RUNTIME_MARKER_KEY) as any;
+    const raw = typeof storage.get === "function"
+      ? storage.get(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
+      : typeof storage.getString === "function"
+      ? storage.getString(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
+      : null;
+    const value = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION) return null;
     if (value.asset !== assetFingerprint()) return null;
     const lua = validStamp(value.lua);
@@ -62,7 +73,17 @@ function readRuntimeMarker(): RuntimeMarker | null {
 }
 
 function writeRuntimeMarker(marker: RuntimeMarker): void {
-  writeScriptStorage(RUNTIME_MARKER_KEY, marker);
+  const storage = storageApi();
+  if (!storage) return;
+  try {
+    if (typeof storage.set === "function") {
+      storage.set(RUNTIME_MARKER_KEY, marker, SHARED_STORAGE_OPTIONS);
+      return;
+    }
+    if (typeof storage.setString === "function") {
+      storage.setString(RUNTIME_MARKER_KEY, JSON.stringify(marker), SHARED_STORAGE_OPTIONS);
+    }
+  } catch {}
 }
 
 async function fileStamp(fm: any, path: string): Promise<FileStamp | null> {

@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.86",
+  "version": "0.3.87",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Script storage writes timestamped envelopes to both private and shared storage and reads the newest, so settings and keyboard processes cannot serve each other stale values.",
+  "description": "Clean 0.3.73 baseline plus one fix: layout choice is saved first and never rolled back when scheme enabling fails. Storage unchanged from baseline.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {
