@@ -53,8 +53,13 @@ test("correction registration patches custom.yaml once and preserves existing pa
 
   const empty = ensureCorrectionRegistration("");
   assert.equal(empty.changed, true);
-  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n$/);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n/);
+  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector\*preferred_filter\n/);
 
+  const old = ensureCorrectionRegistration('patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector\n  "engine/filters/@before 0": lua_filter@*existing\n');
+  assert.equal(old.changed,true);
+  assert.equal(old.text.match(/lua_translator@\*typo_corrector/g).length,1);
+  assert.match(old.text, /"engine\/filters\/@before 1": lua_filter@\*typo_corrector\*preferred_filter/);
   const again = ensureCorrectionRegistration(empty.text);
   assert.equal(again.changed, false);
   assert.equal(again.text, empty.text);

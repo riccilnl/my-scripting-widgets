@@ -8,7 +8,7 @@ import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 
 const CORRECTOR_FILENAME = "typo_corrector.lua";
 const TRANSLATOR_COMPONENT = "lua_translator@*typo_corrector";
-const TRANSLATOR_PATCH_PREFIX = "engine/translators/@before ";
+const FILTER_COMPONENT = "lua_filter@*typo_corrector*preferred_filter";
 const RUNTIME_MARKER_KEY = "rime_input_method_typo_corrector_runtime_v1";
 const RUNTIME_MARKER_VERSION = 1;
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
@@ -182,24 +182,34 @@ async function writeText(fm: any, path: string, value: string): Promise<boolean>
 
 export function ensureCorrectionRegistration(customText: string): { changed: boolean; text: string } {
   const normalized = String(customText ?? "").replace(/\r\n?/g, "\n");
-  const registered = normalized.split("\n").some((line) => {
-    const trimmed = line.trim();
-    return !trimmed.startsWith("#") && trimmed.includes(TRANSLATOR_COMPONENT);
-  });
-  if (registered) return { changed: false, text: normalized };
+  const entries = [
+    ["translators", TRANSLATOR_COMPONENT],
+    ["filters", FILTER_COMPONENT]
+  ] as const;
+  const lines = normalized.split("\n");
+  const missing = entries.filter(([, component]) =>
+    !lines.some((line) => {
+      const trimmed = line.trim();
+      return !trimmed.startsWith("#") && trimmed.includes(component);
+    })
+  );
+  if (missing.length === 0) return { changed: false, text: normalized };
   if (/^[ \t]*patch:[ \t]*\S+/m.test(normalized)) {
     throw new Error("custom.yaml 使用了行内 patch，无法安全注册纠错翻译器");
   }
-  const used = new Set<number>();
-  for (const line of normalized.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("#")) continue;
-    const match = trimmed.match(/engine\/translators\/@before\s+(\d+)/);
-    if (match) used.add(Number(match[1]));
-  }
-  let index = 0;
-  while (used.has(index)) index += 1;
-  const addition = `  "${TRANSLATOR_PATCH_PREFIX}${index}": ${TRANSLATOR_COMPONENT}`;
+  const additions = missing.map(([kind, component]) => {
+    const used = new Set<number>();
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("#")) continue;
+      const match = trimmed.match(new RegExp("engine/" + kind + "/@before\\s+(\\d+)"));
+      if (match) used.add(Number(match[1]));
+    }
+    let index = 0;
+    while (used.has(index)) index += 1;
+    return `  "engine/${kind}/@before ${index}": ${component}`;
+  });
+  const addition = additions.join("\n");
   if (/^patch:[ \t]*$/m.test(normalized)) {
     return {
       changed: true,

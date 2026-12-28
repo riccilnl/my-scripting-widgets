@@ -90,7 +90,7 @@ test("queue maintains FIFO for reentrant calls and ignores abandoned promises", 
   assert.deepEqual(a, [1, 2, 3, 5]);
 });
 
-test("crisp keyboard haptics use one synchronous rigid impact without Core Haptics backlog", () => {
+test("light keyboard haptics use one synchronous light impact without Core Haptics backlog", () => {
   let now = 1000;
   const stats = { rigid: 0, medium: 0, selection: 0, light: 0, transient: 0, engines: 0 };
   const h = load("keyboard/feedback/haptics.ts",
@@ -101,16 +101,16 @@ test("crisp keyboard haptics use one synchronous rigid impact without Core Hapti
       HapticEngine: class { constructor() { stats.engines++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 5; }
-  assert.deepEqual(stats, { rigid: 2, medium: 0, selection: 0, light: 0, transient: 0, engines: 0 });
+  assert.deepEqual(stats, { rigid: 0, medium: 0, selection: 0, light: 2, transient: 0, engines: 0 });
   h.playKeyboardHaptic(false);
-  assert.equal(stats.rigid, 2, "disabled feedback must be silent");
+  assert.equal(stats.light, 2, "disabled feedback must be silent");
   h.disposeKeyboardHaptics();
   h.playKeyboardHaptic(true);
-  assert.equal(stats.rigid, 3, "after keyboard lifecycle restart live taps resume");
-  const before = stats.rigid;
+  assert.equal(stats.light, 3, "after keyboard lifecycle restart live taps resume");
+  const before = stats.light;
   for (let i = 0; i < 20; i++) { now += 60; h.playKeyboardHaptic(true); }
-  assert.equal(stats.rigid - before, 20, "normal rapid typing has one pulse per key");
-  assert.equal(stats.medium + stats.selection + stats.light + stats.transient + stats.engines, 0);
+  assert.equal(stats.light - before, 20, "normal rapid typing has one pulse per key");
+  assert.equal(stats.medium + stats.selection + stats.rigid + stats.transient + stats.engines, 0);
 });
 
 test("native feedback failure cannot block input or create a future replay", () => {
@@ -120,7 +120,7 @@ test("native feedback failure cannot block input or create a future replay", () 
   const h = load("keyboard/feedback/haptics.ts",
     ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
       Date: { now: () => now },
-      HapticFeedback: { rigidImpact() { attempts++; throw new Error("unavailable"); }, mediumImpact() { secondPulses++; }, selection() { secondPulses++; } }
+      HapticFeedback: { lightImpact() { attempts++; throw new Error("unavailable"); }, mediumImpact() { secondPulses++; }, selection() { secondPulses++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 10; }
   assert.equal(attempts, 20);
@@ -520,8 +520,9 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
 
   assert.match(rootSource, /const candidateStoreRef = useRef<CandidateViewStore \| null>\(null\);/);
   assert.match(rootSource, /candidateStore\.publish\(nextCandidates, Math\.max\(0,/);
-  assert.match(rootSource, /candidateActionCountRef\.current = Math\.min\(3, nextCandidates\.length\)/);
-  assert.match(rootSource, /setCandidateActionCount\(candidateActionCountRef\.current\)/);
+  assert.match(rootSource, /nextCandidateActionCount = Math\.min\(3, nextCandidates\.length\)/);
+  assert.match(rootSource, /candidateActionCountRef\.current !== nextCandidateActionCount/);
+  assert.match(rootSource, /setCandidateActionCount\(nextCandidateActionCount\)/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
   assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
@@ -850,7 +851,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
-  assert.match(publish, /if \(finalStep && engine\) setAsciiMode\(engineAscii\);/);
+  assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAscii\);/);
   // Idle-to-idle publishes skip store/host work entirely.
   assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current && candidateActionCountRef\.current === 0 &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
@@ -988,7 +989,7 @@ test("official haptic toggle writes existing preference and uses live value", ()
   assert.match(settings, /persistKeyboardPatch\(\{ feedbackPreferences \}\)/);
   assert.match(settings, /feedbackPreferences = \{ \.\.\.current\.feedbackPreferences, hapticsEnabled: value \}/);
   assert.doesNotMatch(settings, /诊断版暂停|disabled=\{true\}/);
-  assert.match(source, /HapticFeedback\.rigidImpact\(\)/);
+  assert.match(source, /HapticFeedback\.lightImpact\(\)/);
   assert.doesNotMatch(source, /HapticEngine|Haptics\.transient\(/);
 });
 test("keyboard gestures continue to use the common haptic wrapper", () => {
@@ -1331,7 +1332,7 @@ test("failed Rime switches to explicit QWERTY ASCII fallback; never leaks T9 sho
   assert.equal(run({type:"selectCandidateOnPage",index:2},true,host),false);
   assert.deepEqual(text,["h"]);
   const src = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
-  assert.match(src, /rimeFailedRef\.current = true;\s*setAsciiMode\(true\)/);
+  assert.match(src, /rimeFailedRef\.current = true;\s*syncAsciiMode\(true\)/);
   assert.match(src, /Rime 启动失败，已切换基础英文输入/);
 });
 test("native touch project contract matches Scripting 3.2.2 event phases and timing", () => {
@@ -1674,7 +1675,8 @@ test("correction registration patches custom.yaml once and preserves existing pa
   );
   const empty = ensureCorrectionRegistration("");
   assert.equal(empty.changed, true);
-  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n$/);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n/);
+  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector\*preferred_filter\n/);
   const again = ensureCorrectionRegistration(empty.text);
   assert.equal(again.changed, false);
   assert.equal(again.text, empty.text);
@@ -1906,4 +1908,126 @@ test("idle English letters insert immediately without fetching the native candid
   assert.equal(pending.insertText, "A");
   assert.equal(pending.skipPublish, undefined);
   assert.equal(peeks, 1);
+});
+
+
+test("normal mixed ASCII editing leaves native candidates untouched and preserves shift and composition boundaries", () => {
+  let peeks = 0, nativeModeReads = 0, nativeKeys = 0, ascii = true;
+  let context = null;
+  const engine = {
+    get asciiMode() { nativeModeReads++; return ascii; },
+    peek() { peeks++; return { context, commit: null }; },
+    processKey() { nativeKeys++; return { context, commit: null, consumed: true }; }
+  };
+  const { InputController } = load("core/input/InputController.ts", ["InputController"],
+    { KEY_SPACE: 32, KEY_BACKSPACE: 8, KEY_RETURN: 13 });
+  const ic = new InputController(engine);
+  const commands = [
+    [{type:"character",text:"a"}, "A"],
+    [{type:"space"}, " "],
+    [{type:"insertDirect",text:"."}, "."],
+    [{type:"insertLiteral",text:"!"}, "!"],
+    [{type:"rimeText",text:"xyz"}, "xyz"],
+    [{type:"return"}, "\n"],
+    [{type:"backspace"}, undefined]
+  ];
+  for (const [command, expected] of commands) {
+    const effect = ic.dispatch(command, { ...state, shifted:true, idleAsciiView:true });
+    assert.equal(effect.insertText, expected);
+    assert.equal(effect.skipPublish, true);
+    assert.equal(Boolean(effect.deleteBackward),command.type==="backspace");
+    assert.equal(effect.shifted,command.type!=="character");
+  }
+  assert.equal(peeks, 0);
+  assert.equal(nativeModeReads, commands.length);
+  assert.equal(nativeKeys, 0);
+  // Native Rime has already changed mode before the host view rerenders.
+  ascii = false;
+  context = { preedit: "ni" };
+  for (const command of [{type:"character",text:"a"}, {type:"space"}, {type:"backspace"}]) {
+    assert.equal(ic.dispatch(command, { ...state, idleAsciiView:true }).skipPublish, undefined);
+  }
+  assert.equal(nativeKeys, 3);
+  // Outstanding marked text must use the existing publish path.
+  ascii = true;
+  assert.equal(ic.dispatch({type:"space"}, { ...state, idleAsciiView:false }).skipPublish, undefined);
+  assert.equal(peeks, 3);
+});
+
+test("actual root publish notifies key-surface state only on composition, gesture-count or mode transitions", () => {
+  const src = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const take = (from, to) => src.slice(src.indexOf(from),src.indexOf(to,src.indexOf(from)));
+  const body = take("  function publish(snapshot:", "\n  function dispatch(");
+  const syncAsciiMode = take("  function syncAsciiMode(", "\n  const asciiMode");
+  const { CandidateViewStore } = load("keyboard/runtime/CandidateViewStore.ts", ["CandidateViewStore"]);
+  const { T9PinyinViewStore } = load("keyboard/runtime/T9PinyinViewStore.ts", ["T9PinyinViewStore"]);
+  const { currentPageEntries } = load("core/rime/CandidateView.ts", ["currentPageEntries"]);
+  const { applyRimeHostText } = load("keyboard/input/RimeHostTextBridge.ts", ["applyRimeHostText"]);
+  const calls = [], host = [], order = [];
+  const candidateStore = new CandidateViewStore();
+  let candidateChanges = 0;
+  candidateStore.subscribe(() => { candidateChanges++; order.push("candidates"); });
+  const t9PinyinStore = new T9PinyinViewStore();
+  const engine = { asciiMode:false, isT9BridgeTargetSchema:() => false };
+  const scope = vm.createContext({
+    engineRef:{current:engine}, rimeAsciiModeRef:{current:false}, hostAsciiRef:{current:false},
+    lastT9ActiveRef:{current:false}, markedTextActiveRef:{current:false},
+    compositionActiveRef:{current:false}, candidateActionCountRef:{current:0}, candidateExpanded:false,
+    candidateStore, t9PinyinStore, currentPageEntries, applyRimeHostText,
+    displayedPreeditCursor:(_s,cursor)=>cursor,
+    CustomKeyboard:{setMarkedText(t){host.push(t); order.push("host")},unmarkText(){host.push("unmark")}},
+    editController:{insertTextReplacingSelectAll(t){host.push(t)}},
+    setCompositionActive(v){calls.push(["composition",v])},
+    setCandidateActionCount(v){calls.push(["count",v])},
+    setAsciiMode(v){calls.push(["ascii",v])},
+    resetExpandedCandidates(){},
+    sync:{idle(){}}
+  });
+  vm.runInContext(stripTypeScriptTypes(syncAsciiMode+"\n"+body+"\n globalThis.publishTest=publish", {mode:"transform"}),scope);
+  for (let i=0;i<6;i++) {
+    scope.publishTest({context:{preedit:"n"+"i".repeat(i),menu:{
+      candidates:[0,1,2,3,4].map(j=>({text:"candidate-"+i+"-"+j})), highlightedIndex:0
+    }},commit:null});
+  }
+  assert.deepEqual(calls,[["composition",true],["count",3]]);
+  assert.equal(candidateChanges,6,"candidate bar still updates for each changed candidate list");
+  assert.equal(host.length,6,"marked text still reaches host for each key");
+  assert.deepEqual(order,Array.from({length:6},()=>["host","candidates"]).flat(),"host always precedes candidate repaint");
+  scope.publishTest({context:null,commit:"你"});
+  assert.deepEqual(calls,[["composition",true],["count",3],["composition",false],["count",0]]);
+  assert.deepEqual(host.slice(-2),["你","unmark"]);
+  engine.asciiMode=true;
+  scope.publishTest({context:null,commit:null});
+  scope.publishTest({context:null,commit:null});
+  assert.deepEqual(calls.splice(-1),[["ascii",true]]);
+  assert.equal(candidateChanges,7);
+});
+
+
+test("actual touch-down starts Chinese haptic before Rime and English output before UI; feedback is single-shot", () => {
+  const source = fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
+  const start = source.indexOf("        if (machine.begin()) {");
+  const end = source.indexOf("\n        const activeDrag",start);
+  for (const [ascii, speculative, expected] of [
+    [true,true,["output","feedback","pressed"]],
+    [false,true,["feedback","output","pressed"]],
+    [true,false,["feedback","pressed"]]
+  ]) {
+    const trace = [];
+    const scope = vm.createContext({
+      machine:{begin:()=>true},
+      speculativeResolvedRef:{current:false}, speculativeTapRef:{current:false},
+      definition:{}, props:{asciiMode:ascii},
+      speculativeTapCommand:()=>speculative ? {type:"character", text:"q"} : null,
+      onTouchStartRef:{current:()=>trace.push("feedback")},
+      onCommandRef:{current:(_cmd, options)=>{assert.equal(options.feedback,false); trace.push("output")}},
+      setPressedVisual:()=>trace.push("pressed"),
+      activeHorizontalDragRef:{current:null},horizontalDragRef:{current:null},
+      spaceDrag:{begin(){}}, scheduleLongPress(){}, scheduleBackspaceRepeatStart(){},
+      backspaceRepeatConsumedRef:{current:false}
+    });
+    vm.runInContext(source.slice(start,end),scope);
+    assert.deepEqual(trace,expected);
+    assert.equal(scope.speculativeTapRef.current,speculative);
+  }
 });

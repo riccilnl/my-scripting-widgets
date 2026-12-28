@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.90",
+  "version": "0.3.91",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Tune keyboard feedback to a crisp, short native rigid impact while preserving responsive input.",
+  "description": "Lighten key feedback and eliminate redundant Rime reads and root updates while typing.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

@@ -160,6 +160,12 @@ function KeyboardRoot(props: {
   const [hostAscii, setHostAscii] = useState(hostKind === "ascii");
   const hostAsciiRef = useRef(hostKind === "ascii");
   const [rimeAsciiMode, setAsciiMode] = useState(false);
+  const rimeAsciiModeRef = useRef(false);
+  function syncAsciiMode(next: boolean) {
+    if (rimeAsciiModeRef.current === next) return;
+    rimeAsciiModeRef.current = next;
+    setAsciiMode(next);
+  }
   const asciiMode = hostAscii || rimeAsciiMode;
   const [shifted, setShifted] = useState(false);
   const shiftedRef = useRef(false);
@@ -248,7 +254,7 @@ function KeyboardRoot(props: {
       lastT9ActiveRef.current = false;
       setError(null);
       setReady(false);
-      setAsciiMode(false);
+      syncAsciiMode(false);
       setSurfaceLayer(appliedHostKindRef.current === "numeric" ? "numeric" : "main");
       setAuxiliarySurface(null);
       resetExpandedCandidates();
@@ -279,7 +285,7 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
-        setAsciiMode(engine.asciiMode);
+        syncAsciiMode(engine.asciiMode);
         setReady(true);
         startupTrace?.mark("ui.readyRequested");
         publish(engine.peek());
@@ -289,7 +295,7 @@ function KeyboardRoot(props: {
       .catch((error) => {
         if (!disposed) {
           rimeFailedRef.current = true;
-          setAsciiMode(true);
+          syncAsciiMode(true);
           setError("Rime 启动失败，已切换基础英文输入：" + ((error as Error)?.message ?? String(error)));
           startupTrace?.finish("error");
         }
@@ -356,44 +362,54 @@ function KeyboardRoot(props: {
       !compositionActiveRef.current && candidateActionCountRef.current === 0 &&
       candidateStore.getSnapshot().candidates.length === 0 &&
       !t9PinyinStore.getSnapshot().compositionActive);
-    if (finalStep && !idleNoop) {
-      compositionActiveRef.current = Boolean(nextPreedit);
-      setCompositionActive(compositionActiveRef.current);
-      const nextCandidates = currentPageEntries(context);
-      candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-      candidateActionCountRef.current = Math.min(3, nextCandidates.length);
-      setCandidateActionCount(candidateActionCountRef.current);
-
-      const active = Boolean(t9Active && nextPreedit);
-      const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
-      t9PinyinStore.publish({
-        options: active ? t9Options : [],
-        ...constraints,
-        compositionActive: active,
-        canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
-        revision: candidateStore.getSnapshot().revision
-      });
-
-      if (!nextPreedit || candidateExpanded) resetExpandedCandidates();
-    }
-
-    if (!idleNoop) {
-      const visiblePreedit = finalStep && t9Active
-        ? t9DisplayedPreedit(nextPreedit, t9Options)
-        : nextPreedit;
-      markedTextActiveRef.current = applyRimeHostText({
-        snapshot,
-        visiblePreedit,
-        cursor: displayedPreeditCursor(
+    const nextCompositionActive = Boolean(nextPreedit);
+    const compositionChanged = finalStep && !idleNoop &&
+      compositionActiveRef.current !== nextCompositionActive;
+    if (compositionChanged) compositionActiveRef.current = nextCompositionActive;
+    // Preserve Rime's final snapshot while delivering marked text before
+    // candidate/root UI work. Host callbacks consult the composition ref above.
+    try {
+      if (!idleNoop) {
+        const visiblePreedit = finalStep && t9Active
+          ? t9DisplayedPreedit(nextPreedit, t9Options)
+          : nextPreedit;
+        markedTextActiveRef.current = applyRimeHostText({
+          snapshot,
           visiblePreedit,
-          context?.cursorPos ?? visiblePreedit.length
-        ),
-        markedTextActive: markedTextActiveRef.current,
-        insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
-        host: CustomKeyboard
-      });
+          cursor: displayedPreeditCursor(
+            visiblePreedit,
+            context?.cursorPos ?? visiblePreedit.length
+          ),
+          markedTextActive: markedTextActiveRef.current,
+          insertCommittedText: (text) => editController.insertTextReplacingSelectAll(text),
+          host: CustomKeyboard
+        });
+      }
+    } finally {
+      if (finalStep && !idleNoop) {
+        if (compositionChanged) setCompositionActive(nextCompositionActive);
+        const nextCandidates = currentPageEntries(context);
+        candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
+        const nextCandidateActionCount = Math.min(3, nextCandidates.length);
+        if (candidateActionCountRef.current !== nextCandidateActionCount) {
+          candidateActionCountRef.current = nextCandidateActionCount;
+          setCandidateActionCount(nextCandidateActionCount);
+        }
+
+        const active = Boolean(t9Active && nextPreedit);
+        const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
+        t9PinyinStore.publish({
+          options: active ? t9Options : [],
+          ...constraints,
+          compositionActive: active,
+          canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
+          revision: candidateStore.getSnapshot().revision
+        });
+
+        if (!nextPreedit || candidateExpanded) resetExpandedCandidates();
+      }
     }
-    if (finalStep && engine) setAsciiMode(engineAscii);
+    if (finalStep && engine) syncAsciiMode(engineAscii);
     if (finalStep && !nextPreedit) sync.idle();
   }
 
@@ -466,7 +482,7 @@ function KeyboardRoot(props: {
       capsLocked: capsLockedRef.current,
       lastShiftTapAt: lastShiftTapRef.current,
       forceAscii: hostAsciiRef.current,
-      idleAsciiView: command.type === "character" && asciiMode && !markedTextActiveRef.current &&
+      idleAsciiView: asciiMode && !markedTextActiveRef.current &&
         !compositionActiveRef.current && !candidateExpanded && candidateActionCountRef.current === 0 &&
         !candidateStore.getSnapshot().candidates.length && !t9PinyinStore.getSnapshot().compositionActive
     });
@@ -534,8 +550,8 @@ function KeyboardRoot(props: {
     command: KeyboardCommand,
     options?: { feedback?: boolean }
   ) {
-    if (options?.feedback !== false) playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
     dispatchKeyboardAction(() => dispatch(command));
+    if (options?.feedback !== false) playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
   }
 
   function pressT9Pinyin(option: string, revision: number) {

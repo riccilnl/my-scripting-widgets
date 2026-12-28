@@ -1,8 +1,10 @@
 export const TYPO_CORRECTOR_LUA = `-- Typo correction translator for 26-key pinyin (adjacent-key / transposition /
 -- missing / extra letter). Fires only when the input cannot be read as
 -- "complete syllables + syllable-prefix tail", i.e. the user is not plausibly
--- still typing a valid spelling. Normal typing therefore never triggers it
--- and exact candidates are never displaced.
+-- still typing a valid spelling, or when a complete spelling has a much
+-- better one-edit phrase. Only a high-confidence dictionary correction can
+-- precede an automatically constructed sentence; exact and learned words
+-- remain in the native order.
 -- Word table: top 30000 pinyin keys by frequency, derived from the jieba
 -- dictionary (MIT) at build time; parsed lazily on first trigger.
 
@@ -30436,6 +30438,8 @@ local syllable_data = nil
 local word_table = nil
 local result_cache = {}
 local result_cache_size = 0
+local phrase_cache = {}
+local phrase_cache_size = 0
 
 local function ensure_syllables()
   if syllable_set then return end
@@ -30596,9 +30600,21 @@ local function decode(s)
   return dp_score[n], dp_text[n]
 end
 
+local function remember_phrase(s, out)
+  if phrase_cache_size >= CACHE_LIMIT then
+    phrase_cache = {}
+    phrase_cache_size = 0
+  end
+  phrase_cache[s] = out
+  phrase_cache_size = phrase_cache_size + 1
+  return out
+end
+
 local function phrase_correct(s)
+  local cached = phrase_cache[s]
+  if cached then return cached end
   local orig_score = decode(s)
-  if orig_score and orig_score / #s >= -2.0 then return {} end
+  if orig_score and orig_score / #s >= -2.0 then return remember_phrase(s, {}) end
   local base = orig_score or -30
   local best = {}
   local function consider(v, cost)
@@ -30639,7 +30655,18 @@ local function phrase_correct(s)
   for _, item in pairs(best) do
     if item.gain > 2.0 then ranked[#ranked + 1] = item end
   end
-  table.sort(ranked, function(x, y) return x.gain > y.gain end)
+  table.sort(ranked, function(x, y)
+    return x.gain == y.gain and x.py < y.py or x.gain > y.gain
+  end)
+  -- A common, complete dictionary word with a substantial improvement over
+  -- both the typed spelling and the next alternative is different from
+  -- merely guessing a more likely long sentence.
+  local first, second = ranked[1], ranked[2]
+  if first then
+    local entry = word_table[first.py]
+    first.preferred = entry ~= nil and entry[1] == first.word and
+      first.gain >= 8.0 and (not second or first.gain - second.gain >= 3.0)
+  end
   local out, seen = {}, {}
   for _, item in ipairs(ranked) do
     if not seen[item.word] then
@@ -30648,7 +30675,7 @@ local function phrase_correct(s)
       if #out >= 3 then break end
     end
   end
-  return out
+  return remember_phrase(s, out)
 end
 
 local function segmentable_full(s)
@@ -30672,9 +30699,9 @@ local function translator(input, seg, env)
   if seg and seg.has_tag and not seg:has_tag("abc") then return end
   local phrase_only = false
   if still_typing(input) then
-    -- A long, fully segmentable spelling with no exact word is more likely a
-    -- finished typo (jintain) than a prefix still being typed. Correction
-    -- candidates carry low quality, so exact candidates keep their places.
+    -- An exact dictionary key or unfinished prefix must never activate
+    -- phrase-level promotion. Corrections remain low-quality in the native
+    -- translator merge; the filter handles the narrow sentence exception.
     if #input < 6 or not segmentable_full(input) then return end
     ensure_table()
     if word_table[input] then return end
@@ -30688,7 +30715,7 @@ local function translator(input, seg, env)
       if not seen[item.word] then
         seen[item.word] = true
         local cand = Candidate("typo_correction", start, finish, item.word, item.py)
-        cand.quality = math.min(-1.5, -4.0 + item.gain * 0.3)
+        cand.quality = item.preferred and -1.25 or math.min(-1.5, -4.0 + item.gain * 0.3)
         yield(cand)
       end
     end
@@ -30705,5 +30732,55 @@ local function translator(input, seg, env)
   end
 end
 
-return { func = translator, _correct = correct, _still_typing = still_typing, _phrase_correct = phrase_correct, _decode = decode }
+-- Rime owns the order and the candidate indices used for space, taps, and
+-- paging. The filter only moves a confident correction across generated
+-- sentences with the same span. The translator and filter share this module
+-- via require(), so ordinary input performs no look-ahead or re-scoring.
+local function preferred_filter(input, env)
+  local buffered = {}
+  local decided = false
+  local preferred, start, finish
+  local raw = env.engine.context.input or ""
+  for cand in input:iter() do
+    if decided then
+      yield(cand)
+    else
+      if #buffered == 0 then
+        start, finish = cand.start, cand._end
+        local typed = raw:sub(start + 1, finish)
+        local ranked = phrase_cache[typed]
+        preferred = ranked and ranked[1]
+        -- A true phrase/user_phrase (including the user's own word) or any
+        -- other native first choice is not an automatic sentence.
+        if cand.type ~= "sentence" or not preferred or not preferred.preferred then
+          decided = true
+          yield(cand)
+        else
+          buffered[#buffered + 1] = cand
+        end
+      elseif cand.start == start and cand._end == finish and
+          cand.type == "typo_correction" and cand.quality == -1.25 and
+          cand.text == preferred.word and cand.comment == preferred.py then
+        yield(cand)
+        for _, previous in ipairs(buffered) do yield(previous) end
+        buffered = {}
+        decided = true
+      else
+        buffered[#buffered + 1] = cand
+        -- Only pass same-span generated sentences. Any actual phrase,
+        -- learned word, partial match or other native result keeps order.
+        if cand.type ~= "sentence" or cand.start ~= start or
+            cand._end ~= finish or #buffered >= 8 then
+          for _, previous in ipairs(buffered) do yield(previous) end
+          buffered = {}
+          decided = true
+        end
+      end
+    end
+  end
+  for _, previous in ipairs(buffered) do yield(previous) end
+end
+
+return { func = translator, preferred_filter = { func = preferred_filter },
+  _correct = correct, _still_typing = still_typing, _phrase_correct = phrase_correct, _decode = decode }
 `;

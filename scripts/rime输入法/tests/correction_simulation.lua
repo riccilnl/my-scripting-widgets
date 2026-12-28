@@ -82,4 +82,53 @@ check(first.comment == "zhongguo", "candidate comment is corrected pinyin")
 check(first.quality < 0, "candidate quality below exact matches")
 check(first.start == 0 and first._end == 8, "candidate span covers segment")
 
+
+-- The user's actual typo: "lin ge ai" (intended ling wai). "另外" is
+-- the direct dictionary match for the most likely one-edit correction.
+local lin = run("lingeai")
+check(lin[1].text == "另外" and lin[1].comment == "lingwai", "lingeai -> 另外")
+check(lin[1].quality == -1.25, "high-confidence signal is still below native exact quality")
+check(lin[2].text == "领带" and lin[2].quality <= -1.5, "alternative not promoted")
+check(#run("lingwai") == 0, "correct lingwai spelling stays native")
+local ambiguous = run("lingea")
+check(ambiguous[1] and ambiguous[1].quality <= -1.5, "ambiguous prefix not preferred")
+
+local function ranked(raw, candidates)
+  yielded = {}
+  local iterated = 0
+  mod.preferred_filter.func({
+    iter = function()
+      local i = 0
+      return function()
+        i = i + 1
+        if candidates[i] then iterated = iterated + 1 end
+        return candidates[i]
+      end
+    end
+  }, { engine = { context = { input = raw } } })
+  check(iterated == #candidates and #yielded == #candidates, "filter neither drops nor duplicates candidates")
+  return yielded
+end
+local sentence = Candidate("sentence", 0, 7, "林哥哎", "")
+local learned = Candidate("user_phrase", 0, 7, "林歌爱", "")
+local regular = Candidate("phrase", 0, 7, "林阁艾", "")
+local lower = Candidate("sentence", 0, 7, "林个爱", "")
+local ordered = ranked("lingeai", {sentence, lin[1],lin[2],lin[3]})
+check(ordered[1] == lin[1] and ordered[2] == sentence and ordered[3] == lin[2], "preferred correction moves above generated sentence")
+ordered = ranked("lingeai", {sentence,lower,lin[1],lin[2]})
+check(ordered[1] == lin[1] and ordered[2] == sentence and ordered[3] == lower, "multiple generated sentences stay available")
+for _,native in ipairs({learned,regular}) do
+  ordered = ranked("lingeai",{native,lin[1],sentence})
+  check(ordered[1] == native, "exact and learned first choices retain order")
+  ordered = ranked("lingeai",{sentence,native,lin[1]})
+  check(ordered[1] == sentence and ordered[2] == native, "full native words are never passed")
+end
+ordered = ranked("lingea",{Candidate("sentence",0,6,"林个啊",""), ambiguous[1]})
+check(ordered[1].text == "林个啊", "low-confidence correction cannot displace normal auto-sentence")
+local exact = Candidate("phrase",0,7,"另外","")
+ordered = ranked("lingwai",{exact, Candidate("sentence",0,7,"另歪","")})
+check(ordered[1] == exact, "exact correct spelling remains native")
+local jin = run("jintain")
+ordered = ranked("jintain",{Candidate("sentence",0,7,"金台恩",""),jin[1]})
+check(ordered[1].text == "今天", "generalizes to independent high-confidence transposition")
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

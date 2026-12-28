@@ -41,6 +41,36 @@ export class InputController {
   constructor(private readonly engine: InputEnginePort) {}
 
   dispatch(command: InputCommand, state: InputState, nowMs = Date.now()): InputEffect {
+    // If the root is already idle in ASCII, ordinary editing commands do not
+    // change Rime's menu or composition. Keep the native mode check (the
+    // rendered keyboard may be one event behind a language switch).
+    if (state.idleAsciiView) {
+      let direct: string | undefined;
+      const deletion = command.type === "backspace";
+      switch (command.type) {
+        case "character":
+          direct = state.shifted || state.capsLocked ? command.text.toUpperCase() : command.text;
+          break;
+        case "insertDirect":
+        case "insertLiteral":
+        case "rimeText":
+          direct = command.text;
+          break;
+        case "space": direct = " "; break;
+        case "return": direct = "\n"; break;
+      }
+      if ((direct !== undefined || deletion) && (state.forceAscii || this.engine.asciiMode)) {
+        return {
+          snapshot: { context: null, commit: null },
+          skipPublish: true,
+          shifted: command.type === "character" ? state.capsLocked : state.shifted,
+          capsLocked: state.capsLocked,
+          lastShiftTapAt: state.lastShiftTapAt,
+          ...(deletion ? { deleteBackward: true } : { insertText: direct })
+        };
+      }
+    }
+
     switch (command.type) {
       case "toggleShift": {
         let shifted: boolean;
@@ -94,11 +124,8 @@ export class InputController {
           : command.text;
         // Frozen 4.6.24 semantics: English/ascii input bypasses Rime entirely.
         if ((state.forceAscii || this.engine.asciiMode)) {
-          // A direct insert does not mutate the Rime session. An already idle
-          // ASCII view needs neither the native menu/context nor another publish.
           return {
-            snapshot: state.idleAsciiView ? { context: null, commit: null } : this.engine.peek(),
-            ...(state.idleAsciiView ? { skipPublish: true as const } : {}),
+            snapshot: this.engine.peek(),
             shifted: state.capsLocked ? true : false,
             capsLocked: state.capsLocked,
             lastShiftTapAt: state.lastShiftTapAt,
