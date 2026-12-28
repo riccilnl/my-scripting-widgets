@@ -30704,11 +30704,7 @@ local function translator(input, seg, env)
       if not seen[item.word] then
         seen[item.word] = true
         local cand = Candidate("typo_correction", start, finish, item.word, item.py)
-        -- High gain means the typed spelling decodes far worse than the
-        -- variant (wofacian -> wofaxian, gain 10.3): strong typo evidence,
-        -- so rank it on the first page instead of burying it under the
-        -- exact-segmentation sentence candidates.
-        cand.quality = math.min(-0.3, -3.5 + item.gain * 0.35)
+        cand.quality = math.min(-1.5, -4.0 + item.gain * 0.3)
         yield(cand)
       end
     end

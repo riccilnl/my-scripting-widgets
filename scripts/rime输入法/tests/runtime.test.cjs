@@ -498,6 +498,7 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
   assert.match(rootSource, /const nextActionCount = Math\.min\(3, nextCandidates\.length\);/);
   assert.match(rootSource, /candidateActionCountRef\.current !== nextActionCount/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
+  assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
   assert.match(subscriber, /const unsubscribe = store\.subscribe\(setSnapshot\)/);
   assert.match(subscriber, /setSnapshot\(store\.getSnapshot\(\)\)/);
@@ -590,6 +591,7 @@ test("T9 pinyin updates repaint subscribed column without changing frozen touch 
 
   assert.match(rootSource, /const t9PinyinStoreRef = useRef<T9PinyinViewStore \| null>\(null\)/);
   assert.match(rootSource, /t9PinyinStore\.publish\(\{/);
+  assert.match(rootSource, /t9PinyinStore\.dispose\(\)/);
   assert.match(rootSource, /<T9PinyinColumnSubscriber[\s\S]*?store=\{t9PinyinStore\}[\s\S]*?asciiMode=\{asciiMode\}/);
   assert.doesNotMatch(rootSource, /setT9PinyinOptions\(/);
   assert.doesNotMatch(rootSource, /options=\{asciiMode \? \[\] : t9PinyinOptions\}/);
@@ -819,7 +821,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   // One ascii sample drives T9 activation and the root state sync; the
   // probe cannot change ascii mode in between.
   assert.equal((publish.match(/engine\.asciiMode/g) || []).length, 1);
-  assert.match(publish, /snapshot\.context\?\.preedit \? engine\.asciiMode : engine\.refreshAsciiMode\(\)/);
+  assert.match(publish, /const engineAscii = engine \? engine\.asciiMode : false;/);
   assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
@@ -1762,44 +1764,4 @@ test("publish coalesces under backlog; key elements are cached with full deps", 
   assert.match(rootSource, /onCommand=\{stableExecuteKeyCommand\}/);
   const bridge = fs.readFileSync(path.join(root, "core/rime/T9BridgeAsset.ts"), "utf8");
   assert.match(bridge, /local kMenuPrepareLimit = 24/);
-});
-
-test("settings layout save is verified and never rolled back by scheme enabling", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const home = fs.readFileSync(path.join(root, "ui/settings/SettingsHomePage.tsx"), "utf8");
-  // Save first, update UI, then best-effort ensureSchemeEnabled; the old
-  // rollback (writeKeyboardSettings(before) on ensure failure) silently
-  // unsaved the user's layout switch.
-  assert.doesNotMatch(home, /writeKeyboardSettings\(before\)/);
-  assert.match(home, /pendingChineseLayout: before\.chineseLayout !== layout \? layout/);
-  assert.match(home, /已保存：/);
-  const settings = fs.readFileSync(path.join(root, "settings/keyboardSettings.ts"), "utf8");
-  // Write is verified by read-back with a JSON-string fallback.
-  assert.match(settings, /const back = readKeyboardSettings\(\)/);
-  assert.match(settings, /storage\.setString\(SETTINGS_STORAGE_KEY, JSON\.stringify\(normalized\)/);
-});
-
-test("keyboard adopts settings layout switch on summon from 0.3.75 baseline", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  assert.match(src, /const \[chineseLayout, setChineseLayout\] = useState/);
-  assert.match(src, /onAppear=\{syncLayoutFromSettings\}/);
-  assert.match(src, /setInterval\(syncLayoutFromSettings, 1000\)/);
-  assert.match(src, /settings\.pendingChineseLayout/);
-  assert.match(src, /clearPendingChineseLayout\(\)/);
-  assert.match(src, /engine\.setAsciiMode\(false\)/);
-  assert.match(src, /\}, \[chineseLayout\]\);/);
-  assert.doesNotMatch(src, /candidateStore\.dispose\(\)/);
-  assert.doesNotMatch(src, /t9PinyinStore\.dispose\(\)/);
-});
-
-test("script version constant matches script.json", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const settings = fs.readFileSync(path.join(root, "settings/keyboardSettings.ts"), "utf8");
-  const declared = settings.match(/RIME_SCRIPT_VERSION = "([^"]+)"/)[1];
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, "script.json"), "utf8"));
-  assert.equal(declared, pkg.version);
 });

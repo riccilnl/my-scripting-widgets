@@ -10,7 +10,6 @@ export function readKeyboardRuntimeSettings(): KeyboardRuntimeSettings {
   return {
     skinId: settings.skinId,
     chineseLayout: settings.chineseLayout,
-    pendingChineseLayout: settings.pendingChineseLayout,
     schemes: { ...settings.schemes },
     keyFacePreferences: { ...settings.keyFacePreferences },
     layoutPreferences: { ...settings.layoutPreferences },

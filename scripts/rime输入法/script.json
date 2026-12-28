@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.81",
+  "version": "0.3.82",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Phrase typo correction with high decode gain ranks on the first candidate page (wofacian -> wofaxian).",
+  "description": "Rollback to 0.3.75 code (before keyboard layout-switch fixes) at user request to verify correction and typing feel; version bumped so devices update to the rolled-back code.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

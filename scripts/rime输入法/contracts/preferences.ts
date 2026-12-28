@@ -74,11 +74,6 @@ export type FeedbackPreferences = {
 export type KeyboardSettingsValue = {
   skinId: SkinId;
   chineseLayout: ChineseLayoutId;
-  // Set by the settings page when the user switches the Chinese layout;
-  // the keyboard consumes (clears) it on adoption. Distinguishes "user
-  // just switched layout in settings" from a fresh mount that should
-  // keep the persisted ascii/English mode.
-  pendingChineseLayout: ChineseLayoutId | null;
   schemes: SchemePreferences;
   keyFacePreferences: KeyFacePreferences;
   layoutPreferences: KeyboardLayoutPreferences;
@@ -91,7 +86,6 @@ export type KeyboardSettingsValue = {
 export type KeyboardRuntimeSettings = {
   skinId: SkinId;
   chineseLayout: ChineseLayoutId;
-  pendingChineseLayout: ChineseLayoutId | null;
   schemes: SchemePreferences;
   keyFacePreferences: KeyFacePreferences;
   layoutPreferences: KeyboardLayoutPreferences;
@@ -326,7 +320,6 @@ export function defaultKeyboardSettingsValue(): KeyboardSettingsValue {
   return {
     skinId: DEFAULT_SKIN_ID,
     chineseLayout: "t9",
-    pendingChineseLayout: null,
     schemes: { ...DEFAULT_SCHEMES },
     keyFacePreferences: { ...DEFAULT_KEYFACE_PREFERENCES },
     layoutPreferences: {},
@@ -343,9 +336,6 @@ export function normalizeKeyboardSettingsValue(value: any): KeyboardSettingsValu
   return {
     skinId: normalizeSkinId(value.skinId),
     chineseLayout: normalizeChineseLayout(value.chineseLayout),
-    pendingChineseLayout: value.pendingChineseLayout === "t9" || value.pendingChineseLayout === "qwerty"
-      ? value.pendingChineseLayout
-      : null,
     schemes: normalizeSchemes(value.schemes),
     keyFacePreferences: normalizeKeyFacePreferences(value.keyFacePreferences),
     layoutPreferences: normalizeLayoutPreferences(value.layoutPreferences),

@@ -15,7 +15,6 @@ import type { KeyDefinition } from "./contracts/key";
 import type { ChineseLayoutId, KeyboardRuntimeSettings } from "./contracts/preferences";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
-import { clearPendingChineseLayout } from "./settings/keyboardSettings";
 import { hostInputKind, hostReturnKey } from "./keyboard/runtime/HostInputTraits";
 import { recordClipboardText } from "./keyboard/runtime/AuxiliaryStorage";
 import { FROZEN_NUMERIC_SYMBOLS } from "./layout/numeric";
@@ -122,18 +121,7 @@ function KeyboardRoot(props: {
 
   const initialSettings = props.initialSettings;
   const showToolbar = initialSettings.showToolbar;
-  const [chineseLayout, setChineseLayout] = useState<ChineseLayoutId>(initialSettings.chineseLayout);
   const chineseLayoutRef = useRef<ChineseLayoutId>(initialSettings.chineseLayout);
-  chineseLayoutRef.current = chineseLayout;
-  // present() may reuse this component with fresh initialSettings; adopt a
-  // changed layout prop instead of pinning the first mount's value.
-  const lastPropsLayoutRef = useRef<ChineseLayoutId>(initialSettings.chineseLayout);
-  if (lastPropsLayoutRef.current !== initialSettings.chineseLayout) {
-    lastPropsLayoutRef.current = initialSettings.chineseLayout;
-    if (chineseLayout !== initialSettings.chineseLayout) {
-      setChineseLayout(initialSettings.chineseLayout);
-    }
-  }
   const keyFacePreferences = initialSettings.keyFacePreferences;
   const actionPreferences = initialSettings.actionPreferences;
   const hapticsEnabled = initialSettings.hapticsEnabled;
@@ -173,7 +161,7 @@ function KeyboardRoot(props: {
   const capsLockedRef = useRef(false);
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
-  const effectiveLayout = asciiMode ? "qwerty" : chineseLayout;
+  const effectiveLayout = asciiMode ? "qwerty" : chineseLayoutRef.current;
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
@@ -190,48 +178,7 @@ function KeyboardRoot(props: {
   const expandedLoadLimitRef = useRef(EXPANDED_CANDIDATE_BATCH);
   const expandedLoadTriggerCountRef = useRef(-1);
 
-  // A settings layout switch must take effect on the next summon even when
-  // iOS keeps this component (and process) alive: same input-field type
-  // means hostKind/compositionActive never change, so an effect keyed on
-  // them never re-reads settings. Adoption is driven by every signal that
-  // can fire on summon -- onAppear, any render (throttled), host-kind
-  // change -- plus a 1s poll as the final net. Adopting a settings switch
-  // also forces Chinese mode: persisted ascii/English would otherwise pin
-  // effectiveLayout to qwerty and the switch would look unsaved.
-  const forceChineseRef = useRef(false);
-  const lastLayoutSyncRef = useRef(0);
-
-  function syncLayoutFromSettings() {
-    if (engineRef.current?.hasComposition()) return;
-    const settings = readKeyboardRuntimeSettings();
-    const pending = settings.pendingChineseLayout;
-    const target = pending ?? settings.chineseLayout;
-    if (!pending && target === chineseLayoutRef.current) return;
-    if (pending) clearPendingChineseLayout();
-    forceChineseRef.current = true;
-    keyElementCacheRef.current.clear();
-    rimeAsciiModeRef.current = false;
-    setAsciiMode(false);
-    if (target !== chineseLayoutRef.current) setChineseLayout(target);
-    else if (engineRef.current) {
-      forceChineseRef.current = false;
-      engineRef.current.setAsciiMode(false);
-    }
-  }
-
-  const layoutSyncNow = Date.now();
-  if (layoutSyncNow - lastLayoutSyncRef.current > 500) {
-    lastLayoutSyncRef.current = layoutSyncNow;
-    syncLayoutFromSettings();
-  }
-
   useEffect(() => {
-    const timer = setInterval(syncLayoutFromSettings, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    syncLayoutFromSettings();
     if (appliedHostKindRef.current === hostKind || compositionActive || engineRef.current?.hasComposition()) return;
     appliedHostKindRef.current = hostKind;
     const nextAscii = hostKind === "ascii";
@@ -253,11 +200,11 @@ function KeyboardRoot(props: {
   }
   useEffect(() => {
     let disposed = false;
-    setError(null);
     const startupTrace = props.startupTrace;
     startupTrace?.mark("ui.effect.begin");
     clearKeyboardActionQueue();
-    const preferredSchemaId = readKeyboardRuntimeSettings().schemes[chineseLayout];
+    const chineseLayout = chineseLayoutRef.current;
+    const preferredSchemaId = initialSettings.schemes[chineseLayout];
     const t9ProbeDiagnostics = chineseLayout === "t9" ? createT9ProbeDiagnostics() : null;
     touchDiagnosticsRef.current = t9ProbeDiagnostics;
 
@@ -276,11 +223,7 @@ function KeyboardRoot(props: {
         if (t9ProbeDiagnostics) engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
-        if (forceChineseRef.current) {
-          forceChineseRef.current = false;
-          engine.setAsciiMode(false);
-        }
-        rimeAsciiModeRef.current = engine.refreshAsciiMode();
+        rimeAsciiModeRef.current = engine.asciiMode;
         setAsciiMode(rimeAsciiModeRef.current);
         setReady(true);
         startupTrace?.mark("ui.readyRequested");
@@ -304,10 +247,8 @@ function KeyboardRoot(props: {
       controllerRef.current = null;
       touchDiagnosticsRef.current = null;
       t9ProbeDiagnostics?.flush();
-      // candidateStore/t9PinyinStore are component-lifetime (refs are never
-      // recreated); disposing them here would permanently kill the
-      // candidate bar and T9 column after a layout switch, because this
-      // cleanup also runs when chineseLayout changes, not only on unmount.
+      candidateStore.dispose();
+      t9PinyinStore.dispose();
       try { engineRef.current?.close(); } catch {}
       engineRef.current = null;
       try { CustomKeyboard.unmarkText(); } catch {}
@@ -316,7 +257,7 @@ function KeyboardRoot(props: {
       clearKeyboardActionQueue();
       disposeKeyboardHaptics();
     };
-  }, [chineseLayout]);
+  }, []);
 
 
   function openAuxiliarySurface(surface: AuxiliarySurfaceId) {
@@ -345,17 +286,14 @@ function KeyboardRoot(props: {
     // transition out of composition always publish in full, and processKey
     // order is untouched, so no input is lost or reordered.
     if (finalStep && !snapshot.commit && snapshot.context?.preedit &&
-        !candidateExpanded && keyboardActionBacklog() > 0 &&
-        engineRef.current?.asciiMode === rimeAsciiModeRef.current) {
+        !candidateExpanded && keyboardActionBacklog() > 0) {
       compositionActiveRef.current = true;
       return;
     }
     const engine = engineRef.current;
     // One ascii sample per publish: the F23 probe cannot change ascii mode,
     // so the same value drives T9 activation and the root state sync below.
-    const engineAscii = engine
-      ? (snapshot.context?.preedit ? engine.asciiMode : engine.refreshAsciiMode())
-      : false;
+    const engineAscii = engine ? engine.asciiMode : false;
     const t9Active = Boolean(engine && !hostAsciiRef.current && !engineAscii && engine.isT9BridgeTargetSchema());
     // F23 may reconcile constraints and refresh Rime's menu. Publish only
     // the final context, preserving the commit already drained by the mutation.
@@ -467,11 +405,7 @@ function KeyboardRoot(props: {
       hostAsciiRef.current = false;
       setHostAscii(false);
       setSurfaceLayer("main");
-      if (!engineRef.current?.refreshAsciiMode()) {
-        if (rimeAsciiModeRef.current) {
-          rimeAsciiModeRef.current = false;
-          setAsciiMode(false);
-        }
+      if (!engineRef.current?.asciiMode) {
         shiftedRef.current = false;
         capsLockedRef.current = false;
         lastShiftTapRef.current = 0;
@@ -1173,7 +1107,6 @@ function KeyboardRoot(props: {
         return (
           <ZStack
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
-            onAppear={syncLayoutFromSettings}
           >
             <VStack
               frame={{ width, height: totalHeight }}

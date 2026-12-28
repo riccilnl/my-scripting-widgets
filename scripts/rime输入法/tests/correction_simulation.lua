@@ -60,11 +60,6 @@ check(texts(run("jintain"))[1] == "今天", "jintain -> 今天 first")
 -- (w/e adjacent). The phrase is not a dictionary word; segmentation
 -- scoring must still rank 让我看看 first.
 check(texts(run("rangeokankan"))[1] == "让我看看", "rangeokankan -> 让我看看 first")
--- Adjacent-key typo inside a segmentable spelling: wo|fa|ci|an decodes as
--- a plausible sentence, so the correction must also carry first-page
--- quality, not just be yielded.
-check(texts(run("wofacian"))[1] == "我发现", "wofacian -> 我发现 first")
-check(run("wofacian")[1].quality > -1.0, "wofacian correction quality on first page")
 check(#run("rangwokankan") == 0, "rangwokankan no correction")
 check(#run("womenquchifanba") == 0, "correct phrase no correction")
 
