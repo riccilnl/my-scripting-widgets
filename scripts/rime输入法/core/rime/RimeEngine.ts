@@ -488,21 +488,22 @@ export class RimeEngine {
     return this.peek();
   }
 
-  get asciiMode(): boolean {
-    if (this.asciiCache === null) {
-      this.asciiCache = Boolean(this.session.getOption("ascii_mode"));
-    }
-    return this.asciiCache;
-  }
-
   setAsciiMode(value: boolean): void {
     this.session.setOption("ascii_mode", value);
     this.asciiCache = value;
   }
 
-  /** Bypass the ascii cache; used on explicit language-key presses. */
+  /** Bypass the ascii cache; the scheme may reset ascii_mode outside the
+   *  commit/selection paths the cache invalidation assumes. */
   refreshAsciiMode(): boolean {
     this.asciiCache = Boolean(this.session.getOption("ascii_mode"));
+    return this.asciiCache;
+  }
+
+  get asciiMode(): boolean {
+    if (this.asciiCache === null) {
+      this.asciiCache = Boolean(this.session.getOption("ascii_mode"));
+    }
     return this.asciiCache;
   }
 

@@ -9,7 +9,7 @@ export type KeyboardSettings = KeyboardSettingsValue;
 
 // Mirrors script.json version; a runtime test asserts they stay in sync.
 // Shown on the settings page so a stale install is observable.
-export const RIME_SCRIPT_VERSION = "0.3.79";
+export const RIME_SCRIPT_VERSION = "0.3.80";
 
 const SETTINGS_STORAGE_KEY = "rime_input_method_settings_v1";
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
@@ -38,15 +38,27 @@ export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
   const storage = storageApi();
   if (!storage) return false;
   const normalized = normalizeKeyboardSettingsValue(settings);
-  try {
-    if (typeof storage.set === "function") {
-      return storage.set(SETTINGS_STORAGE_KEY, normalized, SHARED_STORAGE_OPTIONS) !== false;
-    }
-    if (typeof storage.setString === "function") {
-      storage.setString(SETTINGS_STORAGE_KEY, JSON.stringify(normalized), SHARED_STORAGE_OPTIONS);
-      return true;
-    }
-  } catch {}
+  // Verify by reading back: a set that silently does not persist must not
+  // be reported as saved. Fall back to the JSON-string form if the object
+  // form does not stick.
+  const attempts: Array<() => void> = [];
+  if (typeof storage.set === "function") {
+    attempts.push(() => { storage.set(SETTINGS_STORAGE_KEY, normalized, SHARED_STORAGE_OPTIONS); });
+  }
+  if (typeof storage.setString === "function") {
+    attempts.push(() => { storage.setString(SETTINGS_STORAGE_KEY, JSON.stringify(normalized), SHARED_STORAGE_OPTIONS); });
+  }
+  for (const attempt of attempts) {
+    try {
+      attempt();
+      const back = readKeyboardSettings();
+      if (back.chineseLayout === normalized.chineseLayout &&
+          back.pendingChineseLayout === normalized.pendingChineseLayout &&
+          back.skinId === normalized.skinId) {
+        return true;
+      }
+    } catch {}
+  }
   return false;
 }
 

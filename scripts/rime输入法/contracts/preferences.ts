@@ -75,9 +75,9 @@ export type KeyboardSettingsValue = {
   skinId: SkinId;
   chineseLayout: ChineseLayoutId;
   // Set by the settings page when the user switches the Chinese layout;
-  // the keyboard consumes (clears) it on adoption. This is the only signal
-  // that distinguishes "user just switched layout in settings" from a
-  // fresh mount that should keep the persisted ascii/English mode.
+  // the keyboard consumes (clears) it on adoption. Distinguishes "user
+  // just switched layout in settings" from a fresh mount that should
+  // keep the persisted ascii/English mode.
   pendingChineseLayout: ChineseLayoutId | null;
   schemes: SchemePreferences;
   keyFacePreferences: KeyFacePreferences;

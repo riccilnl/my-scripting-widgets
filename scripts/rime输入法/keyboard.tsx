@@ -183,7 +183,6 @@ function KeyboardRoot(props: {
   const compositionActiveRef = useRef(false);
   const candidateActionCountRef = useRef(0);
   const rimeAsciiModeRef = useRef(false);
-  const keyElementCacheRef = useRef(new Map<string, { deps: unknown[]; element: any }>());
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -194,12 +193,11 @@ function KeyboardRoot(props: {
   // A settings layout switch must take effect on the next summon even when
   // iOS keeps this component (and process) alive: same input-field type
   // means hostKind/compositionActive never change, so an effect keyed on
-  // them never re-reads settings. Adoption is therefore driven by every
-  // signal that can fire on summon -- onAppear, any render (throttled),
-  // host-kind change -- plus a 1s poll as the final net. Adopting a
-  // settings switch also forces Chinese mode: the persisted ascii/English
-  // state would otherwise pin effectiveLayout to qwerty and the switch
-  // would look like it never happened.
+  // them never re-reads settings. Adoption is driven by every signal that
+  // can fire on summon -- onAppear, any render (throttled), host-kind
+  // change -- plus a 1s poll as the final net. Adopting a settings switch
+  // also forces Chinese mode: persisted ascii/English would otherwise pin
+  // effectiveLayout to qwerty and the switch would look unsaved.
   const forceChineseRef = useRef(false);
   const lastLayoutSyncRef = useRef(0);
 
@@ -581,6 +579,7 @@ function KeyboardRoot(props: {
   const stableTouchStart = useRef(
     () => playKeyboardHaptic(hapticsEnabledRef.current)
   ).current;
+  const keyElementCacheRef = useRef(new Map<string, { deps: unknown[]; element: any }>());
 
   function pressT9Pinyin(option: string, revision: number) {
     dispatchKeyboardAction(() => {

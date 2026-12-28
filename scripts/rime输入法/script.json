@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.79",
+  "version": "0.3.80",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Settings layout switch is adopted on next keyboard summon via a pending-layout signal (onAppear/render/poll), forcing Chinese mode so persisted ascii cannot pin QWERTY; candidate/T9 stores survive layout switches.",
+  "description": "Layout switch fix rebuilt from 0.3.75 baseline: settings save is verified by read-back and never rolled back by scheme enabling; keyboard adopts pending layout on summon (onAppear/render/poll) forcing Chinese mode.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

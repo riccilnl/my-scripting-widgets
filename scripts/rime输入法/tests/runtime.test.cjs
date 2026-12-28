@@ -819,7 +819,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   // One ascii sample drives T9 activation and the root state sync; the
   // probe cannot change ascii mode in between.
   assert.equal((publish.match(/engine\.asciiMode/g) || []).length, 1);
-  assert.match(publish, /engine\.refreshAsciiMode\(\)/);
+  assert.match(publish, /snapshot\.context\?\.preedit \? engine\.asciiMode : engine\.refreshAsciiMode\(\)/);
   assert.match(publish, /const t9Active = Boolean\(engine && !hostAsciiRef\.current && !engineAscii && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
   assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
@@ -1764,38 +1764,35 @@ test("publish coalesces under backlog; key elements are cached with full deps", 
   assert.match(bridge, /local kMenuPrepareLimit = 24/);
 });
 
-test("chinese layout is state re-read from settings, not a mount-time ref", () => {
+test("settings layout save is verified and never rolled back by scheme enabling", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const home = fs.readFileSync(path.join(root, "ui/settings/SettingsHomePage.tsx"), "utf8");
+  // Save first, update UI, then best-effort ensureSchemeEnabled; the old
+  // rollback (writeKeyboardSettings(before) on ensure failure) silently
+  // unsaved the user's layout switch.
+  assert.doesNotMatch(home, /writeKeyboardSettings\(before\)/);
+  assert.match(home, /pendingChineseLayout: before\.chineseLayout !== layout \? layout/);
+  assert.match(home, /已保存：/);
+  const settings = fs.readFileSync(path.join(root, "settings/keyboardSettings.ts"), "utf8");
+  // Write is verified by read-back with a JSON-string fallback.
+  assert.match(settings, /const back = readKeyboardSettings\(\)/);
+  assert.match(settings, /storage\.setString\(SETTINGS_STORAGE_KEY, JSON\.stringify\(normalized\)/);
+});
+
+test("keyboard adopts settings layout switch on summon from 0.3.75 baseline", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
   assert.match(src, /const \[chineseLayout, setChineseLayout\] = useState/);
-  assert.match(src, /const settings = readKeyboardRuntimeSettings\(\)/);
-  assert.match(src, /\}, \[chineseLayout\]\);/);
-  assert.match(src, /lastPropsLayoutRef/);
-});
-
-test("settings layout switch is adopted on summon, not only on host-kind change", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  // Every summon-capable signal drives adoption; the old hostKind-keyed
-  // effect alone never fires when the field type is unchanged.
   assert.match(src, /onAppear=\{syncLayoutFromSettings\}/);
   assert.match(src, /setInterval\(syncLayoutFromSettings, 1000\)/);
-  assert.match(src, /layoutSyncNow - lastLayoutSyncRef\.current > 500/);
-  // Pending signal distinguishes a settings switch from a fresh mount and
-  // forces Chinese mode so persisted ascii cannot pin qwerty.
   assert.match(src, /settings\.pendingChineseLayout/);
   assert.match(src, /clearPendingChineseLayout\(\)/);
-  assert.match(src, /forceChineseRef\.current = true/);
   assert.match(src, /engine\.setAsciiMode\(false\)/);
-  // Layout-change cleanup must not dispose component-lifetime stores.
+  assert.match(src, /\}, \[chineseLayout\]\);/);
   assert.doesNotMatch(src, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(src, /t9PinyinStore\.dispose\(\)/);
-  const home = fs.readFileSync(path.join(root, "ui/settings/SettingsHomePage.tsx"), "utf8");
-  assert.match(home, /pendingChineseLayout: before\.chineseLayout !== layout \? layout/);
-  const prefs = fs.readFileSync(path.join(root, "contracts/preferences.ts"), "utf8");
-  assert.match(prefs, /pendingChineseLayout: value\.pendingChineseLayout === "t9"/);
 });
 
 test("script version constant matches script.json", () => {

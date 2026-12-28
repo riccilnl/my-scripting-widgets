@@ -121,21 +121,26 @@ export function SettingsHomePage() {
       pendingChineseLayout: before.chineseLayout !== layout ? layout : before.pendingChineseLayout,
       schemes: nextSchemes
     };
+    // Save first and verify by read-back. The layout choice is the user's;
+    // enabling the scheme in schema_list is best-effort afterwards and
+    // must never roll the saved layout back (that made a settings switch
+    // silently not save).
     if (!writeKeyboardSettings(next)) {
-      setSchemeStatus("保存输入法设置失败。");
+      setSchemeStatus("保存输入法设置失败：写入后读回不一致，布局未保存。");
       return;
     }
+    setChineseLayout(layout);
+    setSchemes(nextSchemes);
+    const savedLabel = `已保存：${layout === "t9" ? "九键" : "26 键"} · ${target.name}`;
+    setSchemeStatus(savedLabel);
 
     try {
       const result = await ensureSchemeEnabled(target.id);
-      setChineseLayout(layout);
-      setSchemes(nextSchemes);
-      setSchemeStatus(result.changed
-        ? `${target.name} 已加入 Rime schema_list；下次唤起键盘会自动部署并使用。`
-        : "");
+      if (result.changed) {
+        setSchemeStatus(`${savedLabel}；方案已加入 schema_list，下次唤起键盘会自动部署。`);
+      }
     } catch (error) {
-      writeKeyboardSettings(before);
-      setSchemeStatus(`启用方案失败：${String((error as any)?.message ?? error)}`);
+      setSchemeStatus(`${savedLabel}；启用方案失败：${String((error as any)?.message ?? error)}`);
     }
   }
 
@@ -194,7 +199,7 @@ export function SettingsHomePage() {
         <NavigationLink title="常用语" destination={<CommonPhrasesSettingsPage />} />
       </Section>
 
-      <Section header={<Text>其他</Text>} footer={<Text>版本 {RIME_SCRIPT_VERSION}</Text>}>
+      <Section header={<Text>其他</Text>} footer={<Text>版本 {RIME_SCRIPT_VERSION} · 已保存布局：{chineseLayout === "t9" ? "九键" : "26 键"}</Text>}>
         <NavigationLink title="功能指令" destination={<FunctionInstructionsPage />} />
         <NavigationLink title="性能诊断" destination={<StartupDiagnosticsPage />} />
         <Button title={deploying ? "正在部署 Rime…" : "部署 Rime"} disabled={deploying}
