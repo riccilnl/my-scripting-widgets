@@ -90,7 +90,7 @@ test("queue maintains FIFO for reentrant calls and ignores abandoned promises", 
   assert.deepEqual(a, [1, 2, 3, 5]);
 });
 
-test("light keyboard haptics use one synchronous light impact without Core Haptics backlog", () => {
+test("short keyboard haptics use one synchronous selection tick without Core Haptics backlog", () => {
   let now = 1000;
   const stats = { rigid: 0, medium: 0, selection: 0, light: 0, transient: 0, engines: 0 };
   const h = load("keyboard/feedback/haptics.ts",
@@ -101,21 +101,21 @@ test("light keyboard haptics use one synchronous light impact without Core Hapti
       HapticEngine: class { constructor() { stats.engines++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 5; }
-  assert.deepEqual(stats, { rigid: 0, medium: 0, selection: 0, light: 2, transient: 0, engines: 0 });
+  assert.deepEqual(stats, { rigid: 0, medium: 0, selection: 2, light: 0, transient: 0, engines: 0 });
   h.playKeyboardHaptic(false);
-  assert.equal(stats.light, 2, "disabled feedback must be silent");
+  assert.equal(stats.selection, 2, "disabled feedback must be silent");
   h.disposeKeyboardHaptics();
   h.playKeyboardHaptic(true);
-  assert.equal(stats.light, 3, "after keyboard lifecycle restart live taps resume");
-  const before = stats.light;
+  assert.equal(stats.selection, 3, "after keyboard lifecycle restart live taps resume");
+  const before = stats.selection;
   for (let i = 0; i < 20; i++) { now += 60; h.playKeyboardHaptic(true); }
-  assert.equal(stats.light - before, 20, "normal rapid typing has one pulse per key");
-  const previous = stats.light;
-  for (let i=0;i<20;i++) { now += 30; h.playKeyboardHaptic(true, true); }
-  assert.equal(stats.light - previous,20,"every accepted physical key-down has an immediate pulse request");
+  assert.equal(stats.selection - before, 20, "normal rapid typing has one pulse per key");
+  const previous = stats.selection;
+  for (let i=0;i<20;i++) { now += 10; h.playKeyboardHaptic(true, true); }
+  assert.equal(stats.selection - previous,20,"every accepted physical key-down has an immediate pulse request");
   h.playKeyboardHaptic(false,true);
-  assert.equal(stats.light - previous,20,"disabled physical feedback remains silent");
-  assert.equal(stats.medium + stats.selection + stats.rigid + stats.transient + stats.engines, 0);
+  assert.equal(stats.selection - previous,20,"disabled physical feedback remains silent");
+  assert.equal(stats.medium + stats.light + stats.rigid + stats.transient + stats.engines, 0);
 });
 
 test("native feedback failure cannot block input or create a future replay", () => {
@@ -125,7 +125,7 @@ test("native feedback failure cannot block input or create a future replay", () 
   const h = load("keyboard/feedback/haptics.ts",
     ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
       Date: { now: () => now },
-      HapticFeedback: { lightImpact() { attempts++; throw new Error("unavailable"); }, mediumImpact() { secondPulses++; }, selection() { secondPulses++; } }
+      HapticFeedback: { selection() { attempts++; throw new Error("unavailable"); }, lightImpact() { secondPulses++; }, mediumImpact() { secondPulses++; } }
     });
   for (let i = 0; i < 20; i++) { h.playKeyboardHaptic(true); now += 10; }
   assert.equal(attempts, 20);
@@ -137,19 +137,19 @@ test("older feedback APIs fall back to one available synchronous impact or selec
   const calls = [];
   const available = {
     mediumImpact() { calls.push("medium"); },
-    selection() { calls.push("selection"); }
+    lightImpact() { calls.push("light"); }
   };
   const h = load("keyboard/feedback/haptics.ts", ["playKeyboardHaptic", "disposeKeyboardHaptics"], {
     HapticFeedback: available, Date: { now: () => 1000 }
   });
   h.playKeyboardHaptic(true);
+  delete available.lightImpact;
+  h.disposeKeyboardHaptics();
+  h.playKeyboardHaptic(true);
   delete available.mediumImpact;
   h.disposeKeyboardHaptics();
   h.playKeyboardHaptic(true);
-  delete available.selection;
-  h.disposeKeyboardHaptics();
-  h.playKeyboardHaptic(true);
-  assert.deepEqual(calls, ["medium", "selection"]);
+  assert.deepEqual(calls, ["light", "medium"]);
 });
 test("bounded clipboard wait unblocks queued typing and drops late paste", async () => {
   let resolvePaste;
@@ -1038,7 +1038,7 @@ test("official haptic toggle writes existing preference and uses live value", ()
   assert.match(settings, /persistKeyboardPatch\(\{ feedbackPreferences \}\)/);
   assert.match(settings, /feedbackPreferences = \{ \.\.\.current\.feedbackPreferences, hapticsEnabled: value \}/);
   assert.doesNotMatch(settings, /诊断版暂停|disabled=\{true\}/);
-  assert.match(source, /HapticFeedback\.lightImpact\(\)/);
+  assert.match(source, /HapticFeedback\.selection\(\)/);
   assert.doesNotMatch(source, /HapticEngine|Haptics\.transient\(/);
 });
 test("keyboard gestures continue to use the common haptic wrapper", () => {
@@ -1143,6 +1143,39 @@ test("normal Rime initialization still returns open session with identical schem
   assert.equal(f.stats.closed, 0);
   engine.close();
   assert.equal(f.stats.closed, 1);
+});
+
+test("native ascii mode reads are reused until a native mutation and never stale after a key or selection", () => {
+  const { RimeEngine } = load("core/rime/RimeEngine.ts", ["RimeEngine"], {
+    KEY_ESCAPE: 27, KEY_DOWN: 40, KEY_UP: 38, KEY_PAGE_DOWN: 34, KEY_PAGE_UP: 33, T9_SCHEMA_ID: "t9"
+  });
+  let current = false, reads = 0;
+  const session = {
+    currentSchema: {id: "wanxiang"}, context: null, commit: null,
+    getOption(name) { assert.equal(name,"ascii_mode"); reads++; return current; },
+    setOption(name,value) { current=value; },
+    processKey() { current=!current; return true; },
+    selectCandidate() { current=!current; return true; },
+    selectCandidateOnCurrentPage() { current=!current; return true; },
+    commitComposition() { current=!current; return true; },
+    clearComposition() { current=false; },
+    selectSchema(id) { this.currentSchema.id=id; current=true; return true; }
+  };
+  const engine = new RimeEngine(session);
+  for (let i=0;i<20;i++) assert.equal(engine.asciiMode,false);
+  assert.equal(reads,1,"20 idle/direct-text mode checks need one bridge read");
+  for (let i=0;i<20;i++) {
+    assert.equal(engine.asciiMode,current);
+    engine.processKey(97);
+    assert.equal(engine.asciiMode,current);
+  }
+  assert.equal(reads,21,"before/after 20 ordinary native keys: 40 reads become 21 including warm-up");
+  engine.selectCandidate(0); assert.equal(engine.asciiMode,current);
+  engine.selectCandidateOnCurrentPage(0); assert.equal(engine.asciiMode,current);
+  engine.commitComposition(); assert.equal(engine.asciiMode,current);
+  engine.clearComposition(); assert.equal(engine.asciiMode,current);
+  engine.toggleAsciiMode(); assert.equal(engine.asciiMode,current);
+  engine.selectSchema("other"); assert.equal(engine.asciiMode,current);
 });
 
 test("synchronous haptic bridge uses no timers, promises or retained native players", () => {

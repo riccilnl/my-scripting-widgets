@@ -6,7 +6,7 @@ input history into this test.
 
 ## Reproducing
 
-Use librime 1.13.1 (Debian 13), its Lua plugin, and the exact official Wanxiang
+Use librime 1.13.1 (Debian 13), its Lua and independently packaged Octagram plugins, and the exact official Wanxiang
 Lite v18.4.3 scheme archive. The interpreter is the genuine librime engine with
 Wanxiang's bundled dictionary, Lua processors/filters, and official grammar,
 not a Lua candidate substitute:
@@ -31,8 +31,11 @@ Install the production Lua from the asset into that user directory's
 set `RIME_LUA_PLUGIN` to the actual plugin path, and deploy:
 
 ```sh
+# Install or locally extract librime-dev, libboost-dev, libgoogle-glog-dev,
+# librime-plugin-lua and librime-plugin-octagram in an isolated build environment.
 c++ -O2 wanxiang_native_probe.cc -lrime -ldl -o wanxiang-native-probe
 export RIME_LUA_PLUGIN=/path/to/librime-lua.so
+export RIME_OCTAGRAM_PLUGIN=/path/to/librime-octagram.so
 ./wanxiang-native-probe /tmp/wanxiang-scheme /tmp/wanxiang-test-user deploy
 python3 wanxiang_native_compare.py \
   --probe ./wanxiang-native-probe --scheme /tmp/wanxiang-scheme \
@@ -47,6 +50,18 @@ space selection/commit. Use `--reverse` for the reverse order. CPU is measured
 inside `process_key` + `get_context`; it is not UIKit display or touch latency.
 No input from the user's device is read. No third-party services are involved
 in the actual test.
+
+## Historical native results (Octagram was not active)
+
+During 0.3.96 verification, direct sentence-weight decomposition established
+that the Debian native fixture for 0.3.94 and 0.3.95 had loaded the Lua plugin
+and the official dictionary and `.gram` file, but **had not loaded the separate
+Octagram plugin**. Native `Poet` fell back to a fixed `log(1e-8)` penalty per
+word, so prior native candidate and space-commit results below are valid
+for the no-Grammar runtime, not a proof that the 384 MB relationship model
+was active. This is corrected in the probe: it explicitly loads Octagram and
+requires distinct real `Grammar::Query` scores for two word contexts before
+accepting benchmark results. The 0.3.96 results use that verified model.
 
 ## 0.3.94 acceptance (2026-12-29)
 
@@ -148,3 +163,35 @@ notifications → zero root setter requests in the projection fixture; actual
 numeric/ascii/normal and Return changes retained. These are operation counts,
 not measured on-screen latency; no device installation or iPhone timing was
 performed. 104 Node tests and 8 catalog tests passed in the isolated build.
+
+## 0.3.96: feedback and mode-read optimization, unchanged correction
+
+The production correction asset is byte-identical to 0.3.95. This release
+changes the native feedback request to one synchronous selection tick, and
+reuses the native `ascii_mode` observation until the next native session
+mutation. As before, every physical key-down may request one pulse; the
+non-physical gesture repeat suppression remains 48 ms, not a delay. In the
+bridge fixture 20 consecutive mode observations use 1 native read, and 20
+native mutations with before/after mode observations need 21 reads instead
+of 40; candidate, current-page selection, composition commit/clear, option
+toggle, private key and schema changes invalidate the observation.
+
+The now-verified Octagram fixture reports different actual model scores for
+`以后会有` → `机会` / `几乎` (4.3853 vs -0.4077). Three research prototypes
+were tested, but **not released**. A larger semantic model search improved
+old 56 missing-key cases from 21 to 38 while adding substantial native CPU
+work. A cache-only experiment preserved all 7,328 isolated Lua prefix
+outputs and reduced isolated Lua P95 3.690→3.238 ms, but the complete native
+engine benchmark (2,270 paired keys, real Octagram model) measured P50
+38.836→45.328 ms and P95 70.990→96.315 ms; therefore that algorithm/cache
+variant was not merged. This release does not claim greater correction
+accuracy or any of those experimental engine changes. A separate
+syllable-prism word-graph experiment is being evaluated for future omission
+correction; the main native input and deployed correction remain unchanged.
+
+Developer-only `wanxiang_prefix_bench.lua` can reproduce the isolated Lua
+comparison using extracted CorrectionAsset Lua, a TSV case corpus, and a
+path for output. The native probe requires the true Octagram module and
+context marker. This release's input-mode bridge and feedback operations
+were regression tested, not timed on a physical iPhone; the API does not
+expose measured hardware pulse duration.

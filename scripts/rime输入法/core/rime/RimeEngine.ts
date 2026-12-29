@@ -69,6 +69,11 @@ export class RimeEngine {
   // The private bridge keys (probe/batch/prepare/finalize) cannot switch
   // schemas, so the cache survives a whole publish transaction.
   private t9SchemaCache: boolean | null = null;
+  // ascii_mode belongs to this native session. A key, selection, schema or
+  // option mutation may change it; invalidate before every such call.
+  // Ordinary consecutive English keys and the next key after a Chinese
+  // publish can otherwise reuse the already observed value.
+  private asciiModeCache: boolean | null = null;
   // The deployed bridge revision cannot change inside a live session. Only
   // a verified "v1" is cached: a negative read may just mean no probe has
   // run yet in this session, and must not poison later checks.
@@ -76,6 +81,7 @@ export class RimeEngine {
 
   private invalidateSchemaCache(): void {
     this.t9SchemaCache = null;
+    this.asciiModeCache = null;
   }
 
   setT9ProbeObserver(observer: ((timing: T9ProbeTiming) => void) | null): void {
@@ -83,6 +89,11 @@ export class RimeEngine {
   }
 
   constructor(readonly session: Rime.Session) {}
+
+  private mutateKey(keyCode: number, modifiers?: number) {
+    this.asciiModeCache = null;
+    return this.session.processKey(keyCode, modifiers);
+  }
 
   /**
    * Passive state observation. Never reads session.commit because that property
@@ -111,7 +122,7 @@ export class RimeEngine {
   }
 
   processKey(keyCode: number, modifiers?: number): RimeProcessResult {
-    const consumed = Boolean(this.session.processKey(keyCode, modifiers));
+    const consumed = Boolean(this.mutateKey(keyCode, modifiers));
     this.invalidateSchemaCache();
     return {
       ...this.captureMutation(),
@@ -126,19 +137,20 @@ export class RimeEngine {
         T9_BRIDGE_CANDIDATE_INDEX_PROPERTY,
         String(Math.max(0, Math.floor(absoluteIndex)))
       );
-      this.session.processKey(T9_BRIDGE_PREPARE_CANDIDATE_KEY);
+      this.mutateKey(T9_BRIDGE_PREPARE_CANDIDATE_KEY);
     } catch {}
   }
 
   private finalizeT9CandidateSelection(): void {
     if (!this.isT9BridgeTargetSchema()) return;
     try {
-      this.session.processKey(T9_BRIDGE_FINALIZE_CANDIDATE_KEY);
+      this.mutateKey(T9_BRIDGE_FINALIZE_CANDIDATE_KEY);
     } catch {}
   }
 
   selectCandidate(index: number): RimeSnapshot {
     this.prepareT9CandidateSelection(index);
+    this.asciiModeCache = null;
     const changed = Boolean(this.session.selectCandidate(index));
     if (changed) this.finalizeT9CandidateSelection();
     this.invalidateSchemaCache();
@@ -150,6 +162,7 @@ export class RimeEngine {
     const pageNo = Math.max(0, menu?.pageNo ?? 0);
     const pageSize = Math.max(1, menu?.pageSize ?? 1);
     this.prepareT9CandidateSelection(pageNo * pageSize + index);
+    this.asciiModeCache = null;
     const changed = Boolean(this.session.selectCandidateOnCurrentPage(index));
     if (changed) this.finalizeT9CandidateSelection();
     this.invalidateSchemaCache();
@@ -172,7 +185,7 @@ export class RimeEngine {
       const before = this.session.context?.menu;
       const beforePage = before?.pageNo ?? 0;
       const beforeIndex = before?.highlightedIndex ?? 0;
-      if (!this.session.processKey(key)) break;
+      if (!this.mutateKey(key)) break;
       const after = this.session.context?.menu;
       if (!after) break;
       if ((after.pageNo ?? 0) === beforePage && (after.highlightedIndex ?? 0) === beforeIndex) break;
@@ -205,7 +218,7 @@ export class RimeEngine {
       }
       this.session.setProperty(T9_BRIDGE_BATCH_RESULT, "");
       this.session.setProperty(T9_BRIDGE_BATCH_REQUEST, [base, menu.candidates.length, start, count].join(","));
-      if (!this.session.processKey(T9_BRIDGE_BATCH_KEY)) return null;
+      if (!this.mutateKey(T9_BRIDGE_BATCH_KEY)) return null;
       const fields = String(this.session.getProperty(T9_BRIDGE_BATCH_RESULT) ?? "").split("|");
       if (fields.length !== 4 || fields[0] !== "v1" || !/^[01]$/.test(fields[3])) return null;
       const anchor = decodeBatchRows(fields[1], base, menu.candidates.length);
@@ -279,7 +292,7 @@ export class RimeEngine {
         }
         if (menu.isLastPage) break;
         const pageBefore = menu.pageNo ?? 0;
-        if (!this.session.processKey(KEY_PAGE_DOWN)) break;
+        if (!this.mutateKey(KEY_PAGE_DOWN)) break;
         const pageAfter = this.session.context?.menu?.pageNo ?? pageBefore;
         if (pageAfter <= pageBefore) break;
         guard += 1;
@@ -289,12 +302,12 @@ export class RimeEngine {
       let menu = this.session.context?.menu;
       let restoreGuard = 0;
       while (menu && (menu.pageNo ?? 0) > originalPage && restoreGuard < 256) {
-        if (!this.session.processKey(KEY_PAGE_UP)) break;
+        if (!this.mutateKey(KEY_PAGE_UP)) break;
         menu = this.session.context?.menu;
         restoreGuard += 1;
       }
       while (menu && (menu.pageNo ?? 0) < originalPage && restoreGuard < 512) {
-        if (!this.session.processKey(KEY_PAGE_DOWN)) break;
+        if (!this.mutateKey(KEY_PAGE_DOWN)) break;
         menu = this.session.context?.menu;
         restoreGuard += 1;
       }
@@ -302,7 +315,7 @@ export class RimeEngine {
       while (menu && (menu.pageNo ?? 0) === originalPage &&
              (menu.highlightedIndex ?? 0) !== originalHighlight && highlightGuard < 32) {
         const key = (menu.highlightedIndex ?? 0) < originalHighlight ? KEY_DOWN : KEY_UP;
-        if (!this.session.processKey(key)) break;
+        if (!this.mutateKey(key)) break;
         menu = this.session.context?.menu;
         highlightGuard += 1;
       }
@@ -316,6 +329,7 @@ export class RimeEngine {
   }
 
   selectSchema(id: string): boolean {
+    this.asciiModeCache = null;
     if (this.session.currentSchema?.id === id) {
       this.t9SchemaCache = id === T9_BRIDGE_TARGET_SCHEMA_ID;
       return true;
@@ -340,6 +354,7 @@ export class RimeEngine {
 
   enforceWanxiangT9RuntimeContract(): void {
     if (!this.isT9BridgeTargetSchema()) return;
+    this.asciiModeCache = null;
     // Scripting T9 owns these session-only display/source options. Keep both
     // option groups explicit so persisted scheme defaults cannot create a
     // second runtime controller for bridge comments or visible preedit.
@@ -356,7 +371,7 @@ export class RimeEngine {
     try {
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
       this.session.setProperty(T9_BRIDGE_BATCH_CAPABILITY, "");
-      const consumed = Boolean(this.session.processKey(T9_BRIDGE_PROBE_KEY));
+      const consumed = Boolean(this.mutateKey(T9_BRIDGE_PROBE_KEY));
       const ready = this.session.getProperty(T9_BRIDGE_READY_PROPERTY) === "1";
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
       // Verify the capability the bridge actually published instead of
@@ -377,7 +392,7 @@ export class RimeEngine {
     const observer = this.t9ProbeObserver;
     if (!observer) {
       try {
-        if (!this.session.processKey(T9_BRIDGE_PROBE_KEY)) return [];
+        if (!this.mutateKey(T9_BRIDGE_PROBE_KEY)) return [];
         return parseBridgeOptions(
           String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "")
         );
@@ -390,7 +405,7 @@ export class RimeEngine {
     let failed = false;
     let options: string[] = [];
     try {
-      if (!this.session.processKey(T9_BRIDGE_PROBE_KEY)) throw new Error("T9 probe not consumed");
+      if (!this.mutateKey(T9_BRIDGE_PROBE_KEY)) throw new Error("T9 probe not consumed");
       processed = t9ProbeNow();
       const raw = String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "");
       read = t9ProbeNow();
@@ -452,15 +467,17 @@ export class RimeEngine {
     if (typeof this.session.commitComposition !== "function") {
       return { ...this.peek(), consumed: false };
     }
+    this.asciiModeCache = null;
     const consumed = Boolean(this.session.commitComposition());
     this.invalidateSchemaCache();
     return { ...this.captureMutation(), consumed };
   }
 
   clearComposition(): RimeSnapshot {
+    this.asciiModeCache = null;
     try {
       this.session.clearComposition();
-      this.session.processKey(KEY_ESCAPE);
+      this.mutateKey(KEY_ESCAPE);
     } catch {}
     this.invalidateSchemaCache();
     return this.peek();
@@ -468,13 +485,15 @@ export class RimeEngine {
 
   toggleAsciiMode(): RimeSnapshot {
     const current = Boolean(this.session.getOption("ascii_mode"));
+    this.asciiModeCache = null;
     this.session.setOption("ascii_mode", !current);
     this.invalidateSchemaCache();
     return this.peek();
   }
 
   get asciiMode(): boolean {
-    return Boolean(this.session.getOption("ascii_mode"));
+    if (this.asciiModeCache === null) this.asciiModeCache = Boolean(this.session.getOption("ascii_mode"));
+    return this.asciiModeCache;
   }
 
   close() {

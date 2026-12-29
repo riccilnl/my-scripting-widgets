@@ -43,6 +43,8 @@ def main():
     args = parser.parse_args()
     if not os.environ.get("RIME_LUA_PLUGIN"):
         parser.error("Set RIME_LUA_PLUGIN to the actual librime-lua plugin")
+    if not os.environ.get("RIME_OCTAGRAM_PLUGIN"):
+        parser.error("Set RIME_OCTAGRAM_PLUGIN to the actual librime-octagram plugin")
     rows = [line.split("\t") for line in args.corpus.read_text().splitlines() if line]
     rows = rows * args.repeat
     order = ["after", "before"] if args.reverse else ["before", "after"]
@@ -87,8 +89,16 @@ def main():
                             raise RuntimeError("unexpected native probe receipt: " + line)
                         return times, result[3].split("|"), result[4] if len(result) == 5 else ""
 
+            grammar_evidence = {}
             for side in order:
                 input_raw(side, "nihao")  # identical initial warm-up
+                lines = (work / (side + ".err")).read_text().splitlines()
+                marker = next((line for line in lines if line.startswith("GRAMMAR_CONTEXT_ACTIVE ")), None)
+                if not marker:
+                    raise RuntimeError(side + " missing verified word-context model marker")
+                grammar_evidence[side] = [float(x) for x in marker.split()[1:]]
+            if grammar_evidence["before"] != grammar_evidence["after"]:
+                raise RuntimeError("baseline and candidate have different grammar scores")
             for i, (pinyin, expected, kind, raw) in enumerate(rows):
                 if args.progress and i % 20 == 0:
                     print(f"Native cases {i}/{len(rows)}", file=sys.stderr, flush=True)
@@ -102,7 +112,7 @@ def main():
                 if both["before"][2] == expected and both["after"][2] != expected:
                     regressions.append({"raw": raw, "kind": kind, "expected": expected, "actual": both["after"][2]})
                 for pos, (a, b) in enumerate(zip(both["before"][0], both["after"][0]), 1):
-                    timings.append((pos, a, b))
+                    timings.append((pos, a, b, kind))
                 receipts.append({"raw": raw, "kind": kind, "expected": expected,
                                  "before_first": both["before"][1][0], "before_commit": both["before"][2],
                                  "after_first": both["after"][1][0], "after_commit": both["after"][2]})
@@ -119,13 +129,15 @@ def main():
                 err.close()
     perf = {}
     for label, data in [("all", timings), ("existing_span", [r for r in timings if r[0] <= 16]),
-                        ("new_span", [r for r in timings if r[0] > 16])]:
+                        ("new_span", [r for r in timings if r[0] > 16]),
+                        ("normal_input", [r for r in timings if r[3] in ("exact", "prefix")]),
+                        ("physical_errors", [r for r in timings if r[3] not in ("exact", "prefix")])]:
         if data:
             perf[label] = {"before": summary([r[1] for r in data]), "after": summary([r[2] for r in data]),
                            "paired_median_delta_ms": round(statistics.median(r[2]-r[1] for r in data), 3)}
     print(json.dumps({"comparison": {kind: {key: counters[kind, key] for key in
         ("total", "before_recall", "before_first", "before_commit", "after_recall", "after_first", "after_commit")}
-        for kind in sorted(set(r[2] for r in rows))}, "regressions": regressions, "cpu": perf, "receipts": receipts},
+        for kind in sorted(set(r[2] for r in rows))}, "regressions": regressions, "cpu": perf, "grammar_context_scores": grammar_evidence, "receipts": receipts},
         ensure_ascii=False, indent=2))
 
 

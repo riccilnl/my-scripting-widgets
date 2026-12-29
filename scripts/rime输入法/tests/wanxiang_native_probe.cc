@@ -1,4 +1,8 @@
 #include <rime_api.h>
+#include <rime/schema.h>
+#include <rime/gear/grammar.h>
+#include <cmath>
+#include <memory>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -12,13 +16,30 @@ int main(int argc,char**argv){
   auto plugin=getenv("RIME_LUA_PLUGIN");
   if(!plugin){cerr<<"RIME_LUA_PLUGIN missing"<<endl;return 1;}
   if(!dlopen(plugin,RTLD_NOW|RTLD_GLOBAL)){cerr<<dlerror()<<endl;return 1;}
+  auto octagram=getenv("RIME_OCTAGRAM_PLUGIN");
+  if(!octagram||!dlopen(octagram,RTLD_NOW|RTLD_GLOBAL)){cerr<<"Octagram plugin missing or failed to load: "<<(octagram?dlerror():"RIME_OCTAGRAM_PLUGIN")<<endl;return 1;}
   auto a=rime_get_api();RIME_STRUCT(RimeTraits,t);
-  const char* mods[]={"default","deployer","lua",nullptr};
+  const char* mods[]={"default","deployer","lua","octagram",nullptr};
   t.shared_data_dir=argv[1];t.user_data_dir=argv[2];t.app_name="rime.isolated_probe";t.distribution_name="probe";t.distribution_code_name="probe";t.distribution_version="1";t.modules=mods;t.min_log_level=2;
   a->setup(&t);a->initialize(&t);
   if(string(argv[3])=="deploy"){if(a->start_maintenance(true))a->join_maintenance_thread();a->finalize();return 0;}
   RimeSessionId sid=a->create_session();if(!sid||!a->select_schema(sid,"wanxiang_lite")){cerr<<"schema not ready\n";return 2;}
   a->set_option(sid,"ascii_mode",False);
+  // Fail closed in the developer fixture if a named model was present but
+  // the Grammar component was not activated, or it only gives fixed scores.
+  // This verifies actual word-context sensitivity before any benchmark.
+  {
+    rime::Schema schema("wanxiang_lite");
+    auto component = rime::Grammar::Require("grammar");
+    std::unique_ptr<rime::Grammar> grammar(component ? component->Create(schema.config()) : nullptr);
+    if (!grammar) { cerr<<"GRAMMAR_COMPONENT_MISSING\n"; return 3; }
+    double q1=grammar->Query("以后会有","机会",true);
+    double q2=grammar->Query("以后会有","几乎",true);
+    if (!std::isfinite(q1)||!std::isfinite(q2)||std::abs(q1-q2)<1e-6) {
+      cerr<<"GRAMMAR_CONTEXT_SCORES_NOT_DISTINCT "<<q1<<" "<<q2<<"\n"; return 3;
+    }
+    cerr<<"GRAMMAR_CONTEXT_ACTIVE "<<q1<<" "<<q2<<"\n";
+  }
   string line;
   while(getline(cin,line)){
     if(line.empty())continue;
