@@ -1,4 +1,5 @@
 import {
+  EmptyView,
   GeometryReader,
   HStack,
   ScrollView,
@@ -16,7 +17,7 @@ import { createLayoutSync, type LayoutSelection } from "./keyboard/runtime/Layou
 import { readKeyboardSettingsSnapshot } from "./settings/keyboardSettings";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
-import { hostInputKind, hostReturnKey } from "./keyboard/runtime/HostInputTraits";
+import { hostReturnKey, projectHostTraits, sameHostTraits, type HostTraits } from "./keyboard/runtime/HostInputTraits";
 import { recordClipboardText } from "./keyboard/runtime/AuxiliaryStorage";
 import { FROZEN_NUMERIC_SYMBOLS } from "./layout/numeric";
 import { FROZEN_COMMON_SYMBOLS, FROZEN_SYMBOL_CATEGORIES } from "./layout/symbols";
@@ -87,6 +88,14 @@ function keyboardBackgroundStyle(style: SkinShapeStyle): SkinShapeStyle {
   };
 }
 
+// Keep the platform's own traits hook and its focus/selection lifecycle,
+// but only deliver meaningful layout changes to the whole keyboard tree.
+function HostTraitsObserver(props: { onChange: (next: HostTraits) => void }) {
+  const traits = projectHostTraits(CustomKeyboard.useTraits());
+  useEffect(() => { props.onChange(traits); }, [traits.kind, traits.returnKeyType]);
+  return <EmptyView />;
+}
+
 function KeyboardRoot(props: {
   initialSettings: ReturnType<typeof readKeyboardRuntimeSettings>;
   layout: ResolvedKeyboardLayout;
@@ -155,8 +164,14 @@ function KeyboardRoot(props: {
   // Only root-level space-gesture thresholds 0, 1, 2, 3+ need a rerender.
   // Candidate texts and highlight are published to the separate candidate bar.
   const [candidateActionCount, setCandidateActionCount] = useState(0);
-  const traits = CustomKeyboard.useTraits();
-  const hostKind = hostInputKind(traits?.keyboardType);
+  const [hostTraits, setHostTraits] = useState(() => projectHostTraits(CustomKeyboard.traits));
+  const hostTraitsRef = useRef(hostTraits);
+  function syncHostTraits(next: HostTraits) {
+    if (sameHostTraits(hostTraitsRef.current, next)) return;
+    hostTraitsRef.current = next;
+    setHostTraits(next);
+  }
+  const hostKind = hostTraits.kind;
   const appliedHostKindRef = useRef(hostKind);
   const [hostAscii, setHostAscii] = useState(hostKind === "ascii");
   const hostAsciiRef = useRef(hostKind === "ascii");
@@ -753,7 +768,7 @@ function KeyboardRoot(props: {
     return (
       <KeyView
         key={definition.id}
-        definition={hostReturnKey(definition, traits?.returnKeyType, compositionActive)}
+        definition={hostReturnKey(definition, hostTraits.returnKeyType, compositionActive)}
         preferences={keyFacePreferences}
         actionHints={keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined}
         skin={skin}
@@ -979,7 +994,7 @@ function KeyboardRoot(props: {
           )}
           <ZStack frame={{ width: metrics.t9.rightWidth, height: enterTouchHeight, alignment: "topLeading" as any }}>
             <KeyView
-              definition={hostReturnKey(keyCatalog.t9.enter, traits?.returnKeyType, compositionActive)}
+              definition={hostReturnKey(keyCatalog.t9.enter, hostTraits.returnKeyType, compositionActive)}
               preferences={keyFacePreferences}
               skin={skin}
               colors={colors}
@@ -1202,6 +1217,7 @@ function KeyboardRoot(props: {
             onAppear={() => { sync.appear(); refreshInputDiagnostics(); }}
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
           >
+            <HostTraitsObserver onChange={syncHostTraits} />
             <VStack
               frame={{ width, height: totalHeight }}
               background={keyboardBackgroundStyle(colors.keyboardBackground) as any}

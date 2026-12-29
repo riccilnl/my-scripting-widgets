@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import statistics
+import sys
 import subprocess
 import tempfile
 from collections import Counter
@@ -38,6 +39,7 @@ def main():
     parser.add_argument("--corpus", type=Path, default=Path(__file__).with_name("wanxiang_typo_holdout.tsv"))
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--progress", action="store_true", help="print progress to stderr during a long native run")
     args = parser.parse_args()
     if not os.environ.get("RIME_LUA_PLUGIN"):
         parser.error("Set RIME_LUA_PLUGIN to the actual librime-lua plugin")
@@ -88,6 +90,8 @@ def main():
             for side in order:
                 input_raw(side, "nihao")  # identical initial warm-up
             for i, (pinyin, expected, kind, raw) in enumerate(rows):
+                if args.progress and i % 20 == 0:
+                    print(f"Native cases {i}/{len(rows)}", file=sys.stderr, flush=True)
                 both = {side: input_raw(side, raw) for side in (order if i % 2 == 0 else order[::-1])}
                 counters[kind, "total"] += 1
                 for side in order:

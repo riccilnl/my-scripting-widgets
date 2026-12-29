@@ -250,4 +250,137 @@ for _,py in ipairs({"womenyiqichifan","ganggangkaishi","zhendehenkaixin","rangwo
     check(found,"all missing positions indexed: "..raw.." -> "..py)
   end
 end
+-- Native semantic retranslation is optional and must stay a separate,
+-- read-only translator namespace. This deterministic fixture tests the
+-- integration and fallbacks; actual language scoring is verified using the
+-- official native Wanxiang runner, not these mocked weights.
+local config_values={
+  ["translator/dictionary"]="fixture_dictionary",
+  ["translator/prism"]="fixture_prism",
+  ["grammar/language"]="fixture_grammar",
+  ["translator/max_homophones"]=8
+}
+local config_writes={}
+local cfg={}
+function cfg:get_string(key) return config_values[key] end
+function cfg:get_int(key) return config_values[key] end
+function cfg:get_bool(key) return config_values[key] end
+local function write_config(_, key, value)
+  config_writes[#config_writes+1]=key
+  config_values[key]=value
+  return true
+end
+cfg.set_string=write_config;cfg.set_bool=write_config;cfg.set_int=write_config
+local responses={}
+local native_calls=0
+local translator_created=0
+function Segment(a,b)return{start=a,_end=b,tags={}}end
+function Set(v)return v end
+Component={Translator=function(engine,namespace,klass)
+  check(namespace=="rime_keyboard_typo_probe" and klass=="script_translator","separate native probe")
+  check(config_values[namespace.."/enable_user_dict"]==false,"probe learning explicitly disabled")
+  translator_created=translator_created+1
+  return {query=function(_,py,seg)
+    native_calls=native_calls+1
+    check(seg.start==0 and seg._end==#py and seg.tags[1]=="abc","complete corrected native segment")
+    local row=responses[py]
+    return {iter=function()
+      local emitted=false
+      return function()
+        if emitted or not row then return end
+        emitted=true
+        return {start=0,_end=#py,text=row[1],type=row[2],get_genuine=function()
+          return {to_phrase=function()return {weight=row[3]} end}
+        end}
+      end
+    end}
+  end}
+end}
+local env={engine={schema={config=cfg,schema_id="fixture"},context={input=""}}}
+mod.init(env)
+check(translator_created==1 and env.typo_probe,"native component initialized")
+for _,k in ipairs(config_writes)do check(k:find("^rime_keyboard_typo_probe/")~=nil,"no main schema mutation")end
+check(config_values["translator/dictionary"]=="fixture_dictionary","main dictionary unchanged")
+local function native_run(raw, data, raw_first, native_kind)
+  responses=data;env.engine.context.input=raw;yielded={}
+  mod.func(raw,seg_for(raw,{abc=true}),env)
+  local cs=yielded
+  if raw_first then
+    yielded={}
+    local candidates={Candidate(native_kind or "sentence",0,#raw,raw_first,"")}
+    for _,c in ipairs(cs)do candidates[#candidates+1]=c end
+    mod.preferred_filter.func({iter=function()local i=0;return function()i=i+1;return candidates[i]end end},env)
+    cs=yielded
+  end
+  check(env.engine.context.input==raw,"never rewrites live input")
+  return cs
+end
+local raw="xigqudeshiqing"
+local values={
+  xigqudeshiqing={"西岗区的事情","sentence",-76.13},
+  xingqudeshiqing={"兴趣的事情","sentence",-55.02},
+  xiqudeshiqing={"洗去的事情","sentence",-56.60},
+  xigudeshiqing={"西固的事情","sentence",-56.96}
+}
+check(native_run(raw,values,"西岗区的事情")[1].text=="兴趣的事情",
+  "native language-model improvement can resolve an uncertain physical repair")
+check(native_run(raw,values,"用户词","user_phrase")[1].text=="用户词","learned native phrase preserved")
+check(native_run("jingchangqkanshu",{
+  jingchangqkanshu={"经常去看书","sentence",-55.52},
+  jingchangqianshu={"经常签署","sentence",-52.93},
+  jingchangkanshu={"经常看书","sentence",-51.05},
+  jingchangqikanshu={"经常其看书","sentence",-74.88}
+},"经常去看书")[1].text=="经常去看书","do not replace already natural native sentence")
+check(native_run("gandongdeliuulei",{
+  gandongdeliulei={"感动得流泪","phrase",-16.1}
+})[1].text=="感动得流泪","native retranslation resolves the corrected code's homophones")
+check(native_run("jingchangwukanshu",{
+  jingchangwukanshu={"经常无看书","sentence",-76.49},
+  jingchangqukanshu={"经常去看书","sentence",-54.91}
+},"经常无看书")[1].text=="经常去看书","weak native sentence gets bounded additional hypotheses")
+check(native_run("niqshangbanlema",{
+  niqshangbanlema={"你去上班了吗","sentence",-76.81},
+  nishangbanlema={"你上班了吗","sentence",-57.06},
+  niqushangbanlema={"你去上班了吗","sentence",-76.11},
+  niqishangbanlema={"你骑上办了吗","sentence",-82.43}
+},"你去上班了吗")[1].text=="你去上班了吗","do not delete a meaningful character from a full native expansion")
+check(native_run("liudianqichang",{
+  liudianqichang={"六点起常","sentence",-56.46},
+  liuxianqichang={"六显气场","sentence",-57.21},
+  liudianqiuchang={"六点球场","sentence",-56.58},
+  liudianqichuang={"六点起床","phrase",-12.67}
+},"六点起常")[1].text=="六点起床","whole native dictionary phrase beats a weak generated sentence")
+check(native_run("womenyaozaodinchuqu",{
+  womenyaozaodinchuqu={"我们要造地拿出去","sentence",-86.54},
+  womenyaozaodianchuqu={"我们要早点出去","sentence",-79.50},
+  womenyaozaodichuqu={"我们要造地出去","sentence",-82.03},
+  womenyaozaoxinchuqu={"我们要糟心出去","sentence",-81.47}
+},"我们要造地拿出去")[1].text=="我们要早点出去","missing key splitting native syllables uses whole-path evidence")
+check(native_run(raw,values,"用户上下文句")[1].text=="用户上下文句","do not impose a new semantic choice on a different native contextual sentence")
+check(native_run("guashangdianhia",{
+  guashangdianhia={"挂上点还","sentence",-76.22},
+  guashangdianhua={"挂上电话","sentence",-54.78},
+  guashangdianhai={"挂上点还","sentence",-76.22},
+  guashangdianjia={"挂上电价","sentence",-56.28},
+  guashangdianshia={"挂上电视啊","sentence",-59.10}
+},"挂上点还")[1].text=="挂上电话","strong physical repair not displaced by a weaker spelling")
+check(native_run("nizaishangidanma",{
+  nizaishangdianma={"你再上点吗","sentence",-60.67},
+  nizaishangdanma={"你再上单码","sentence",-61.99}
+})[1].text=="你在商店吗","no raw evidence for replacing the old uncertain sentence homophone")
+check(native_run("nizzaishangdianma",{
+  nizzaishangdianma={"你在在商店吗","sentence",-80.88},
+  nizaishangdianma={"你再上点吗","sentence",-60.67}
+},"你在在商店吗")[1].text=="你在商店吗","repeated-key correction preserves existing native context")
+check(native_calls>0,"native probe used")
+mod.fini(env)
+check(env.typo_probe==nil,"no retained native translator after teardown")
+local without_model={engine={schema={config=cfg,schema_id="fixture"},context={input=""}}}
+config_values["grammar/language"]=nil
+mod.init(without_model)
+check(not without_model.typo_probe and translator_created==1,"no semantic probe without a sentence model")
+config_values["grammar/language"]="fixture_grammar"
+config_values["translator/enable_sentence"]=false
+mod.init(without_model)
+check(not without_model.typo_probe and translator_created==1,"disabled sentence composition remains disabled")
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

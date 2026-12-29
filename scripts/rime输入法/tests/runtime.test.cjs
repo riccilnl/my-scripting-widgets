@@ -648,8 +648,52 @@ test("horizontal candidate bar uses gapless full-rectangle native buttons", () =
   assert.match(candidateScroll, /background=\{edgeHitSurface as any\}[\s\S]*?contentShape="rect"/);
   assert.match(candidateScroll, /allowsHitTesting=\{false\}/);
   assert.doesNotMatch(candidateScroll, /onTapGesture=/);
-  assert.match(bar, /candidateScrollProxyRef\.current\?\.scrollTo\(highlightedKey, "center"\)/);
+  assert.match(bar, /candidateScrollProxyRef\.current\.scrollTo\(highlightedKey, "center"\)/);
   assert.match(bar, /onToggleExpanded\(\)/);
+});
+
+test("host-traits projection ignores same-value selection/text notifications and retains input modes", () => {
+  const { projectHostTraits, sameHostTraits, hostReturnKey } = load("keyboard/runtime/HostInputTraits.ts", ["projectHostTraits", "sameHostTraits", "hostReturnKey"]);
+  let current = projectHostTraits({ keyboardType: "default", returnKeyType: "default" });
+  let changes = 0;
+  const next = values => {
+    const projection = projectHostTraits(values);
+    if (!sameHostTraits(current, projection)) { current = projection; changes++; }
+  };
+  for (let i = 0; i < 500; i++) next({ keyboardType: "default", returnKeyType: "default", unrelated: i });
+  assert.equal(changes, 0);
+  next({ keyboardType: "emailAddress", returnKeyType: "go" });
+  assert.equal(current.kind, "ascii");
+  next({ keyboardType: "numberPad", returnKeyType: "done" });
+  assert.equal(current.kind, "numeric");
+  next({ keyboardType: "default", returnKeyType: "send" });
+  assert.equal(current.kind, "normal");
+  assert.equal(hostReturnKey({actions:{tap:{type:"return"}}}, current.returnKeyType, false).semantic.text, "发送");
+  assert.equal(changes, 3);
+  const source = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  assert.match(source,/function HostTraitsObserver[\s\S]*?CustomKeyboard\.useTraits\(\)/);
+  assert.match(source,/if \(sameHostTraits\(hostTraitsRef\.current, next\)\) return;/);
+  assert.match(source,/<HostTraitsObserver onChange=\{syncHostTraits\} \/>/);
+});
+
+test("normal candidate changes do not repeatedly scroll a known first item on iOS 18+", () => {
+  const { createCandidateAutoScroll } = load("keyboard/runtime/CandidateAutoScroll.ts", ["createCandidateAutoScroll"]);
+  for (const supportsPhases of [true, false]) {
+    const policy = createCandidateAutoScroll(supportsPhases);
+    let scrollCalls = 0;
+    const update = index => {
+      if (policy.shouldScroll(index)) { scrollCalls++; policy.didScroll(index); }
+    };
+    for (let i = 0; i < 20; i++) update(0);
+    assert.equal(scrollCalls, supportsPhases ? 1 : 20);
+    policy.invalidate(); // manual scroll, geometry change or new candidate surface
+    assert.equal(policy.shouldScroll(0), true);
+    assert.equal(policy.shouldScroll(0), true); // cancellation cannot move anchor
+    update(0);
+    update(2);
+    assert.equal(policy.shouldScroll(0), true);
+    update(0);
+  }
 });
 
 test("single and multi-character candidate slots absorb visual spacing inside touch width", () => {

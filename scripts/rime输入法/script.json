@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.94",
+  "version": "0.3.95",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Recover omitted keys in composed pinyin and efficiently score longer physical typing errors.",
+  "description": "Use native Rime language-model evidence to refine physically mistyped pinyin and natural sentence candidates.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

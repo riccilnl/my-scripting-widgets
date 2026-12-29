@@ -91,3 +91,60 @@ is separate from the native results above.
 
 Remaining boundary: this is native Linux CPU and candidate/commit acceptance,
 not actual iPhone keyboard feedback, pixels or user-specific adaptation.
+
+## 0.3.95 acceptance (2026-12-29)
+
+Baseline: official 0.3.94 source `31a9ed812a9cc4c684ffad1966a568279e788a61`.
+Official Wanxiang Lite v18.4.3, real grammar and librime 1.13.1 + Lua plugin.
+The semantic probe uses the schema's native translator with a separate
+read-only namespace, no user dictionary or contextual suggestions, and never
+changes input or commits to the live session. The real grammar can resolve
+homophones and rerank physical one-edit hypotheses; in ambiguous cases the
+previous heuristic stays available. Exact and learned native words are not
+preempted by the sentence filter. Strong existing spellings are retained.
+
+Two new nonoverlapping corpora: `wanxiang_typo_holdout_v095.tsv` (192 rows)
+and `wanxiang_typo_holdout_v095_final.tsv` (120 rows). Both were evaluated
+against 0.3.94, with general preservation/latency refinements after early
+runs; the final counts are regression replays, not an untouched blind test.
+The final candidate's actual native menu first and space commit agreed for
+the target in all counted successful cases. Combined:
+
+| Kind | Cases | First/commit before → after | Top ten recall before → after |
+|---|---:|---:|---:|
+| Adjacent key | 56 | 17 → 37 | 24 → 46 |
+| Adjacent transposition | 56 | 24 → 47 | 35 → 50 |
+| Missing key | 56 | 14 → 30 | 20 → 40 |
+| Repeated key | 56 | 22 → 45 | 25 → 48 |
+| All physical errors | 224 | 77 → 159 | 104 → 184 |
+| Exact pinyin | 68 | 63 → 63 | 63 → 63 |
+| Ordinary shorter inputs/prefix controls | 20 | 20 → 20 | 20 → 20 |
+
+First sample: 39/128 → 92/128 first/commit; second: 38/96 → 67/96.
+Zero old correct target commits became incorrect, and all 68 exact inputs
+retained their old committed text, including the five existing ambiguous
+homophones. Neither corpus overlaps the other by raw spelling or phrase
+pinyin. The second set was compared in alternating native session order;
+the first set's final candidate was replayed against the earlier same-version
+baseline receipt. The combined 71.0% first-choice rate is not an estimate of
+all real user typing. Long ambiguous phrases and missing keys remain weaker.
+
+Matched reverse-order native CPU samples on the second 120-case corpus:
+2,070 keys, P50 31.941 → 33.494 ms; P95 48.422 → 51.557 ms, paired median
++1.449 ms. Existing 1–16-character span, 1,826 keys: P95 47.710 → 50.104
+ms, paired median +1.377 ms; 17–24-character span, 244 keys: P95 49.979 →
+62.944 ms, paired median +2.512 ms. This is an actual extra cost of the
+semantic work, not an end-to-end speedup. The final revision restricts the
+extra weak-sentence search and already-confident native queries.
+
+Separate keyboard feedback-path changes: a known first highlighted candidate
+no longer asks the native horizontal ScrollView to recenter on every change
+(iOS 18+; 20 sequential changes: 20 → 1 requests in the isolated event replay).
+User-scroll phases, viewport changes, empty menus and nonzero highlights
+invalidate the optimization; iOS 17 keeps the previous behavior. The native
+traits hook now runs in a no-layout observer, and only changed projected host
+kind or return-key type updates the keyboard root. Five hundred same-value
+notifications → zero root setter requests in the projection fixture; actual
+numeric/ascii/normal and Return changes retained. These are operation counts,
+not measured on-screen latency; no device installation or iPhone timing was
+performed. 104 Node tests and 8 catalog tests passed in the isolated build.

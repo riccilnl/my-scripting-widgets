@@ -34033,15 +34033,22 @@ local function remember_phrase(s, out)
   return out
 end
 
-local function phrase_correct(s)
-  local cached = phrase_cache[s]
+local relaxed_cache, relaxed_cache_size = {}, 0
+local function remember_relaxed(s, out)
+  if relaxed_cache_size >= CACHE_LIMIT then relaxed_cache, relaxed_cache_size = {}, 0 end
+  relaxed_cache[s], relaxed_cache_size = out, relaxed_cache_size + 1
+  return out
+end
+local function phrase_correct(s, relaxed)
+  local remember = relaxed and remember_relaxed or remember_phrase
+  local cached = (relaxed and relaxed_cache or phrase_cache)[s]
   if cached then return cached end
   local memo = {}
   ensure_syllables()
   ensure_table()
   local prefix = prefix_scores(s, memo)
   local orig_score = prefix[#s]
-  if orig_score and orig_score / #s >= -2.0 then return remember_phrase(s, {}) end
+  if not relaxed and orig_score and orig_score / #s >= -2.0 then return remember(s, {}) end
   -- A failed original segmentation has no comparable raw score. Scale the
   -- fallback with length, rather than suppressing all long correct phrases.
   local base = orig_score or math.min(-30, -2.6 * #s)
@@ -34075,17 +34082,24 @@ local function phrase_correct(s)
     end
     -- A farther physical mis-hit can still be a direct dictionary word.
     -- Do not run sentence decoding for every possible distant substitution.
-    for j = 1, 26 do
-      local c2 = ALPHA:sub(j, j)
-      if c2 ~= ch and not adj:find(c2, 1, true) then
-        local variant = pre .. c2 .. post
-        if word_table[variant] then consider(variant, 2.5, false, i - 1, i) end
+    if not relaxed then
+      for j = 1, 26 do
+        local c2 = ALPHA:sub(j, j)
+        if c2 ~= ch and not adj:find(c2, 1, true) then
+          local variant = pre .. c2 .. post
+          if word_table[variant] then consider(variant, 2.5, false, i - 1, i) end
+        end
       end
     end
     local duplicate = repeated_at(s, i)
-    consider(pre .. post, duplicate and 0.2 or 1.5, duplicate, i - 1, i)
+    if not relaxed or duplicate then
+      consider(pre .. post, duplicate and 0.2 or 1.5, duplicate, i - 1, i)
+    end
   end
-  for i = 0, n do
+  -- The relaxed search only runs for a long, weak native sentence. The
+  -- full-spelling omission index below covers insertions there; avoid a
+  -- second broad scan of every possible key for that uncommon fallback.
+  if not relaxed then for i = 0, n do
     local pre, post = s:sub(1, i), s:sub(i + 1)
     local ctx = (i > 0 and (ADJ[s:sub(i, i)] or "") or "")
       .. (i < n and (ADJ[s:sub(i + 1, i + 1)] or "") or "")
@@ -34100,7 +34114,7 @@ local function phrase_correct(s)
         consider(variant, 1.5, false, i, i)
       end
     end
-  end
+  end end
   for i = 1, n - 1 do
     local a, b = s:sub(i, i), s:sub(i + 1, i + 1)
     if a ~= b then
@@ -34125,7 +34139,10 @@ local function phrase_correct(s)
   if n >= 6 then each_omitted_key(s, consider) end
   local ranked = {}
   for _, item in pairs(best) do
-    if item.gain > (#s < 6 and 4.0 or 2.0) then ranked[#ranked + 1] = item end
+    if item.gain > (#s < 6 and 4.0 or 2.0) or
+        (relaxed and item.cost <= 1.2 and item.gain >= -1.5 and item.decoded_score / #item.py >= -2.4) then
+      ranked[#ranked + 1] = item
+    end
   end
   table.sort(ranked, function(x, y)
     return x.gain == y.gain and x.py < y.py or x.gain > y.gain
@@ -34156,7 +34173,7 @@ local function phrase_correct(s)
           and previous_gain >= (orig_score and 8.0 or 5.0) and previous_gap >= 2.0)
     end
     -- Do not preempt a literal unfinished prefix or genuine native words.
-    first.preferred = first.py:sub(1, #s) ~= s and (word_preferred or phrase_preferred or retained_confidence)
+    first.preferred = not relaxed and first.py:sub(1, #s) ~= s and (word_preferred or phrase_preferred or retained_confidence)
   end
   local out, seen = {}, {}
   for _, item in ipairs(ranked) do
@@ -34164,10 +34181,10 @@ local function phrase_correct(s)
     if item.word and not seen[item.word] then
       seen[item.word] = true
       out[#out + 1] = item
-      if #out >= 3 then break end
+      if #out >= 5 then break end
     end
   end
-  return remember_phrase(s, out)
+  return remember(s, out)
 end
 
 local function segmentable_full(s)
@@ -34184,11 +34201,259 @@ local function segmentable_full(s)
   return reachable[n] == true
 end
 
+-- Use the actual schema's native script translator as a read-only semantic
+-- decoder for a small number of one-edit spellings. This is not a second
+-- keyboard session, and never rewrites the main Context or its learning.
+local semantic_plan
+local PROBE_NAMESPACE = "rime_keyboard_typo_probe"
+local function probe_init(env)
+  if not Component or not Component.Translator then return end
+  pcall(function()
+    local cfg = env.engine.schema.config
+    local dictionary = cfg:get_string("translator/dictionary")
+    local grammar = cfg:get_string("grammar/language")
+    -- A schema without a sentence language model has no comparable Poet
+    -- score. A schema that disables sentence composition stays disabled.
+    if not dictionary or dictionary == "" or not grammar or grammar == ""
+        or cfg:get_bool("translator/enable_sentence") == false then return end
+    local prism = cfg:get_string("translator/prism")
+    local ns = PROBE_NAMESPACE
+    -- The Config here is the shared in-memory schema config, not a
+    -- .custom.yaml or user config. The isolated namespace reads the same
+    -- dictionary, prism and grammar, but never opens a writable userdb.
+    cfg:set_string(ns .. "/dictionary", dictionary)
+    cfg:set_string(ns .. "/prism", prism and prism ~= "" and prism or dictionary)
+    if not cfg:set_bool(ns .. "/enable_user_dict", false) or cfg:get_bool(ns .. "/enable_user_dict") ~= false then return end
+    cfg:set_bool(ns .. "/enable_completion", false)
+    cfg:set_bool(ns .. "/enable_word_completion", false)
+    cfg:set_bool(ns .. "/enable_correction", false)
+    cfg:set_bool(ns .. "/enable_sentence", true)
+    cfg:set_bool(ns .. "/contextual_suggestions", false)
+    local homophones = cfg:get_int("translator/max_homophones")
+    if homophones then cfg:set_int(ns .. "/max_homophones", homophones) end
+    env.typo_probe = Component.Translator(env.engine, ns, "script_translator")
+  end)
+end
+
+local function probe_fini(env)
+  env.typo_probe = nil
+end
+
+local function codepoint_count(s)
+  local count = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 128 or b >= 192 then count = count + 1 end
+  end
+  return count
+end
+
+local function native_query(py, env)
+  if not env or not env.typo_probe then return nil end
+  local ok, result = pcall(function()
+    local segment = Segment(0, #py)
+    segment.tags = Set({"abc"})
+    local translation = env.typo_probe:query(py, segment)
+    if not translation then return nil end
+    for cand in translation:iter() do
+      -- Reject a partial/abbreviated *completion*. Do not store a native
+      -- Candidate or Segment outside the translation's lifetime.
+      if cand.start == 0 and cand._end == #py and
+          (cand.type == "phrase" or cand.type == "sentence") then
+        local phrase = cand:get_genuine():to_phrase()
+        local text = cand.text
+        local weight = phrase and phrase.weight
+        local chars = codepoint_count(text)
+        if type(weight) == "number" and weight == weight and chars > 0 and
+            not text:find("[%w]") then
+          return { text = text, kind = cand.type, weight = weight, chars = chars,
+            average = weight / chars }
+        end
+      end
+      break
+    end
+  end)
+  return ok and result or nil
+end
+
+local function drops_one_character(original, replacement)
+  if codepoint_count(original) ~= codepoint_count(replacement) + 1 then return false end
+  local start = 1
+  while start <= #original do
+    local finish = start + 1
+    while finish <= #original do
+      local b = original:byte(finish)
+      if b < 128 or b >= 192 then break end
+      finish = finish + 1
+    end
+    if original:sub(1, start - 1) .. original:sub(finish) == replacement then return true end
+    start = finish
+  end
+  return false
+end
+
+-- Only compare the same native score type: Poet sentence weights are path
+-- weights, whereas exact dictionary phrases have a different frequency
+-- scale. The edit prior still chooses between similar spelling hypotheses.
+local function semantic_candidates(input, ranked, env, raw_hint, relaxed)
+  if not env or not env.typo_probe or #ranked == 0 or #input < 6 then return ranked, nil end
+  local out = {}
+  local raw = raw_hint or native_query(input, env)
+  local prior_gap = ranked[2] and ranked[1].gain - ranked[2].gain or math.huge
+  local stable_spelling = ranked[1].preferred and prior_gap >= 2.0
+  for i, item in ipairs(ranked) do
+    local native = (not stable_spelling or i <= 3) and native_query(item.py, env) or nil
+    local text = native and native.text or item.word
+    -- When there is no full raw translation and the old edit is not
+    -- confident, a different generated homophone alone is not evidence
+    -- to replace the existing first suggestion. An actual native phrase
+    -- or a confident spelling can still improve its wording.
+    if i == 1 and not raw and not item.preferred and native and native.kind == "sentence" then
+      text = item.word
+    end
+    -- Repeating a key can also produce a repeated ideograph; if the old
+    -- correction is exactly the raw native sentence without that duplicate,
+    -- changing other words on the same corrected spelling loses context.
+    if raw and item.repeated and native and native.kind == "sentence" and
+        drops_one_character(raw.text, item.word) then
+      text = item.word
+    end
+    out[#out + 1] = {
+      word = text,
+      fallback_word = item.word,
+      py = item.py, gain = item.gain, cost = item.cost, preferred = item.preferred,
+      native = native
+    }
+  end
+  local chosen = out[1].preferred and out[1] or nil
+  local old_code = chosen and chosen.py
+  local function can_promote(item)
+    -- Rime may already have expanded an abbreviated or mistyped syllable
+    -- correctly. A newly suggested deletion of a nonduplicated key is
+    -- not sufficient evidence to drop a meaningful character from that
+    -- complete native sentence. Keep the shorter suggestion visible.
+    return not (raw and raw.kind == "sentence" and not item.preferred and
+      item.cost >= 1.0 and #item.py < #input and drops_one_character(raw.text, item.word))
+  end
+  if raw and raw.kind == "sentence" then
+    local first = out[1]
+    local phrases = {}
+    for _, item in ipairs(out) do
+      if item.native and item.native.kind == "phrase" and item.cost <= 1.2 and can_promote(item) then
+        local usual = item == first and item.gain >= (relaxed and 2.0 or 4.0)
+        -- A whole dictionary phrase is stronger evidence than approximate
+        -- syllable composition. When the raw Poet sentence is very weak,
+        -- consider another nearby complete code even if the small word
+        -- table ranked it lower. Do not favor a shorter unrelated word.
+        local weak_raw = raw.average <= -12.5 and item.gain >= -1.5
+          and first.gain - item.gain <= 4.0
+          and math.abs(item.native.chars - raw.chars) <= 1
+        if usual or (not chosen and weak_raw) then
+          item.phrase_score = item.native.weight + 0.15 * item.gain
+            - 2.5 * math.abs(item.native.chars - raw.chars)
+          phrases[#phrases + 1] = item
+        end
+      end
+    end
+    table.sort(phrases, function(a,b)
+      return a.phrase_score == b.phrase_score and a.py < b.py or a.phrase_score > b.phrase_score
+    end)
+    local best_phrase, next_phrase = phrases[1]
+    if best_phrase then
+      for i = 2, #phrases do if phrases[i].word ~= best_phrase.word then next_phrase = phrases[i]; break end end
+    end
+    if best_phrase and (not next_phrase or best_phrase.phrase_score - next_phrase.phrase_score >= 0.6) then
+      chosen = best_phrase
+    else
+      local sentences = {}
+      for _, item in ipairs(out) do
+        if item.native and item.native.kind == "sentence" and can_promote(item) then
+          item.semantic_score = item.native.average
+            + 0.08 * (item.gain - first.gain)
+            - 0.12 * math.abs(item.native.chars - raw.chars)
+          sentences[#sentences + 1] = item
+        end
+      end
+      table.sort(sentences, function(a,b)
+        return a.semantic_score == b.semantic_score and a.py < b.py or a.semantic_score > b.semantic_score
+      end)
+      local best, second = sentences[1]
+      -- Different accepted spellings for the same native output are
+      -- supporting evidence, not competing semantic alternatives.
+      if best then
+        for i = 2, #sentences do
+          if sentences[i].word ~= best.word then second = sentences[i]; break end
+        end
+      end
+      local gap = best and (second and best.semantic_score - second.semantic_score or math.huge) or -math.huge
+      if chosen and chosen.native and chosen.native.kind == "sentence" then
+        -- A weak gain from dropping a syllable must not override an already
+        -- natural raw native sentence. Retain strongly supported edits.
+        local old_gap = out[2] and first.gain - out[2].gain or math.huge
+        if chosen.cost >= 1.0 and chosen.native.chars < raw.chars and
+            raw.average - chosen.native.average >= 1.5 and
+            chosen.native.weight - raw.weight < 4.0 and old_gap < 3.5 then
+          chosen = nil
+        elseif not stable_spelling and best and best ~= chosen and chosen.semantic_score and
+            best.semantic_score - chosen.semantic_score >= 0.65 and
+            best.semantic_score - raw.average >= 1.0 and gap >= 0.2 then
+          chosen = best
+        end
+      elseif not chosen and best and
+          best.semantic_score - raw.average >= (relaxed and 1.5 or 1.0) and
+          gap >= (relaxed and 0.3 or 0.2) and
+          (not relaxed or best.native.weight - raw.weight >= 4.0) then
+        chosen = best
+      elseif not chosen then
+        -- A missing letter can make native Rime split one syllable into
+        -- two. Compare the full Poet path in this narrow case as well as
+        -- per-character scores: the corrected code is longer, not an
+        -- unexplained deletion of the typed content.
+        local insertions = {}
+        for _, item in ipairs(sentences) do
+          local n = item.native
+          if #item.py == #input + 1 and item.gain >= 2.0 and item.cost <= 1.2 and
+              math.abs(n.chars - raw.chars) <= 1 and
+              n.average >= raw.average - 0.8 then
+            item.insertion_score = n.weight - raw.weight - 2.0 * math.max(0, raw.chars - n.chars)
+            if item.insertion_score >= 4.5 then insertions[#insertions + 1] = item end
+          end
+        end
+        table.sort(insertions, function(a,b)
+          return a.insertion_score == b.insertion_score and a.py < b.py or a.insertion_score > b.insertion_score
+        end)
+        local candidate, runner = insertions[1]
+        if candidate then
+          for i = 2, #insertions do if insertions[i].word ~= candidate.word then runner = insertions[i]; break end end
+        end
+        if candidate and (not runner or candidate.insertion_score - runner.insertion_score >= 1.5) then
+          chosen = candidate
+        end
+      end
+    end
+  end
+  if chosen and (chosen.py:sub(1, #input) == input or (raw and chosen.word == raw.text)) then chosen = nil end
+  if chosen then
+    for i, item in ipairs(out) do
+      if item == chosen then table.remove(out, i); table.insert(out, 1, item); break end
+    end
+  end
+  for _, item in ipairs(out) do item.preferred = item == chosen end
+  return out, {
+    schema = env.engine.schema.schema_id, input = input,
+    raw_text = raw and raw.text, preferred = chosen,
+    unchanged = chosen and old_code == chosen.py
+  }
+end
+
 local function translator(input, seg, env)
   if type(input) ~= "string" then return end
   if #input < 2 or #input > MAX_INPUT then return end
   if input:match("^[a-z]+$") == nil then return end
   if seg and seg.has_tag and not seg:has_tag("abc") then return end
+  local full_span = env and seg and seg.start == 0 and seg._end == #input
+    and env.engine.context.input == input
+  if full_span then semantic_plan = nil end
   local phrase_only = false
   if still_typing(input) then
     -- An exact dictionary key or unfinished prefix must never activate
@@ -34203,13 +34468,42 @@ local function translator(input, seg, env)
   local finish = seg and seg._end or #input
   local seen = {}
   if #input >= 4 then
-    for _, item in ipairs(phrase_correct(input)) do
+    local ranked = phrase_correct(input)
+    local semantic
+    if full_span then
+      local raw_hint, relaxed
+      if env.typo_probe and #ranked == 0 and #input >= 8 then
+        -- The word-frequency model sometimes accepts a poor but valid
+        -- segmentation. Only request extra spelling hypotheses when the
+        -- actual native grammar finds a comparatively weak full sentence.
+        -- Exact words and unfinished prefixes already returned above.
+        raw_hint = native_query(input, env)
+        if raw_hint and raw_hint.kind == "sentence" and
+            raw_hint.chars >= 4 and raw_hint.average <= -12.5 then
+          ranked = phrase_correct(input, true)
+          relaxed = true
+        end
+      end
+      ranked, semantic = semantic_candidates(input, ranked, env, raw_hint, relaxed)
+      semantic_plan = semantic
+    end
+    for index, item in ipairs(ranked) do
+      if index > (semantic and 4 or 3) then break end
       if not seen[item.word] then
         seen[item.word] = true
         local cand = Candidate("typo_correction", start, finish, item.word, item.py)
         cand.quality = item.preferred and -1.25 or math.min(-1.5, -4.0 + item.gain * 0.3)
         yield(cand)
       end
+    end
+    -- Keep the previous word-table suggestion available if the native
+    -- language model chose a different homophone. It has no special priority.
+    local first = ranked[1]
+    if first and first.fallback_word and not seen[first.fallback_word] then
+      seen[first.fallback_word] = true
+      local cand = Candidate("typo_correction", start, finish, first.fallback_word, first.py)
+      cand.quality = -2.5
+      yield(cand)
     end
   end
   if phrase_only then return end
@@ -34242,6 +34536,18 @@ local function preferred_filter(input, env)
         local typed = raw:sub(start + 1, finish)
         local ranked = phrase_cache[typed]
         preferred = ranked and ranked[1]
+        local plan = semantic_plan
+        if plan and start == 0 and finish == #raw and raw == plan.input
+            and env.engine.schema.schema_id == plan.schema then
+          -- The probe excludes user learning. If the live main translation
+          -- chose a different contextual sentence, don't impose a newly
+          -- calculated semantic promotion on it.
+          if not plan.raw_text or cand.text == plan.raw_text or plan.unchanged then
+            preferred = plan.preferred
+          else
+            preferred = nil
+          end
+        end
         -- A true phrase/user_phrase (including the user's own word) or any
         -- other native first choice is not an automatic sentence.
         if cand.type ~= "sentence" or not preferred or not preferred.preferred then
@@ -34273,6 +34579,6 @@ local function preferred_filter(input, env)
   for _, previous in ipairs(buffered) do yield(previous) end
 end
 
-return { func = translator, preferred_filter = { func = preferred_filter },
+return { init = probe_init, fini = probe_fini, func = translator, preferred_filter = { func = preferred_filter },
   _correct = correct, _still_typing = still_typing, _phrase_correct = phrase_correct, _decode = decode }
 `;

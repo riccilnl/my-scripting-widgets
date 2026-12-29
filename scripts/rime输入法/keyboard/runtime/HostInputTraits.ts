@@ -13,6 +13,16 @@ export function hostInputKind(keyboardType: unknown): HostInputKind {
   }
 }
 
+export type HostTraits = { kind: HostInputKind; returnKeyType: string };
+
+export function projectHostTraits(traits: { keyboardType?: unknown; returnKeyType?: unknown } | null | undefined): HostTraits {
+  return { kind: hostInputKind(traits?.keyboardType), returnKeyType: String(traits?.returnKeyType ?? "") };
+}
+
+export function sameHostTraits(a: HostTraits, b: HostTraits): boolean {
+  return a.kind === b.kind && a.returnKeyType === b.returnKeyType;
+}
+
 /** Traits affect labels, not the existing Rime/host Return dispatch contract. */
 export function hostReturnKey(definition: KeyDefinition, type: unknown, composing: boolean): KeyDefinition {
   if (definition.actions.tap.type !== "return") return definition;

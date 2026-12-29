@@ -1,5 +1,6 @@
 import {
   Button,
+  Device,
   HStack,
   Image,
   ScrollView,
@@ -13,6 +14,7 @@ import {
 import type { KeyboardCommand } from "../../contracts/action";
 import type { KeyboardSkin, SkinColors } from "../../contracts/skin";
 import { firstDisplayLine, type CandidateEntry } from "../../core/rime/CandidateView";
+import { createCandidateAutoScroll } from "../runtime/CandidateAutoScroll";
 import { ToolbarStrip, type ToolbarItem } from "../toolbar/ToolbarStrip";
 import { resolveKeyboardHeaderMode } from "../toolbar/headerMode";
 
@@ -67,6 +69,16 @@ export function CandidateBar(props: Props) {
   const candidateScrollProxyRef = useRef<any>(null);
   const userScrollingRef = useRef(false);
   const candidateScrollTimerRef = useRef<any>(null);
+  const scrollPolicyRef = useRef<ReturnType<typeof createCandidateAutoScroll> | null>(null);
+  if (!scrollPolicyRef.current) {
+    const tracksScrollPhases = Number(String(Device.systemVersion ?? "").match(/\d+/)?.[0] ?? 0) >= 18;
+    scrollPolicyRef.current = createCandidateAutoScroll(tracksScrollPhases);
+  }
+  const scrollPolicy = scrollPolicyRef.current;
+  const centerWidth = toolbarMode
+    ? Math.max(0, contentWidth - edgeButtonWidth * 2 - edgeSpacing * 2)
+    : Math.max(0, contentWidth - edgeButtonWidth - edgeSpacing);
+  const lastViewportRef = useRef({ width: centerWidth, height: props.height });
   const highlightedEntry = props.candidates[props.highlightedIndex];
   const highlightedKey = highlightedEntry
     ? `candidate-${highlightedEntry.originalIndex}-${highlightedEntry.candidate.text}`
@@ -77,10 +89,18 @@ export function CandidateBar(props: Props) {
       clearTimeout(candidateScrollTimerRef.current);
       candidateScrollTimerRef.current = null;
     }
-    if (!highlightedKey || userScrollingRef.current) return;
+    if (lastViewportRef.current.width !== centerWidth || lastViewportRef.current.height !== props.height) {
+      lastViewportRef.current = { width: centerWidth, height: props.height };
+      scrollPolicy.invalidate();
+    }
+    if (!highlightedKey) { scrollPolicy.invalidate(); return; }
+    if (userScrollingRef.current || !scrollPolicy.shouldScroll(props.highlightedIndex)) return;
     candidateScrollTimerRef.current = setTimeout(() => {
       candidateScrollTimerRef.current = null;
-      if (!userScrollingRef.current) candidateScrollProxyRef.current?.scrollTo(highlightedKey, "center");
+      if (!userScrollingRef.current && candidateScrollProxyRef.current) {
+        candidateScrollProxyRef.current.scrollTo(highlightedKey, "center");
+        scrollPolicy.didScroll(props.highlightedIndex);
+      }
     }, 0);
     return () => {
       if (candidateScrollTimerRef.current != null) {
@@ -88,11 +108,7 @@ export function CandidateBar(props: Props) {
         candidateScrollTimerRef.current = null;
       }
     };
-  }, [highlightedKey]);
-
-  const centerWidth = toolbarMode
-    ? Math.max(0, contentWidth - edgeButtonWidth * 2 - edgeSpacing * 2)
-    : Math.max(0, contentWidth - edgeButtonWidth - edgeSpacing);
+  }, [highlightedKey, props.highlightedIndex, centerWidth, props.height]);
 
   return (
     <HStack spacing={0} frame={{ width: props.width, height: props.height }}>
@@ -140,9 +156,12 @@ export function CandidateBar(props: Props) {
                     scrollIndicator="hidden"
                     onScrollPhaseChange={(_, next) => {
                       userScrollingRef.current = next === "tracking" || next === "interacting" || next === "decelerating";
-                      if (userScrollingRef.current && candidateScrollTimerRef.current != null) {
-                        clearTimeout(candidateScrollTimerRef.current);
-                        candidateScrollTimerRef.current = null;
+                      if (userScrollingRef.current) {
+                        scrollPolicy.invalidate();
+                        if (candidateScrollTimerRef.current != null) {
+                          clearTimeout(candidateScrollTimerRef.current);
+                          candidateScrollTimerRef.current = null;
+                        }
                       }
                     }}
                     frame={{ width: centerWidth, height: props.height }}
