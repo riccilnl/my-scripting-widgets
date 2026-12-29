@@ -6,10 +6,10 @@
 const MIN_FEEDBACK_INTERVAL_MS = 48;
 let lastFeedbackAt = 0;
 
-export function playKeyboardHaptic(enabled: boolean): void {
+export function playKeyboardHaptic(enabled: boolean, physicalDown = false): void {
   if (!enabled) return;
   const now = Date.now();
-  if (lastFeedbackAt && now - lastFeedbackAt < MIN_FEEDBACK_INTERVAL_MS) return;
+  if (!physicalDown && lastFeedbackAt && now - lastFeedbackAt < MIN_FEEDBACK_INTERVAL_MS) return;
   // HapticFeedback is a Scripting global; do not import it from "scripting".
   try {
     if (typeof HapticFeedback?.lightImpact === "function") HapticFeedback.lightImpact();

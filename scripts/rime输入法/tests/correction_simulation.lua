@@ -60,6 +60,7 @@ check(texts(run("jintain"))[1] == "今天", "jintain -> 今天 first")
 -- (w/e adjacent). The phrase is not a dictionary word; segmentation
 -- scoring must still rank 让我看看 first.
 check(texts(run("rangeokankan"))[1] == "让我看看", "rangeokankan -> 让我看看 first")
+check(run("rangeokankan")[1].quality == -1.25, "correct composition gets a native priority signal")
 check(#run("rangwokankan") == 0, "rangwokankan no correction")
 check(#run("womenquchifanba") == 0, "correct phrase no correction")
 
@@ -128,6 +129,20 @@ check(ordered[1].text == "林个啊", "low-confidence correction cannot displace
 local exact = Candidate("phrase",0,7,"另外","")
 ordered = ranked("lingwai",{exact, Candidate("sentence",0,7,"另歪","")})
 check(ordered[1] == exact, "exact correct spelling remains native")
+-- Multi-word typo priority must work in the native candidate stream,
+-- not merely be the first result inside the isolated Lua translator.
+for raw,word in pairs({rangeokankan="让我看看",woemnquchifan="我们去吃饭",rangwokankna="让我看看"}) do
+  local corrections=run(raw)
+  check(corrections[1].text == word and corrections[1].quality == -1.25,
+    raw .. " credible multi-word edit")
+  local automatic=Candidate("sentence",0,#raw,"机器拼句","")
+  local menu=ranked(raw,{automatic,corrections[1]})
+  check(menu[1].text==word,raw .. " beats generated sentence")
+  for _,kind in ipairs({"phrase","user_phrase"}) do
+    local real=Candidate(kind,0,#raw,"真实词条","")
+    check(ranked(raw,{real,corrections[1]})[1]==real,raw .. " preserves native " .. kind)
+  end
+end
 local jin = run("jintain")
 ordered = ranked("jintain",{Candidate("sentence",0,7,"金台恩",""),jin[1]})
 check(ordered[1].text == "今天", "generalizes to independent high-confidence transposition")

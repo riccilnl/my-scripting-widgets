@@ -33,7 +33,15 @@ function storage(): StartupStorage | null {
   return (globalThis as any).Storage ?? null;
 }
 
+function diagnosticPath(key: string): string | null {
+  const root = (globalThis as any).FileManager?.appGroupDocumentsDirectory;
+  return root ? root + "/" + key + ".json" : null;
+}
 function readShared(key: string): unknown {
+  try {
+    const path = diagnosticPath(key);
+    if (path) return JSON.parse((globalThis as any).FileManager.readAsStringSync(path, "utf-8"));
+  } catch {}
   try {
     const api = storage();
     const raw = typeof api?.get === "function"
@@ -48,6 +56,13 @@ function readShared(key: string): unknown {
 }
 
 function writeShared(key: string, value: unknown): boolean {
+  try {
+    const path = diagnosticPath(key);
+    if (path) {
+      (globalThis as any).FileManager.writeAsStringSync(path, JSON.stringify(value));
+      return true;
+    }
+  } catch {}
   try {
     const api = storage();
     if (typeof api?.set === "function") return api.set(key, value, SHARED) !== false;

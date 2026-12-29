@@ -110,6 +110,11 @@ test("light keyboard haptics use one synchronous light impact without Core Hapti
   const before = stats.light;
   for (let i = 0; i < 20; i++) { now += 60; h.playKeyboardHaptic(true); }
   assert.equal(stats.light - before, 20, "normal rapid typing has one pulse per key");
+  const previous = stats.light;
+  for (let i=0;i<20;i++) { now += 30; h.playKeyboardHaptic(true, true); }
+  assert.equal(stats.light - previous,20,"every accepted physical key-down has an immediate pulse request");
+  h.playKeyboardHaptic(false,true);
+  assert.equal(stats.light - previous,20,"disabled physical feedback remains silent");
   assert.equal(stats.medium + stats.selection + stats.rigid + stats.transient + stats.engines, 0);
 });
 
@@ -994,7 +999,8 @@ test("official haptic toggle writes existing preference and uses live value", ()
 });
 test("keyboard gestures continue to use the common haptic wrapper", () => {
   const keyboard = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  assert.match(keyboard, /onTouchStart=\{\(\) => playKeyboardHaptic\(feedbackRef\.current\.hapticsEnabled\)\}/);
+  assert.match(keyboard, /onTouchStart=\{physicalTouchFeedback\}/);
+  assert.match(keyboard, /playKeyboardHaptic\(enabled, true\)/);
   assert.match(keyboard, /dispatchKeyboardAction\(\(\) => dispatch\(command\)\)/);
   assert.doesNotMatch(keyboard, /\bHaptics\.transient\(|new HapticEngine\(/);
 });
@@ -1375,7 +1381,7 @@ test("F23 timing is strictly opt-in and does not change probe processing", () =>
   assert.equal(seen[0].propertyMs,1);
   assert.equal(seen[0].parseMs,1);
 });
-test("F23 diagnostics records aggregate timing only and checkpoints every 32 probes", () => {
+test("F23 diagnostics records aggregate timing only and flushes short sessions", () => {
   const values=new Map();
   const counts={writes:0};
   const Storage={
@@ -1392,7 +1398,8 @@ test("F23 diagnostics records aggregate timing only and checkpoints every 32 pro
   const diag=createT9ProbeDiagnostics();
   assert.ok(diag);
   for(let i=0;i<32;i++)diag.record({processMs:1,propertyMs:2,parseMs:1,totalMs:4,failed:false});
-  assert.equal(counts.writes,2); // toggle + 32-probe checkpoint
+  diag.flush();
+  assert.equal(counts.writes,2); // control + aggregate checkpoint
   const report=readT9ProbeReport();
   assert.equal(report.count,32);
   assert.equal(report.totalMs,128);
@@ -2011,13 +2018,13 @@ test("actual root publish notifies key-surface state only on composition, gestur
 });
 
 
-test("actual touch-down starts Chinese haptic before Rime and English output before UI; feedback is single-shot", () => {
+test("every accepted touch-down requests feedback and visual before synchronous output, exactly once", () => {
   const source = fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
   const start = source.indexOf("        if (machine.begin()) {");
   const end = source.indexOf("\n        const activeDrag",start);
   for (const [ascii, speculative, expected] of [
-    [true,true,["output","feedback","pressed"]],
-    [false,true,["feedback","output","pressed"]],
+    [true,true,["feedback","pressed","output"]],
+    [false,true,["feedback","pressed","output"]],
     [true,false,["feedback","pressed"]]
   ]) {
     const trace = [];
@@ -2081,4 +2088,46 @@ test("26-key opt-in stage histograms separate press delivery, JS, and host write
   assert.equal(r.stages.hostWrite.maxMs,17);
   assert.equal(r.stages.hostWrite.p95UpperMs,1);
   assert.equal(r.stages.beganDelivery.count,40);
+});
+
+test("input diagnostics saves one native key across cached process Storage and survives missing uptime fields", () => {
+  const files=new Map();
+  const path="/appgroup";
+  const FileManager={appGroupDocumentsDirectory:path,
+    readAsStringSync:p=>{if(!files.has(p))throw Error("not found");return files.get(p)},
+    writeAsStringSync:(p,v)=>{files.set(p,v)}};
+  const staleStorage={get:()=>false,set:()=>true};
+  const names=["createT9ProbeDiagnostics","setT9ProbeEnabled","readT9ProbeReport","clearT9ProbeReport"];
+  const app=load("keyboard/runtime/T9ProbeDiagnostics.ts",names,{FileManager,Storage:staleStorage});
+  const ext=load("keyboard/runtime/T9ProbeDiagnostics.ts",names,{FileManager,Storage:staleStorage});
+  assert.equal(ext.createT9ProbeDiagnostics(),null);
+  assert.ok(app.setT9ProbeEnabled(true));
+  const d=ext.createT9ProbeDiagnostics();
+  assert.ok(d);
+  d.recordStage("hostWrite",1);
+  d.recordTouch({phase:"began",deliveryMs:NaN,nativeMs:NaN,jsMs:4});
+  assert.equal(app.readT9ProbeReport().stages.beganJS.count,1);
+  assert.equal(app.readT9ProbeReport().stages.hostWrite.count,1);
+  assert.equal(app.readT9ProbeReport().stages.beganNative,undefined);
+  assert.ok(app.clearT9ProbeReport());
+  d.recordStage("hostWrite",2);d.flush();
+  assert.equal(app.readT9ProbeReport(),null,"old extension cannot resurrect cleared values");
+  const next=ext.createT9ProbeDiagnostics();
+  next.recordStage("rimeDispatch",5);next.flush();
+  assert.equal(app.readT9ProbeReport().stages.rimeDispatch.count,1,"stage-only session persists");
+  assert.ok(app.setT9ProbeEnabled(false));
+  next.recordStage("rimeDispatch",6);next.flush();
+  assert.equal(app.readT9ProbeReport().stages.rimeDispatch.count,1);
+  assert.equal(ext.createT9ProbeDiagnostics(),null);
+});
+test("one stage-only sample gets a first nonblocking checkpoint without an unmount",async () => {
+  const values=new Map();
+  const {createT9ProbeDiagnostics,setT9ProbeEnabled,readT9ProbeReport}=load(
+    "keyboard/runtime/T9ProbeDiagnostics.ts",["createT9ProbeDiagnostics","setT9ProbeEnabled","readT9ProbeReport"],
+    {Storage:{get:k=>values.get(k),set:(k,v)=>{values.set(k,v);return true;}}});
+  setT9ProbeEnabled(true);const d=createT9ProbeDiagnostics();
+  d.recordStage("hostWrite",1);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(readT9ProbeReport().stages.hostWrite.count,1);
+  d.dispose();
 });

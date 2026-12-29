@@ -267,18 +267,14 @@ export function KeyView(props: Props) {
         if (machine.begin()) {
           speculativeResolvedRef.current = false;
           const speculative = speculativeTapCommand(definition);
-          // ASCII characters have a direct host insert, so let the text lead.
-          // Chinese composition can run synchronous native Rime and candidate
-          // work; do not keep the tactile response waiting for that pipeline.
-          if (!speculative || !props.asciiMode) onTouchStartRef.current?.();
+          // Each accepted physical down owns exactly one immediate feedback
+          // and pressed-state request. Neither waits on the host/Rime bridge.
+          onTouchStartRef.current?.();
+          setPressedVisual(true);
           if (speculative) {
             speculativeTapRef.current = true;
             onCommandRef.current(speculative, { feedback: false });
-            if (props.asciiMode) onTouchStartRef.current?.();
           }
-          // Neither direct text insertion nor native feedback waits for the
-          // pressed key subtree to render. Gesture resolution is unchanged.
-          setPressedVisual(true);
           activeHorizontalDragRef.current = horizontalDragRef.current;
           spaceDrag.begin();
           scheduleLongPress();

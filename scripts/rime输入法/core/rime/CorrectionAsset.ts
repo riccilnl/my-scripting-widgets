@@ -2,7 +2,7 @@ export const TYPO_CORRECTOR_LUA = `-- Typo correction translator for 26-key piny
 -- missing / extra letter). Fires only when the input cannot be read as
 -- "complete syllables + syllable-prefix tail", i.e. the user is not plausibly
 -- still typing a valid spelling, or when a complete spelling has a much
--- better one-edit phrase. Only a high-confidence dictionary correction can
+-- better one-edit phrase. Only a high-confidence dictionary or composed phrase correction can
 -- precede an automatically constructed sentence; exact and learned words
 -- remain in the native order.
 -- Word table: top 30000 pinyin keys by frequency, derived from the jieba
@@ -33954,12 +33954,17 @@ local function phrase_correct(s)
   if first then
     local entry = word_table[first.py]
     local dictionary_word = entry ~= nil and entry[1] == first.word
-    local reliable_repeated_key_phrase = first.repeated and first.decoded_score / #first.py >= -2.0
-    -- If the raw spelling is a literal prefix of the target, the user
-    -- may simply be finishing a syllable. Offer it, but never push it ahead
-    -- of a native sentence as a physical typo.
-    first.preferred = first.py:sub(1, #s) ~= s and
-      (dictionary_word or reliable_repeated_key_phrase) and first.gain >= 8.0 and (not second or first.gain - second.gain >= 3.0)
+    -- A composed phrase is also credible when a single, physically likely
+    -- edit produces a fluent segmentation and substantially beats both the
+    -- typed string and the next alternative. Non-segmentable raw spelling
+    -- needs a smaller gain because its score is a fallback constant.
+    local likely_phrase = #first.py >= 6 and first.cost <= 1.2
+      and first.decoded_score / #first.py >= -2.0
+    local gap = second and first.gain - second.gain or math.huge
+    local word_preferred = dictionary_word and first.gain >= 8.0 and gap >= 3.0
+    local phrase_preferred = likely_phrase and first.gain >= (orig_score and 8.0 or 5.0) and gap >= 2.0
+    -- Do not preempt a literal unfinished prefix or genuine native words.
+    first.preferred = first.py:sub(1, #s) ~= s and (word_preferred or phrase_preferred)
   end
   local out, seen = {}, {}
   for _, item in ipairs(ranked) do

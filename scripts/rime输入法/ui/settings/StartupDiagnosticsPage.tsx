@@ -95,6 +95,7 @@ export function StartupDiagnosticsPage() {
       setProbeNotice("暂无输入耗时记录。");
       return;
     }
+    setProbeReport(latest);
     try {
       // Fixed aggregate fields only; no keys, input, pinyin or candidates.
       await Pasteboard.setString(JSON.stringify(latest, null, 2));
@@ -103,7 +104,7 @@ export function StartupDiagnosticsPage() {
   }
 
   return (
-    <List navigationTitle="启动性能诊断" navigationBarTitleDisplayMode="inline">
+    <List navigationTitle="启动性能诊断" navigationBarTitleDisplayMode="inline" onAppear={() => { refresh(); refreshProbe(); }}>
       <Section
         header={<Text>启动记录</Text>}
         footer={<Text>诊断默认关闭。仅记录一次启动的阶段时间、布局和成功/取消/失败状态，不保存输入文本、候选内容或文件路径；开启后，每次启动最多写入一条记录。点击“一键复制完整诊断报告”，即可粘贴到 ChatGPT。诊断本身可能增加少量开销。</Text>}
@@ -137,7 +138,7 @@ export function StartupDiagnosticsPage() {
       {report ? <Section><Button title="清除上次记录" role="destructive" action={clear} /></Section> : null}
       <Section
         header={<Text>输入性能</Text>}
-        footer={<Text>默认关闭。26 键和九键均记录匿名分段耗时，仅保存聚合统计，不记录输入、键位、手指 ID，也不联网。每 32 次 F23 或 64 次触摸采样保存；退出补存。P50/P95 为分桶上限，宿主调用返回不是实际屏幕上屏。</Text>}
+        footer={<Text>默认关闭。26 键和九键均记录匿名分段耗时，仅保存聚合统计，不记录输入、键位、手指 ID，也不联网。首个完成采样即保存，其后约每半秒和退出时补存。P50/P95 为分桶上限，宿主调用返回不是实际屏幕上屏。</Text>}
       >
         <Toggle title="启用输入耗时诊断" value={probeEnabled} onChanged={toggleProbe} />
         <Button title="刷新输入性能记录" action={refreshProbe} />
@@ -162,7 +163,8 @@ export function StartupDiagnosticsPage() {
               {Object.entries(probeReport.stages ?? {}).map(([stage, stat]) => {
                 const names: Record<string,string> = { beganDelivery:"按下事件送达", beganNative:"原生分派（按下）",
                   beganJS:"JS 按下回调", endedJS:"JS 抬起回调", beganToHostRequest:"JS 按下至宿主请求",
-                  rimeDispatch:"输入控制器（含 Rime）", hostWrite:"宿主写入调用", candidateUI:"候选/UI 更新请求" };
+                  rimeDispatch:"输入控制器（含 Rime）", hostWrite:"宿主写入调用", candidateUI:"候选/UI 更新请求",
+                  beganToHapticRequest:"JS 按下至震动请求", hapticCall:"原生震动调用（非实际震感）" };
                 return stat ? <Text key={stage}>{(names[stage] ?? stage) + "：" + stat.count + " 次；P50≤" +
                   stat.p50UpperMs.toFixed(2) + " / P95≤" + stat.p95UpperMs.toFixed(2) + " ms"}</Text> : null;
               })}

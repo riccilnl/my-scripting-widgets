@@ -106,6 +106,7 @@ function KeyboardRoot(props: {
   if (!metricsResolverRef.current) metricsResolverRef.current = createKeyboardMetricsResolver();
   const engineRef = useRef<RimeEngine | null>(null);
   const touchDiagnosticsRef = useRef<T9ProbeDiagnostics | null>(null);
+  const [inputDiagnosticsEnabled, setInputDiagnosticsEnabled] = useState(false);
   const controllerRef = useRef<InputController | null>(null);
   const rimeFailedRef = useRef(false);
   const candidateStoreRef = useRef<CandidateViewStore | null>(null);
@@ -268,8 +269,12 @@ function KeyboardRoot(props: {
       });
     }
     firstSession.current = false;
-    const t9ProbeDiagnostics = createT9ProbeDiagnostics();
+    const currentDiagnostics = touchDiagnosticsRef.current;
+    if (currentDiagnostics && !currentDiagnostics.isCurrent()) currentDiagnostics.dispose();
+    const t9ProbeDiagnostics = currentDiagnostics?.isCurrent()
+      ? currentDiagnostics : createT9ProbeDiagnostics();
     touchDiagnosticsRef.current = t9ProbeDiagnostics;
+    setInputDiagnosticsEnabled(Boolean(t9ProbeDiagnostics));
 
     void prepareKeyboardRimeRuntime({
       chineseLayout,
@@ -283,7 +288,8 @@ function KeyboardRoot(props: {
           return;
         }
         engineRef.current = engine;
-        if (t9ProbeDiagnostics && chineseLayout === "t9") engine.setT9ProbeObserver((timing) => t9ProbeDiagnostics.record(timing));
+        engine.setT9ProbeObserver(chineseLayout === "t9" && touchDiagnosticsRef.current
+          ? (timing) => touchDiagnosticsRef.current?.record(timing) : null);
         controllerRef.current = new InputController(engine);
         rimeFailedRef.current = false;
         syncAsciiMode(engine.asciiMode);
@@ -306,8 +312,8 @@ function KeyboardRoot(props: {
       disposed = true;
       startupTrace?.finish("cancelled");
       controllerRef.current = null;
+      touchDiagnosticsRef.current?.dispose();
       touchDiagnosticsRef.current = null;
-      t9ProbeDiagnostics?.flush();
       try { engineRef.current?.close(); } catch {}
       engineRef.current = null;
       if (markedTextActiveRef.current) {
@@ -706,8 +712,31 @@ function KeyboardRoot(props: {
     setExpandedCandidates((previous) => [...previous, ...batch.items]);
   }
 
+  function refreshInputDiagnostics() {
+    const current = touchDiagnosticsRef.current;
+    if (current?.isCurrent()) return;
+    current?.dispose();
+    const next = createT9ProbeDiagnostics();
+    touchDiagnosticsRef.current = next;
+    setInputDiagnosticsEnabled(Boolean(next));
+    engineRef.current?.setT9ProbeObserver(selection.chineseLayout === "t9" && next
+      ? (timing) => touchDiagnosticsRef.current?.record(timing) : null);
+  }
+
+  function physicalTouchFeedback() {
+    const enabled = feedbackRef.current.hapticsEnabled;
+    const diagnostics = touchDiagnosticsRef.current;
+    if (enabled && diagnostics) {
+      diagnostics.markHapticRequest();
+      const started = t9ProbeNow();
+      playKeyboardHaptic(true, true);
+      diagnostics.recordStage("hapticCall", t9ProbeNow() - started);
+    } else playKeyboardHaptic(enabled, true);
+  }
+
   function dismissKeyboard() {
     try {
+      touchDiagnosticsRef.current?.flush();
       CustomKeyboard.dismiss();
       // iOS may keep the keyboard extension process alive after dismissing
       // its view. Release Core Haptics without waiting for an unmount event.
@@ -749,11 +778,11 @@ function KeyboardRoot(props: {
           : undefined}
         repeatBackspace={definition.actions.tap.type === "backspace"}
         keyPopupEnabled={keyPopupEnabled}
-        onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
-        onNativeTiming={touchDiagnosticsRef.current
+        onTouchStart={physicalTouchFeedback}
+        onNativeTiming={inputDiagnosticsEnabled
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
           : undefined}
-        onNativePhase={touchDiagnosticsRef.current
+        onNativePhase={inputDiagnosticsEnabled
           ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase)
           : undefined}
         onCommand={executeKeyCommand}
@@ -963,11 +992,11 @@ function KeyboardRoot(props: {
               shifted={false}
               asciiMode={asciiMode}
               keyPopupEnabled={keyPopupEnabled}
-              onTouchStart={() => playKeyboardHaptic(feedbackRef.current.hapticsEnabled)}
-        onNativeTiming={touchDiagnosticsRef.current
+              onTouchStart={physicalTouchFeedback}
+        onNativeTiming={inputDiagnosticsEnabled
           ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
           : undefined}
-        onNativePhase={touchDiagnosticsRef.current
+        onNativePhase={inputDiagnosticsEnabled
           ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase)
           : undefined}
               onCommand={executeKeyCommand}
@@ -1170,7 +1199,7 @@ function KeyboardRoot(props: {
         const totalHeight = layout.requestedHeight;
         return (
           <ZStack
-            onAppear={sync.appear}
+            onAppear={() => { sync.appear(); refreshInputDiagnostics(); }}
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
           >
             <VStack

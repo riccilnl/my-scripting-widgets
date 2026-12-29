@@ -7,11 +7,15 @@ export const T9_PROBE_ENABLED_KEY = "rime_keyboard_f23_probe_enabled_v1";
 export const T9_PROBE_LAST_KEY = "rime_keyboard_f23_probe_last_v1";
 const SHARED = { shared: true } as const;
 const SLOW_THRESHOLD_MS = 8;
+// Checkpoint on the first completed event and during short sessions without
+// requiring a keyboard-extension termination callback.
+const CHECKPOINT_INTERVAL_MS = 500;
 // Small fixed histograms: bounded memory and no raw timestamps or per-key
 // samples are persisted. Quantiles are the upper bound of the measured bin.
 const STAGE_BOUNDS_MS = [0.25,0.5,1,2,4,8,12,16,24,32,48,64,96,128,200,500,1000,2000] as const;
 export type InputStage = "beganDelivery" | "beganNative" | "beganJS" | "endedJS" |
-  "beganToHostRequest" | "rimeDispatch" | "hostWrite" | "candidateUI";
+  "beganToHostRequest" | "rimeDispatch" | "hostWrite" | "candidateUI" |
+  "beganToHapticRequest" | "hapticCall";
 export type InputStageReport = { count: number; p50UpperMs: number; p95UpperMs: number; maxMs: number };
 type Histogram = { bins: number[]; count: number; maxMs: number };
 
@@ -55,7 +59,18 @@ export type T9ProbeReport = {
 };
 
 function storage(): any { return (globalThis as any).Storage; }
+function filePath(key: string): string | null {
+  const root = (globalThis as any).FileManager?.appGroupDocumentsDirectory;
+  return root ? root + "/" + key + ".json" : null;
+}
 function read(key: string): unknown {
+  // Just like the existing layout/feedback mirror, use a synchronous shared
+  // file across the containing app and a cached keyboard extension. Fall
+  // back to the legacy Storage key for existing installations.
+  try {
+    const path = filePath(key);
+    if (path) return JSON.parse((globalThis as any).FileManager.readAsStringSync(path, "utf-8"));
+  } catch {}
   try {
     const api = storage();
     const value = typeof api?.get === "function"
@@ -67,6 +82,13 @@ function read(key: string): unknown {
 }
 function write(key: string, value: unknown): boolean {
   try {
+    const path = filePath(key);
+    if (path) {
+      (globalThis as any).FileManager.writeAsStringSync(path, JSON.stringify(value));
+      return true;
+    }
+  } catch {}
+  try {
     const api = storage();
     if (typeof api?.set === "function") return api.set(key, value, SHARED) !== false;
     if (typeof api?.setString === "function") {
@@ -76,13 +98,22 @@ function write(key: string, value: unknown): boolean {
   } catch {}
   return false;
 }
-export function isT9ProbeEnabled(): boolean {
-  return read(T9_PROBE_ENABLED_KEY) === true;
+type ProbeControl = { enabled: boolean; revision: number };
+function readControl(): ProbeControl {
+  const value = read(T9_PROBE_ENABLED_KEY) as any;
+  // Migrate the previous boolean (without invalidating a saved report).
+  if (value === true) return { enabled: true, revision: 0 };
+  if (value && typeof value.enabled === "boolean" && Number.isSafeInteger(value.revision)) return value;
+  return { enabled: false, revision: 0 };
 }
-export function setT9ProbeEnabled(enabled: boolean): boolean {
-  return write(T9_PROBE_ENABLED_KEY, enabled);
+function writeControl(enabled: boolean): boolean {
+  return write(T9_PROBE_ENABLED_KEY, { enabled, revision: Math.max(Date.now(), readControl().revision + 1) });
 }
+export function isT9ProbeEnabled(): boolean { return readControl().enabled; }
+export function setT9ProbeEnabled(enabled: boolean): boolean { return writeControl(enabled); }
 export function clearT9ProbeReport(): boolean {
+  // An old recorder must not revive a report after the user clears it.
+  if (!writeControl(readControl().enabled)) return false;
   return write(T9_PROBE_LAST_KEY, null);
 }
 export function readT9ProbeReport(): T9ProbeReport | null {
@@ -106,6 +137,34 @@ export function t9ProbeNow(): number {
 export class T9ProbeDiagnostics {
   private readonly stageHistograms: Partial<Record<InputStage, Histogram>> = {};
   private beganAt: number | null = null;
+  private readonly revision = readControl().revision;
+  private stopped = false;
+  private dirty = false;
+  private saved = false;
+  private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+
+  isCurrent(): boolean {
+    const control = readControl();
+    return !this.stopped && control.enabled && control.revision === this.revision;
+  }
+  private scheduleCheckpoint(): void {
+    if (this.stopped) return;
+    this.dirty = true;
+    if (this.checkpointTimer !== null) return;
+    this.checkpointTimer = setTimeout(() => {
+      this.checkpointTimer = null;
+      this.flush();
+    }, this.saved ? CHECKPOINT_INTERVAL_MS : 0);
+  }
+  dispose(): void {
+    this.flush();
+    this.stopped = true;
+    if (this.checkpointTimer !== null) clearTimeout(this.checkpointTimer);
+    this.checkpointTimer = null;
+  }
+  markHapticRequest(): void {
+    if (this.beganAt !== null) this.recordStage("beganToHapticRequest", t9ProbeNow() - this.beganAt);
+  }
 
   setNativePhase(phase: "began" | null): void {
     this.beganAt = phase === "began" ? t9ProbeNow() : null;
@@ -116,7 +175,7 @@ export class T9ProbeDiagnostics {
     this.beganAt = null;
   }
   recordStage(stage: InputStage, ms: number): void {
-    if (!Number.isFinite(ms) || ms < 0) return;
+    if (this.stopped || !Number.isFinite(ms) || ms < 0) return;
     let hist = this.stageHistograms[stage];
     if (!hist) {
       hist = { bins: new Array(STAGE_BOUNDS_MS.length+1).fill(0), count: 0, maxMs: 0 };
@@ -127,6 +186,7 @@ export class T9ProbeDiagnostics {
     hist.bins[index]++;
     hist.count++;
     hist.maxMs = Math.max(hist.maxMs, ms);
+    this.scheduleCheckpoint();
   }
   private stageSummaries(): Partial<Record<InputStage, InputStageReport>> {
     const result: Partial<Record<InputStage, InputStageReport>> = {};
@@ -153,6 +213,7 @@ export class T9ProbeDiagnostics {
       deliveryMaxMs: 0, nativeMaxMs: 0, jsMaxMs: 0, jsSlowCount: 0 }
   };
   record(timing: T9ProbeTiming): void {
+    if (this.stopped) return;
     const total = Math.max(0, timing.totalMs);
     this.report.count++;
     this.report.totalMs += total;
@@ -162,36 +223,51 @@ export class T9ProbeDiagnostics {
     this.report.maxMs = Math.max(this.report.maxMs, total);
     if (total >= SLOW_THRESHOLD_MS) this.report.slowCount++;
     if (timing.failed) this.report.failures++;
-    // Periodic checkpoint survives keyboard termination without a per-key write.
-    if (this.report.count % 32 === 0) this.flush();
+    this.scheduleCheckpoint();
   }
   recordTouch(timing: NativeTouchTiming): void {
+    if (this.stopped) return;
     const touch = this.report.touch!;
     if (timing.phase === "cancelled") {
       touch.cancelled++;
     } else {
-      if (![timing.deliveryMs, timing.nativeMs, timing.jsMs].every(value =>
-        Number.isFinite(value) && value >= 0)) return;
+      // A host version may omit one of the native uptime timestamps. Keep
+      // valid JS/host stage samples rather than discarding the entire key.
       if (timing.phase === "began") {
         this.recordStage("beganDelivery", timing.deliveryMs);
         this.recordStage("beganNative", timing.nativeMs);
         this.recordStage("beganJS", timing.jsMs);
       } else if (timing.phase === "ended") this.recordStage("endedJS", timing.jsMs);
-      touch.count++;
-      touch.deliveryMs += timing.deliveryMs;
-      touch.nativeMs += timing.nativeMs;
-      touch.jsMs += timing.jsMs;
-      touch.deliveryMaxMs = Math.max(touch.deliveryMaxMs, timing.deliveryMs);
-      touch.nativeMaxMs = Math.max(touch.nativeMaxMs, timing.nativeMs);
-      touch.jsMaxMs = Math.max(touch.jsMaxMs, timing.jsMs);
-      if (timing.jsMs >= SLOW_THRESHOLD_MS) touch.jsSlowCount++;
+      if ([timing.deliveryMs, timing.nativeMs, timing.jsMs].every(value =>
+        Number.isFinite(value) && value >= 0)) {
+        touch.count++;
+        touch.deliveryMs += timing.deliveryMs;
+        touch.nativeMs += timing.nativeMs;
+        touch.jsMs += timing.jsMs;
+        touch.deliveryMaxMs = Math.max(touch.deliveryMaxMs, timing.deliveryMs);
+        touch.nativeMaxMs = Math.max(touch.nativeMaxMs, timing.nativeMs);
+        touch.jsMaxMs = Math.max(touch.jsMaxMs, timing.jsMs);
+        if (timing.jsMs >= SLOW_THRESHOLD_MS) touch.jsSlowCount++;
+      }
     }
-    if ((touch.count + touch.cancelled) % 64 === 0) this.flush();
+    this.scheduleCheckpoint();
+    // Save the first completed sample even if iOS removes the extension
+    // immediately afterwards. This runs after the measured input callback,
+    // only while diagnostics are explicitly enabled.
+    if (!this.saved) this.flush();
   }
   flush(): boolean {
+    if (this.checkpointTimer !== null) clearTimeout(this.checkpointTimer);
+    this.checkpointTimer = null;
+    if (this.stopped || !this.dirty) return true;
+    if (!this.isCurrent()) {
+      this.stopped = true;
+      return true;
+    }
     const touch = this.report.touch;
-    if (this.report.count === 0 && !(touch && (touch.count || touch.cancelled))) return true;
-    return write(T9_PROBE_LAST_KEY, { ...this.report, touch: touch ? { ...touch } : undefined, stages: this.stageSummaries() });
+    const ok = write(T9_PROBE_LAST_KEY, { ...this.report, touch: touch ? { ...touch } : undefined, stages: this.stageSummaries() });
+    if (ok) { this.saved = true; this.dirty = false; }
+    return ok;
   }
 }
 export function createT9ProbeDiagnostics(): T9ProbeDiagnostics | null {
