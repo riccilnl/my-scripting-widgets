@@ -170,4 +170,84 @@ for _, raw in ipairs({"meiyo","tiananme","daibia","xueyua","guidin","ziyua"}) do
 end
 check(#run("nihao")==0 and #run("niha")==0 and #run("lingwai")==0,
   "correct and unfinished ordinary pinyin unaffected")
+-- Multi-word missing keys need not be physically adjacent to the keys
+-- left behind, and a composition can span more than sixteen letters.
+for raw, word in pairs({
+  gnggangkaishi="刚刚开始",
+  womnyiqichifan="我们一起吃饭",
+  nengbunenggeiwokajkan="能不能给我看看",
+  wmoenyijingzhidaole="我们已经知道了",
+  zhendehenkaidin="真的很开心"
+}) do
+  local c=run(raw)
+  check(c[1] and c[1].text==word and c[1].quality==-1.25,
+    raw .. " confident multi-word physical repair")
+  check(ranked(raw,{Candidate("sentence",0,#raw,"机器拼句",""),c[1]})[1].text==word,
+    raw .. " real candidate order signal")
+end
+for _,raw in ipairs({"ganggangkaishi","womenyiqichifan","nengbunenggeiwokankan",
+  "womenyijingzhidaole","zhendehenkaixin","womenyiqichifa","nengbunenggeiwokan"}) do
+  local c=run(raw)[1]
+  check(not c or c.quality~=-1.25,raw.." correct/unfinished spelling protected")
+end
+
+-- Compare one-edit local scoring to a complete independent re-decode.
+-- Introspect the module's local functions only in the test environment:
+-- no product diagnostic hooks or new user-facing filtering.
+local function upvalue(fn, name)
+  for i=1,64 do
+    local key,value=debug.getupvalue(fn,i)
+    if not key then break end
+    if key==name then return value end
+  end
+  error("missing scoring helper "..name)
+end
+local prefix_scores=upvalue(mod._phrase_correct,"prefix_scores")
+local suffix_scores=upvalue(mod._phrase_correct,"suffix_scores")
+local edited_score=upvalue(mod._phrase_correct,"edited_score")
+local omitted=upvalue(mod._phrase_correct,"each_omitted_key")
+local letters="abcdefghijklmnopqrstuvwxyz"
+-- Include valid, invalid and long pinyin strings, and edits at every
+-- boundary, including a transposition between two dictionary tokens.
+for _,raw in ipairs({"womenyiqichifan","gnggangkaishi","zhendehenkaidin",
+  "nihaoshijie","rangwokankna","zxhowomnyiqi","nengbunenggeiwokankan","zhongguo"}) do
+  mod._decode(raw)
+  local memo={}
+  local prefix=prefix_scores(raw,memo)
+  local suffix=suffix_scores(raw,memo)
+  local function equal_score(v,a,b)
+    local actual=edited_score(raw,v,prefix,suffix,memo,a,b)
+    local expected=mod._decode(v,memo)
+    check((actual==nil and expected==nil) or
+      (actual~=nil and expected~=nil and math.abs(actual-expected)<1e-8),
+      raw.." -> "..v.." incremental score differs from full decode")
+  end
+  for i=1,#raw do
+    local pre,post=raw:sub(1,i-1),raw:sub(i+1)
+    equal_score(pre..post,i-1,i)
+    for j=1,26,5 do
+      local letter=letters:sub(j,j)
+      if letter~=raw:sub(i,i) then equal_score(pre..letter..post,i-1,i) end
+    end
+    if i<#raw and raw:sub(i,i)~=raw:sub(i+1,i+1) then
+      equal_score(pre..raw:sub(i+1,i+1)..raw:sub(i,i)..raw:sub(i+2),i-1,i+1)
+    end
+  end
+  for i=0,#raw do
+    for j=1,26,5 do
+      equal_score(raw:sub(1,i)..letters:sub(j,j)..raw:sub(i+1),i,i)
+    end
+  end
+end
+-- Every position of an ordinary multi-word phrase can be a missing key.
+-- The generator may retrieve the last character too; ranking keeps a
+-- literal unfinished prefix below an actual native choice.
+for _,py in ipairs({"womenyiqichifan","ganggangkaishi","zhendehenkaixin","rangwokankan"}) do
+  for i=1,#py do
+    local raw=py:sub(1,i-1)..py:sub(i+1)
+    local found=false
+    omitted(raw,function(v,cost,a,b,c) if v==py then found=true end end)
+    check(found,"all missing positions indexed: "..raw.." -> "..py)
+  end
+end
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

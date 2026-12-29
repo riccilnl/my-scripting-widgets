@@ -33674,13 +33674,14 @@ local ADJ = {
   m = "njk",
 }
 local ALPHA = "abcdefghijklmnopqrstuvwxyz"
-local MAX_INPUT = 16
+local MAX_INPUT = 24
 local MAX_CANDIDATES = 5
 local CACHE_LIMIT = 256
 
 local syllable_set = nil
 local syllable_prefix_set = nil
 local syllable_data = nil
+local omitted_syllables = nil
 local word_table = nil
 local result_cache = {}
 local result_cache_size = 0
@@ -33828,40 +33829,198 @@ end
 -- score one-edit variants by best segmentation (word table + syllable
 -- fallback, log-probability) and offer only variants that decode much
 -- better than the typed spelling itself.
-local function decode(s)
+-- Share exact chunk lookups across all one-edit variants of the same
+-- input. Reconstruct only the winning segmentation, rather than allocating
+-- a new string for every visited DP state.
+local function chunk_token(sub, memo)
+  local token = memo and memo[sub]
+  if token ~= nil then return token or nil end
+  local entry = word_table[sub]
+  local score, text
+  if entry then score, text = entry[3] * 2 - LOG_TOTAL, entry[1] end
+  local syl = #sub <= 6 and syllable_data[sub]
+  if syl and (not score or syl[2] - 2.0 > score) then
+    score, text = syl[2] - 2.0, syl[1]
+  end
+  token = score and { score, text } or false
+  if memo then memo[sub] = token end
+  return token or nil
+end
+
+local function decode(s, memo)
   ensure_syllables()
   ensure_table()
   local n = #s
   local dp_score = { [0] = 0 }
-  local dp_text = { [0] = "" }
+  local prev, words = {}, {}
   for i = 0, n - 1 do
     local base = dp_score[i]
     if base then
       for j = i + 1, math.min(n, i + 12) do
-        local sub = s:sub(i + 1, j)
-        local entry = word_table[sub]
-        if entry then
-          local score = base + entry[3] * 2 - LOG_TOTAL
+        local token = chunk_token(s:sub(i + 1, j), memo)
+        if token then
+          local score = base + token[1]
           if not dp_score[j] or score > dp_score[j] then
-            dp_score[j] = score
-            dp_text[j] = dp_text[i] .. entry[1]
-          end
-        end
-        if j - i <= 6 then
-          local syl = syllable_data[sub]
-          if syl then
-            local score = base + syl[2] - 2.0
-            if not dp_score[j] or score > dp_score[j] then
-              dp_score[j] = score
-              dp_text[j] = dp_text[i] .. syl[1]
-            end
+            dp_score[j], prev[j], words[j] = score, i, token[2]
           end
         end
       end
     end
   end
   if not dp_score[n] then return nil end
-  return dp_score[n], dp_text[n]
+  local reversed = {}
+  local j = n
+  while j > 0 do
+    reversed[#reversed + 1] = words[j]
+    j = prev[j]
+  end
+  local result = {}
+  for i = #reversed, 1, -1 do result[#result + 1] = reversed[i] end
+  return dp_score[n], table.concat(result)
+end
+
+-- Prefix and suffix best scores on the unchanged input. A one-edit
+-- spelling can differ only inside one token (two across a transposition
+-- boundary), so combine these already decoded pieces instead of rescanning
+-- the whole composition for every adjacent key or missing character.
+local function prefix_scores(s, memo)
+  local n = #s
+  local p = { [0] = 0 }
+  for i = 0, n - 1 do
+    local base = p[i]
+    if base then
+      for j = i + 1, math.min(n, i + 12) do
+        local token = chunk_token(s:sub(i + 1, j), memo)
+        if token then
+          local score = base + token[1]
+          if not p[j] or score > p[j] then p[j] = score end
+        end
+      end
+    end
+  end
+  return p
+end
+
+local function suffix_scores(s, memo)
+  local n = #s
+  local suffix = { [n] = 0 }
+  for j = n, 1, -1 do
+    local base = suffix[j]
+    if base then
+      for i = math.max(0, j - 12), j - 1 do
+        local token = chunk_token(s:sub(i + 1, j), memo)
+        if token then
+          local score = token[1] + base
+          if not suffix[i] or score > suffix[i] then suffix[i] = score end
+        end
+      end
+    end
+  end
+  return suffix
+end
+
+local function edited_score(raw, v, prefix, suffix, memo, a, b)
+  -- The generator already knows the exact edited span, even when repeated
+  -- characters make several equivalent edit positions possible.
+  local n, m = #raw, #v
+  local delta = m - n
+  local vb = b + delta
+  local best
+  if vb == a and prefix[a] and suffix[b] then best = prefix[a] + suffix[b] end
+  -- One corrected token covers the edited characters (or deletion gap).
+  for i = math.max(0, a - 11), a do
+    local left = prefix[i]
+    if left then
+      for j = b, math.min(n, i + 12 - delta) do
+        local right = suffix[j]
+        if right and j + delta > i then
+          local token = chunk_token(v:sub(i + 1, j + delta), memo)
+          if token then
+            local score = left + token[1] + right
+            if not best or score > best then best = score end
+          end
+        end
+      end
+    end
+  end
+  -- Adjacent transposition can straddle the boundary of two tokens.
+  -- Independently find the best token on each side of that boundary.
+  if vb - a == 2 then
+    local lbest, rbest
+    for i = math.max(0, a - 11), a do
+      if prefix[i] then
+        local token = chunk_token(v:sub(i + 1, a + 1), memo)
+        if token then
+          local score = prefix[i] + token[1]
+          if not lbest or score > lbest then lbest = score end
+        end
+      end
+    end
+    for j = b, math.min(n, a + 13 - delta) do
+      if suffix[j] then
+        local token = chunk_token(v:sub(a + 2, j + delta), memo)
+        if token then
+          local score = token[1] + suffix[j]
+          if not rbest or score > rbest then rbest = score end
+        end
+      end
+    end
+    if lbest and rbest and (not best or lbest + rbest > best) then best = lbest + rbest end
+  end
+  return best
+end
+
+-- An omitted key is independent of the keys beside it. Index all true
+-- pinyin syllables by their left/right pieces after removing one letter.
+-- With exact prefix/suffix reachability this enumerates only omissions
+-- that can repair an entire segmentation, not 26 speculative decodes at
+-- every position. Built lazily on the first multi-word repair.
+local function each_omitted_key(s, visit)
+  ensure_syllables()
+  if not omitted_syllables then
+    omitted_syllables = {}
+    for syl in pairs(syllable_set) do
+      for i = 1, #syl do
+        local key = syl:sub(1, i - 1) .. ":" .. syl:sub(i + 1)
+        local letters = omitted_syllables[key]
+        if not letters then letters = {}; omitted_syllables[key] = letters end
+        letters[#letters + 1] = syl:sub(i, i)
+      end
+    end
+    for _, letters in pairs(omitted_syllables) do table.sort(letters) end
+  end
+  local n = #s
+  local prefix, suffix = { [0] = true }, { [n] = true }
+  for i = 0, n - 1 do
+    if prefix[i] then
+      for j = i + 1, math.min(n, i + 6) do
+        if syllable_set[s:sub(i + 1, j)] then prefix[j] = true end
+      end
+    end
+  end
+  for j = n, 1, -1 do
+    if suffix[j] then
+      for i = math.max(0, j - 6), j - 1 do
+        if syllable_set[s:sub(i + 1, j)] then suffix[i] = true end
+      end
+    end
+  end
+  for i = 0, n do
+    if prefix[i] then
+      for j = i, math.min(n, i + 5) do
+        if suffix[j] then
+          for pos = i, j do
+            local letters = omitted_syllables[s:sub(i + 1, pos) .. ":" .. s:sub(pos + 1, j)]
+            if letters then
+              for _, letter in ipairs(letters) do
+                visit(s:sub(1, pos) .. letter .. s:sub(pos + 1), 1.2, false, pos, pos)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
 end
 
 local function remember_phrase(s, out)
@@ -33877,21 +34036,29 @@ end
 local function phrase_correct(s)
   local cached = phrase_cache[s]
   if cached then return cached end
-  local orig_score = decode(s)
+  local memo = {}
+  ensure_syllables()
+  ensure_table()
+  local prefix = prefix_scores(s, memo)
+  local orig_score = prefix[#s]
   if orig_score and orig_score / #s >= -2.0 then return remember_phrase(s, {}) end
-  local base = orig_score or -30
-  local best = {}
-  local function consider(v, cost, repeated)
-    if v == s or (best[v] and best[v].cost <= cost) then return end
-    local entry = word_table[v]
+  -- A failed original segmentation has no comparable raw score. Scale the
+  -- fallback with length, rather than suppressing all long correct phrases.
+  local base = orig_score or math.min(-30, -2.6 * #s)
+  local suffix = suffix_scores(s, memo)
+  local best, visited = {}, {}
+  local function consider(v, cost, repeated, edit_start, edit_end)
+    if v == s or (visited[v] and visited[v] <= cost) then return end
+    visited[v] = cost
     local score, text
     if #s < 6 then
       -- For short, otherwise segmentable inputs, require a real word, not
       -- a speculative sentence constructed from a few single characters.
+      local entry = word_table[v]
       if not entry then return end
       score, text = entry[3] * 2 - LOG_TOTAL, entry[1]
     else
-      score, text = decode(v)
+      score = edited_score(s, v, prefix, suffix, memo, edit_start, edit_end)
     end
     if score then
       best[v] = { word = text, py = v, gain = score - cost * 1.5 - base,
@@ -33904,7 +34071,7 @@ local function phrase_correct(s)
     local pre, post = s:sub(1, i - 1), s:sub(i + 1)
     local adj = ADJ[ch] or ""
     for j = 1, #adj do
-      consider(pre .. adj:sub(j, j) .. post, 1.0)
+      consider(pre .. adj:sub(j, j) .. post, 1.0, false, i - 1, i)
     end
     -- A farther physical mis-hit can still be a direct dictionary word.
     -- Do not run sentence decoding for every possible distant substitution.
@@ -33912,11 +34079,11 @@ local function phrase_correct(s)
       local c2 = ALPHA:sub(j, j)
       if c2 ~= ch and not adj:find(c2, 1, true) then
         local variant = pre .. c2 .. post
-        if word_table[variant] then consider(variant, 2.5) end
+        if word_table[variant] then consider(variant, 2.5, false, i - 1, i) end
       end
     end
     local duplicate = repeated_at(s, i)
-    consider(pre .. post, duplicate and 0.2 or 1.5, duplicate)
+    consider(pre .. post, duplicate and 0.2 or 1.5, duplicate, i - 1, i)
   end
   for i = 0, n do
     local pre, post = s:sub(1, i), s:sub(i + 1)
@@ -33926,20 +34093,36 @@ local function phrase_correct(s)
       local c2 = ALPHA:sub(j, j)
       local variant = pre .. c2 .. post
       if ctx:find(c2, 1, true) then
-        consider(variant, 1.2)
+        consider(variant, 1.2, false, i, i)
       elseif word_table[variant] then
         -- An omitted key need not be physically adjacent to the typed keys.
         -- Recover direct dictionary words without broad sentence expansion.
-        consider(variant, 1.5)
+        consider(variant, 1.5, false, i, i)
       end
     end
   end
   for i = 1, n - 1 do
     local a, b = s:sub(i, i), s:sub(i + 1, i + 1)
     if a ~= b then
-      consider(s:sub(1, i - 1) .. b .. a .. s:sub(i + 2), 1.0)
+      consider(s:sub(1, i - 1) .. b .. a .. s:sub(i + 2), 1.0, false, i - 1, i + 1)
     end
   end
+  -- Keep the confidence of an already strong, unchanged physical-edit
+  -- winner when we extend the search to missing non-neighbour keys.
+  -- Additional lower-ranked omissions are useful suggestions, but must
+  -- not make an otherwise unchanged adjacent/transposition winner lose
+  -- the first-candidate signal merely by widening the candidate set.
+  local legacy_first, legacy_second
+  local function better(x, y)
+    return not y or x.gain > y.gain or (x.gain == y.gain and x.py < y.py)
+  end
+  if n >= 6 and n <= 16 then
+    for _, item in pairs(best) do
+      if better(item, legacy_first) then legacy_second, legacy_first = legacy_first, item
+      elseif better(item, legacy_second) then legacy_second = item end
+    end
+  end
+  if n >= 6 then each_omitted_key(s, consider) end
   local ranked = {}
   for _, item in pairs(best) do
     if item.gain > (#s < 6 and 4.0 or 2.0) then ranked[#ranked + 1] = item end
@@ -33952,6 +34135,7 @@ local function phrase_correct(s)
   -- merely guessing a more likely long sentence.
   local first, second = ranked[1], ranked[2]
   if first then
+    if not first.word then local _, text = decode(first.py, memo); first.word = text end
     local entry = word_table[first.py]
     local dictionary_word = entry ~= nil and entry[1] == first.word
     -- A composed phrase is also credible when a single, physically likely
@@ -33963,12 +34147,21 @@ local function phrase_correct(s)
     local gap = second and first.gain - second.gain or math.huge
     local word_preferred = dictionary_word and first.gain >= 8.0 and gap >= 3.0
     local phrase_preferred = likely_phrase and first.gain >= (orig_score and 8.0 or 5.0) and gap >= 2.0
+    local retained_confidence = false
+    if legacy_first and legacy_first.py == first.py then
+      local previous_gain = legacy_first.gain + base - (orig_score or -30)
+      local previous_gap = legacy_second and legacy_first.gain - legacy_second.gain or math.huge
+      retained_confidence = (dictionary_word and previous_gain >= 8.0 and previous_gap >= 3.0)
+        or (legacy_first.cost <= 1.2 and first.decoded_score / #first.py >= -2.0
+          and previous_gain >= (orig_score and 8.0 or 5.0) and previous_gap >= 2.0)
+    end
     -- Do not preempt a literal unfinished prefix or genuine native words.
-    first.preferred = first.py:sub(1, #s) ~= s and (word_preferred or phrase_preferred)
+    first.preferred = first.py:sub(1, #s) ~= s and (word_preferred or phrase_preferred or retained_confidence)
   end
   local out, seen = {}, {}
   for _, item in ipairs(ranked) do
-    if not seen[item.word] then
+    if not item.word then local _, text = decode(item.py, memo); item.word = text end
+    if item.word and not seen[item.word] then
       seen[item.word] = true
       out[#out + 1] = item
       if #out >= 3 then break end
