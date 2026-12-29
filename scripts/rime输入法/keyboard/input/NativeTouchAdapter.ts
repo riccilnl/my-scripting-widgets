@@ -1,11 +1,13 @@
 /**
  * Scripting 3.2.2 native onTouchGesture bridge for iOS 18+.
- * Exactly one finger owns a key. Cancellation and safety expiry NEVER commit.
- * The JS timer only restores key UI if the platform drops ended/cancelled.
+ * Function/gesture keys keep a single owner. An already-emitted letter can
+ * settle as a tap when another finger presses the same key or its end is lost.
+ * Neither takeover nor timeout emits a second character.
  */
 import type { ScriptingNativeTouchEvent } from "./ScriptingNativeTouchTypes";
 
 export type NativeKeyTouchEvent = ScriptingNativeTouchEvent;
+export type NativeTouchDisposition = "accepted" | "ignored" | "superseded";
 
 export const NATIVE_TOUCH_SAFETY_MS = 1800;
 
@@ -14,6 +16,7 @@ export function createNativeTouchAdapter(callbacks: {
   moved: (event: NativeKeyTouchEvent) => void;
   ended: (event: NativeKeyTouchEvent) => void;
   cancelled: () => void;
+  settled?: () => void;
 }, releaseAfterMs = NATIVE_TOUCH_SAFETY_MS) {
   let activeTouchId: string | null = null;
   let safetyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -24,26 +27,34 @@ export function createNativeTouchAdapter(callbacks: {
     safetyTimer = null;
   }
 
-  function cancel() {
+  function release(settle: boolean) {
     if (activeTouchId === null) return;
     activeTouchId = null;
     stopTimer();
-    callbacks.cancelled();
+    if (settle && callbacks.settled) callbacks.settled();
+    else callbacks.cancelled();
   }
 
-  function receive(event: NativeKeyTouchEvent) {
-    if (disposed || !event || !event.touchId) return;
+  function receive(event: NativeKeyTouchEvent): NativeTouchDisposition | undefined {
+    if (disposed || !event || !event.touchId) return "ignored";
     if (event.phase === "began") {
-      if (activeTouchId !== null) return;
+      const replaced = activeTouchId !== null;
+      if (replaced) {
+        if (activeTouchId === event.touchId || !callbacks.settled) return "ignored";
+        // The previous letter was accepted on down. Retire its touch state
+        // without deleting it, so a fast overlapping second press isn't lost.
+        release(true);
+      }
       activeTouchId = event.touchId;
-      safetyTimer = setTimeout(cancel, releaseAfterMs);
+      const owner = event.touchId;
+      safetyTimer = setTimeout(() => { if (activeTouchId === owner) release(true); }, releaseAfterMs);
       try {
         callbacks.began(event);
       } catch (error) {
-        cancel();
+        release(false);
         throw error;
       }
-      return;
+      return replaced ? "superseded" : "accepted";
     }
     // Another finger never releases or commits the primary one.
     if (activeTouchId !== event.touchId) return;
@@ -52,7 +63,7 @@ export function createNativeTouchAdapter(callbacks: {
       return;
     }
     if (event.phase === "cancelled") {
-      cancel();
+      release(false);
       return;
     }
     if (event.phase === "ended") {

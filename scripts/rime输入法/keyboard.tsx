@@ -47,7 +47,7 @@ import { t9DisplayedPreedit } from "./keyboard/preedit/t9DisplayedPreedit";
 import { disposeKeyboardHaptics, playKeyboardHaptic } from "./keyboard/feedback/haptics";
 import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordinator";
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
-import { clearKeyboardActionQueue, dispatchKeyboardAction } from "./keyboard/input/actionQueue";
+import { clearKeyboardActionQueue, dispatchKeyboardAction, type TouchSpeculation } from "./keyboard/input/actionQueue";
 import { executeUnreadyInputFallback } from "./keyboard/input/UnreadyInputFallback";
 import { createT9ProbeDiagnostics, t9ProbeNow, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
@@ -303,6 +303,9 @@ function KeyboardRoot(props: {
           return;
         }
         engineRef.current = engine;
+        if (touchDiagnosticsRef.current) {
+          try { touchDiagnosticsRef.current.setRimeVersion(Rime.version); } catch {}
+        }
         engine.setT9ProbeObserver(chineseLayout === "t9" && touchDiagnosticsRef.current
           ? (timing) => touchDiagnosticsRef.current?.record(timing) : null);
         controllerRef.current = new InputController(engine);
@@ -406,6 +409,8 @@ function KeyboardRoot(props: {
         if (hasHostWrite) {
           sync.noteLocalEdit();
           diagnostics?.markHostRequest();
+          if (snapshot.commit) diagnostics?.recordActivity("hostTextRequests");
+          if (visiblePreedit || markedTextActiveRef.current) diagnostics?.recordActivity("hostPreeditRequests");
         }
         const hostStarted = diagnostics && hasHostWrite ? t9ProbeNow() : 0;
         markedTextActiveRef.current = applyRimeHostText({
@@ -458,12 +463,16 @@ function KeyboardRoot(props: {
     sync.noteLocalEdit();
     const diagnostics = touchDiagnosticsRef.current;
     diagnostics?.markHostRequest();
+    diagnostics?.recordActivity("hostTextRequests");
     const started = diagnostics ? t9ProbeNow() : 0;
     editController.insertTextReplacingSelectAll(text);
     if (diagnostics) diagnostics.recordStage("hostWrite", t9ProbeNow() - started);
   }
 
   function dispatch(command: KeyboardCommand) {
+    const recorder = touchDiagnosticsRef.current;
+    recorder?.recordActivity("commands");
+    if (command.type === "character") recorder?.recordActivity("characterCommands");
     if (command.type === "openClipboardHistory") {
       openAuxiliarySurface("clipboard");
       return;
@@ -551,6 +560,7 @@ function KeyboardRoot(props: {
     if (effect.deleteBackward) {
       sync.noteLocalEdit();
       diagnostics?.markHostRequest();
+      diagnostics?.recordActivity("hostDeleteRequests");
       const hostStarted = diagnostics ? t9ProbeNow() : 0;
       if (!editController.consumeSelectionForDeletion()) {
         const before = CustomKeyboard.textBeforeCursor ?? "";
@@ -604,10 +614,21 @@ function KeyboardRoot(props: {
   }
 
   function executeKeyCommand(
-    command: KeyboardCommand,
-    options?: { feedback?: boolean }
+    command: KeyboardCommand | KeyboardCommand[],
+    options?: { feedback?: boolean; speculation?: TouchSpeculation }
   ) {
-    dispatchKeyboardAction(() => dispatch(command));
+    if (Array.isArray(command)) {
+      // Rollback and replacement form one queue entry: no later key can
+      // interleave between them or be deleted by an older touch.
+      dispatchKeyboardAction(() => {
+        let pending: void | Promise<void> = undefined;
+        for (const step of command) {
+          pending = pending ? pending.then(() => dispatch(step)) : dispatch(step);
+        }
+        return pending;
+      }, options?.speculation);
+    } else if (options?.speculation) dispatchKeyboardAction(() => dispatch(command), options.speculation);
+    else dispatchKeyboardAction(() => dispatch(command));
     if (options?.feedback !== false) playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
   }
 
@@ -733,6 +754,7 @@ function KeyboardRoot(props: {
     current?.dispose();
     const next = createT9ProbeDiagnostics();
     touchDiagnosticsRef.current = next;
+    if (next) { try { next.setRimeVersion(Rime.version); } catch {} }
     setInputDiagnosticsEnabled(Boolean(next));
     engineRef.current?.setT9ProbeObserver(selection.chineseLayout === "t9" && next
       ? (timing) => touchDiagnosticsRef.current?.record(timing) : null);
@@ -743,9 +765,12 @@ function KeyboardRoot(props: {
     const diagnostics = touchDiagnosticsRef.current;
     if (enabled && diagnostics) {
       diagnostics.markHapticRequest();
+      diagnostics.recordActivity("hapticRequests");
       const started = t9ProbeNow();
-      playKeyboardHaptic(true, true);
-      diagnostics.recordStage("hapticCall", t9ProbeNow() - started);
+      const returned = playKeyboardHaptic(true, true);
+      const elapsed = t9ProbeNow() - started;
+      if (returned) diagnostics.recordActivity("hapticNativeReturns");
+      diagnostics.recordStage("hapticCall", elapsed);
     } else playKeyboardHaptic(enabled, true);
   }
 

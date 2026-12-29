@@ -33,8 +33,9 @@ import {
   shouldCancelBackspaceRepeat
 } from "../input/BackspaceRepeatController";
 import { createSpaceDragController } from "../input/SpaceDragController";
-import { createNativeTouchAdapter, type NativeKeyTouchEvent } from "../input/NativeTouchAdapter";
+import { createNativeTouchAdapter, type NativeKeyTouchEvent, type NativeTouchDisposition } from "../input/NativeTouchAdapter";
 import type { ScriptingNativeTouchViewProps } from "../input/ScriptingNativeTouchTypes";
+import type { TouchSpeculation } from "../input/actionQueue";
 import { t9ProbeNow, type NativeTouchTiming } from "../runtime/T9ProbeDiagnostics";
 import { keyPressVisualState } from "../feedback/keyPressVisual";
 import { projectBaseKeyFace } from "../keyface/BaseKeyFaceProjector";
@@ -66,7 +67,7 @@ type Props = {
   onTouchStart?: () => void;
   onNativeTiming?: (timing: NativeTouchTiming) => void;
   onNativePhase?: (phase: "began" | null) => void;
-  onCommand: (command: KeyboardCommand, options?: { feedback?: boolean }) => void;
+  onCommand: (command: KeyboardCommand | KeyboardCommand[], options?: { feedback?: boolean; speculation?: TouchSpeculation }) => void;
 };
 
 function dragTranslation(details: any): TouchTranslation {
@@ -109,12 +110,13 @@ export function KeyView(props: Props) {
     began: (_event: NativeKeyTouchEvent) => {},
     moved: (_event: NativeKeyTouchEvent) => {},
     ended: (_event: NativeKeyTouchEvent) => {},
-    cancelled: () => {}
+    cancelled: () => {},
+    settled: () => {}
   });
   const spaceDragRef = useRef<ReturnType<typeof createSpaceDragController> | null>(null);
   const backspaceRepeatRef = useRef<ReturnType<typeof createBackspaceRepeatController> | null>(null);
   const backspaceRepeatConsumedRef = useRef(false);
-  const speculativeTapRef = useRef(false);
+  const speculativeTapRef = useRef<object | null>(null);
   const speculativeResolvedRef = useRef(false);
   const backspaceRepeatStartTimerRef = useRef<any>(null);
   const longPressTimerRef = useRef<any>(null);
@@ -218,10 +220,10 @@ export function KeyView(props: Props) {
       return;
     }
     if (speculativeTapRef.current) {
-      speculativeTapRef.current = false;
-      for (const command of commandsForSpeculativeResolution(actionsRef.current, resolution)) {
-        onCommandRef.current(command, { feedback: false });
-      }
+      const token = speculativeTapRef.current;
+      speculativeTapRef.current = null;
+      onCommandRef.current(commandsForSpeculativeResolution(actionsRef.current, resolution),
+        { feedback: false, speculation: { token, phase: "resolve" } });
       return;
     }
     const command = commandForTouchResolution(actionsRef.current, resolution);
@@ -230,8 +232,9 @@ export function KeyView(props: Props) {
 
   function undoSpeculativeTap() {
     if (!speculativeTapRef.current) return;
-    speculativeTapRef.current = false;
-    onCommandRef.current({ type: "backspace" }, { feedback: false });
+    const token = speculativeTapRef.current;
+    speculativeTapRef.current = null;
+    onCommandRef.current([{ type: "backspace" }], { feedback: false, speculation: { token, phase: "resolve" } });
   }
 
   function scheduleLongPress() {
@@ -272,8 +275,9 @@ export function KeyView(props: Props) {
           onTouchStartRef.current?.();
           setPressedVisual(true);
           if (speculative) {
-            speculativeTapRef.current = true;
-            onCommandRef.current(speculative, { feedback: false });
+            const token = {};
+            speculativeTapRef.current = token;
+            onCommandRef.current(speculative, { feedback: false, speculation: { token, phase: "begin" } });
           }
           activeHorizontalDragRef.current = horizontalDragRef.current;
           spaceDrag.begin();
@@ -362,19 +366,38 @@ export function KeyView(props: Props) {
     setPressedVisual(false);
   }
 
+  // A replacement touch or the missing-ended watchdog retires an already
+  // accepted letter as a tap; no synthesized second character or backspace.
+  function settleAcceptedTouch() {
+    clearLongPressTimer();
+    clearBackspaceRepeatStartTimer();
+    stopBackspaceRepeat();
+    backspaceRepeatConsumedRef.current = false;
+    const token = speculativeTapRef.current;
+    speculativeTapRef.current = null;
+    speculativeResolvedRef.current = false;
+    if (token) onCommandRef.current([], { feedback: false, speculation: { token, phase: "resolve" } });
+    machineRef.current?.cancel();
+    spaceDragRef.current?.reset();
+    activeHorizontalDragRef.current = undefined;
+    setPressedVisual(false);
+  }
+
   // Callback indirection keeps the native surface stable while React rerenders.
   nativeCallbacksRef.current = {
     began: handleTouchChanged,
     moved: handleTouchChanged,
     ended: handleTouchEnded,
-    cancelled: cancelTouchWithoutCommit
+    cancelled: cancelTouchWithoutCommit,
+    settled: settleAcceptedTouch
   };
   if (!nativeTouchAdapterRef.current) {
     nativeTouchAdapterRef.current = createNativeTouchAdapter({
       began: (event) => nativeCallbacksRef.current.began(event),
       moved: (event) => nativeCallbacksRef.current.moved(event),
       ended: (event) => nativeCallbacksRef.current.ended(event),
-      cancelled: () => nativeCallbacksRef.current.cancelled()
+      cancelled: () => nativeCallbacksRef.current.cancelled(),
+      settled: speculativeTapCommand(definition) ? () => nativeCallbacksRef.current.settled() : undefined
     }, props.repeatBackspace ? BACKSPACE_LONG_PRESS_DURATION + BACKSPACE_REPEAT_SAFETY_DURATION + 100 : undefined);
   }
   const nativeTouchProps: ScriptingNativeTouchViewProps = useMemo(() => ({
@@ -387,12 +410,14 @@ export function KeyView(props: Props) {
         }
         const started = t9ProbeNow();
         if (event.phase === "began") nativePhaseRef.current?.("began");
-        try { nativeTouchAdapterRef.current?.receive(event); }
+        let disposition: NativeTouchDisposition | undefined;
+        try { disposition = nativeTouchAdapterRef.current?.receive(event); }
         finally {
           if (event.phase === "began") nativePhaseRef.current?.(null);
           // Uptime timestamps share a native clock; JS uses only its own elapsed time.
           try { observe({
             phase: event.phase,
+            disposition,
             deliveryMs: event.receivedAt - event.timestamp,
             nativeMs: event.dispatchAt - event.receivedAt,
             jsMs: Math.max(0, t9ProbeNow() - started)

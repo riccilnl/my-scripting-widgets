@@ -21,8 +21,9 @@ export function commandForTouchResolution(
  * touch-down (like native keyboards) instead of waiting for touch-up, which
  * removes the 60-120ms touch-duration lag from every keystroke. If the touch
  * then resolves as a swipe/long-press/cancel, the speculative character is
- * undone with one backspace before the gesture command runs. Command order
- * is preserved by the keyboard action queue.
+ * undone with one backspace before the gesture command runs, but only while
+ * it still owns the latest editable action. The queue seals older accepted
+ * presses when a newer input is dispatched, without backspacing newer text.
  */
 export function speculativeTapCommand(definition: {
   semantic: { kind: string };

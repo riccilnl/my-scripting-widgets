@@ -31,7 +31,10 @@ export type NativeTouchTiming = {
   deliveryMs: number;
   nativeMs: number;
   jsMs: number;
+  disposition?: "accepted" | "ignored" | "superseded";
 };
+export type InputActivity = "commands" | "characterCommands" | "hapticRequests" |
+  "hapticNativeReturns" | "hostTextRequests" | "hostPreeditRequests" | "hostDeleteRequests";
 export type NativeTouchReport = {
   count: number;
   cancelled: number;
@@ -42,6 +45,9 @@ export type NativeTouchReport = {
   nativeMaxMs: number;
   jsMaxMs: number;
   jsSlowCount: number;
+  beganAccepted?: number;
+  beganIgnored?: number;
+  beganSuperseded?: number;
 };
 export type T9ProbeReport = {
   version: 1;
@@ -56,6 +62,10 @@ export type T9ProbeReport = {
   failures: number;
   touch?: NativeTouchReport;
   stages?: Partial<Record<InputStage, InputStageReport>>;
+  activity?: Partial<Record<InputActivity, number>>;
+  // Previous completed synchronous checkpoint costs, not part of beganJS.
+  checkpoints?: { count: number; totalMs: number; maxMs: number };
+  rimeVersion?: string;
 };
 
 function storage(): any { return (globalThis as any).Storage; }
@@ -136,6 +146,9 @@ export function t9ProbeNow(): number {
 }
 export class T9ProbeDiagnostics {
   private readonly stageHistograms: Partial<Record<InputStage, Histogram>> = {};
+  private readonly activity: Partial<Record<InputActivity, number>> = {};
+  private readonly checkpointCosts = { count: 0, totalMs: 0, maxMs: 0 };
+  private rimeVersion: string | undefined;
   private beganAt: number | null = null;
   private readonly revision = readControl().revision;
   private stopped = false;
@@ -174,6 +187,16 @@ export class T9ProbeDiagnostics {
     this.recordStage("beganToHostRequest", t9ProbeNow() - this.beganAt);
     this.beganAt = null;
   }
+  setRimeVersion(version: unknown): void {
+    if (typeof version === "string" && /^\d+\.\d+\.\d+([+-][A-Za-z0-9.-]{1,32})?$/.test(version)) {
+      this.rimeVersion = version;
+    }
+  }
+  recordActivity(activity: InputActivity): void {
+    if (this.stopped) return;
+    this.activity[activity] = (this.activity[activity] ?? 0) + 1;
+    this.scheduleCheckpoint();
+  }
   recordStage(stage: InputStage, ms: number): void {
     if (this.stopped || !Number.isFinite(ms) || ms < 0) return;
     let hist = this.stageHistograms[stage];
@@ -210,7 +233,8 @@ export class T9ProbeDiagnostics {
     processMs: 0, propertyMs: 0, parseMs: 0, maxMs: 0,
     slowCount: 0, failures: 0,
     touch: { count: 0, cancelled: 0, deliveryMs: 0, nativeMs: 0, jsMs: 0,
-      deliveryMaxMs: 0, nativeMaxMs: 0, jsMaxMs: 0, jsSlowCount: 0 }
+      deliveryMaxMs: 0, nativeMaxMs: 0, jsMaxMs: 0, jsSlowCount: 0,
+      beganAccepted: 0, beganIgnored: 0, beganSuperseded: 0 }
   };
   record(timing: T9ProbeTiming): void {
     if (this.stopped) return;
@@ -234,6 +258,11 @@ export class T9ProbeDiagnostics {
       // A host version may omit one of the native uptime timestamps. Keep
       // valid JS/host stage samples rather than discarding the entire key.
       if (timing.phase === "began") {
+        if (timing.disposition === "ignored") touch.beganIgnored = (touch.beganIgnored ?? 0) + 1;
+        else if (timing.disposition === "accepted" || timing.disposition === "superseded") {
+          touch.beganAccepted = (touch.beganAccepted ?? 0) + 1;
+          if (timing.disposition === "superseded") touch.beganSuperseded = (touch.beganSuperseded ?? 0) + 1;
+        }
         this.recordStage("beganDelivery", timing.deliveryMs);
         this.recordStage("beganNative", timing.nativeMs);
         this.recordStage("beganJS", timing.jsMs);
@@ -260,13 +289,22 @@ export class T9ProbeDiagnostics {
     if (this.checkpointTimer !== null) clearTimeout(this.checkpointTimer);
     this.checkpointTimer = null;
     if (this.stopped || !this.dirty) return true;
+    const started = t9ProbeNow();
     if (!this.isCurrent()) {
       this.stopped = true;
       return true;
     }
     const touch = this.report.touch;
-    const ok = write(T9_PROBE_LAST_KEY, { ...this.report, touch: touch ? { ...touch } : undefined, stages: this.stageSummaries() });
-    if (ok) { this.saved = true; this.dirty = false; }
+    const ok = write(T9_PROBE_LAST_KEY, { ...this.report, touch: touch ? { ...touch } : undefined,
+      stages: this.stageSummaries(), activity: { ...this.activity }, checkpoints: { ...this.checkpointCosts },
+      rimeVersion: this.rimeVersion });
+    if (ok) {
+      const ms = Math.max(0, t9ProbeNow() - started);
+      this.checkpointCosts.count++;
+      this.checkpointCosts.totalMs += ms;
+      this.checkpointCosts.maxMs = Math.max(this.checkpointCosts.maxMs, ms);
+      this.saved = true; this.dirty = false;
+    }
     return ok;
   }
 }

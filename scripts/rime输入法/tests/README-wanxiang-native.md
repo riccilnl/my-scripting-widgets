@@ -195,3 +195,42 @@ path for output. The native probe requires the true Octagram module and
 context marker. This release's input-mode bridge and feedback operations
 were regression tested, not timed on a physical iPhone; the API does not
 expose measured hardware pulse duration.
+
+## 0.3.97: overlapping touch completeness
+
+No change to the released correction asset or dictionary. A regression test
+reproduced a second distinct touch-down on the same letter being ignored while
+the first finger still owned its native surface. Letters and nine-key digits
+that already emit on touch-down now settle the older accepted press without
+undoing it or generating a second character. Normal non-speculative function
+keys remain single-owner. A real cancellation can undo only the latest
+speculative action; a newer queued input seals the old owner. Rollback and
+gesture replacement are an atomic FIFO transaction, including asynchronous
+clipboard operations. Expiry for a missing end settles the already-accepted
+letter without deleting it; obsolete expiry callbacks cannot release a newer
+touch.
+
+An integration replay of actual KeyView callback bodies, production native
+adapter, resolver, touch-intent machine and action queue sent 400 overlapping
+and alternating letter presses: all 400 text outputs and 400 feedback requests
+were preserved, and a subsequent isolated swipe replaced its own letter once.
+The host insertion and native touch sources in this replay are substitutes,
+not a physical iPhone measurement. The previous production keyboard has two
+deterministically reproduced lost-input paths; the user’s individual physical
+touch misses were not reconstructed in this environment.
+
+The optional input report now distinguishes delivered vs accepted/ignored/
+superseded presses (superseded is a subset of accepted), dispatched character
+commands, native haptic requests/normal API returns, and host text/marked/delete
+requests. Reports include the engine version and previous completed diagnostic
+checkpoint cost; no actual typed key, touch identifiers or candidate content
+are stored. A normal native API return is not proof of a physical pulse, and
+receivedAt minus timestamp is not screen latency. The first completed checkpoint
+remains reliable and synchronous after measured input, subsequent saves remain
+throttled; measured checkpoint overhead is included in the next saved report.
+
+Official upstream librime 1.17.0 introduced multiple sentence candidates;
+Scripting's public Rime guide only demonstrates a version example of 1.16.1.
+The actual installed engine version is needed before assuming newer native
+capabilities. No external native library loading or cross-thread Rime call was
+introduced.

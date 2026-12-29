@@ -2111,7 +2111,7 @@ test("every accepted touch-down requests feedback and visual before synchronous 
       definition:{}, props:{asciiMode:ascii},
       speculativeTapCommand:()=>speculative ? {type:"character", text:"q"} : null,
       onTouchStartRef:{current:()=>trace.push("feedback")},
-      onCommandRef:{current:(_cmd, options)=>{assert.equal(options.feedback,false); trace.push("output")}},
+      onCommandRef:{current:(_cmd, options)=>{assert.equal(options.feedback,false); assert.equal(options.speculation.phase,"begin"); assert.ok(options.speculation.token); trace.push("output")}},
       setPressedVisual:()=>trace.push("pressed"),
       activeHorizontalDragRef:{current:null},horizontalDragRef:{current:null},
       spaceDrag:{begin(){}}, scheduleLongPress(){}, scheduleBackspaceRepeatStart(){},
@@ -2119,7 +2119,7 @@ test("every accepted touch-down requests feedback and visual before synchronous 
     });
     vm.runInContext(source.slice(start,end),scope);
     assert.deepEqual(trace,expected);
-    assert.equal(scope.speculativeTapRef.current,speculative);
+    assert.equal(Boolean(scope.speculativeTapRef.current),speculative);
   }
 });
 
@@ -2207,4 +2207,133 @@ test("one stage-only sample gets a first nonblocking checkpoint without an unmou
   await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(readT9ProbeReport().stages.hostWrite.count,1);
   d.dispose();
+});
+
+// A press-down letter already emitted its text. A later press on the same
+// key may overlap its release: it must be accepted independently, and the
+// older touch must not undo the new letter even if its release is lost.
+test("same-key rapid down preserves both accepted letters and ignores the old release", () => {
+  const timers = new Map(); let next = 0; const history = [];
+  const { createNativeTouchAdapter } = load("keyboard/input/NativeTouchAdapter.ts", ["createNativeTouchAdapter"], {
+    setTimeout: (fn, ms) => { const id = ++next; timers.set(id, {fn, ms}); return id; },
+    clearTimeout: id => timers.delete(id)
+  });
+  const adapter = createNativeTouchAdapter({
+    began: e => history.push("down:" + e.touchId), moved: e => history.push("move:" + e.touchId),
+    ended: e => history.push("end:" + e.touchId), cancelled: () => history.push("cancel"),
+    settled: () => history.push("settle")
+  });
+  const receive = (touchId, phase) => adapter.receive({touchId, phase});
+  receive("a", "began"); const oldWatchdog = Array.from(timers.values())[0].fn;
+  receive("a", "began"); // duplicate must remain a no-op
+  receive("b", "began"); oldWatchdog(); // stale expiry cannot settle the new owner
+  receive("a", "moved"); receive("a", "cancelled");
+  receive("b", "ended"); receive("a", "ended");
+  assert.deepEqual(history, ["down:a", "settle", "down:b", "end:b"]);
+  assert.equal(timers.size, 0);
+  receive("c", "began"); Array.from(timers.values())[0].fn();
+  receive("c", "ended"); receive("d", "began"); receive("d", "ended");
+  assert.deepEqual(history.slice(-4), ["down:c", "settle", "down:d", "end:d"]);
+  assert.equal(timers.size, 0);
+});
+
+test("speculative rollback owns only the latest queued input and never deletes a later letter", () => {
+  const { dispatchKeyboardAction: dispatch, clearKeyboardActionQueue: clear } =
+    load("keyboard/input/actionQueue.ts", ["dispatchKeyboardAction", "clearKeyboardActionQueue"]);
+  let text = "";
+  const a = {}, b = {}, c = {}, d = {};
+  const begin = (token, s) => dispatch(() => { text += s }, {token, phase:"begin"});
+  const resolve = (token, replacement = "") => dispatch(() => { text = text.slice(0,-1) + replacement }, {token, phase:"resolve"});
+  begin(a, "a"); begin(b, "b"); resolve(a); // old A cancelled after B started
+  assert.equal(text,"ab");
+  resolve(b,"2"); // still-eligible swipe replaces precisely B
+  assert.equal(text,"a2");
+  resolve(b); // duplicate release cannot undo the replacement
+  assert.equal(text,"a2");
+  begin(c,"c"); dispatch(() => {text += " "}); resolve(c);
+  assert.equal(text,"a2c "); // a newer space seals the previous press
+  begin(d,"d"); clear(); resolve(d);
+  assert.equal(text,"a2c d"); // keyboard generation change invalidates old ownership
+});
+
+test("speculative gesture replacement remains one FIFO transaction even for async host action", async () => {
+  const source = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const start=source.indexOf("  function executeKeyCommand(");
+  const end=source.indexOf("\n  function pressT9Pinyin(",start);
+  const { dispatchKeyboardAction }=load("keyboard/input/actionQueue.ts",["dispatchKeyboardAction"]);
+  const history=[]; let finish;
+  const scope=vm.createContext({ dispatchKeyboardAction,
+    dispatch(command){ history.push(command.type); if(command.type==="paste") return new Promise(r=>{finish=r}) },
+    feedbackRef:{current:{hapticsEnabled:false}}, playKeyboardHaptic(){} });
+  vm.runInContext(stripTypeScriptTypes(source.slice(start,end),{mode:"transform"})+
+    "\nglobalThis.run=executeKeyCommand",scope);
+  const token={};
+  scope.run({type:"character",text:"a"},{feedback:false,speculation:{token,phase:"begin"}});
+  scope.run([{type:"backspace"},{type:"paste"}],{feedback:false,speculation:{token,phase:"resolve"}});
+  scope.run({type:"character",text:"b"},{feedback:false});
+  assert.deepEqual(history,["character","backspace","paste"]);
+  finish(); for(let i=0;i<6;i++) await Promise.resolve();
+  assert.deepEqual(history,["character","backspace","paste","character"]);
+});
+
+test("input diagnostic distinguishes delivered, accepted, ignored, superseded, and successful native requests", () => {
+  const store=new Map(); const {createT9ProbeDiagnostics,setT9ProbeEnabled,readT9ProbeReport}=load(
+    "keyboard/runtime/T9ProbeDiagnostics.ts",["createT9ProbeDiagnostics","setT9ProbeEnabled","readT9ProbeReport"],{
+      Storage:{get:k=>store.get(k),set:(k,v)=>{store.set(k,v);return true}}
+    });
+  setT9ProbeEnabled(true); const d=createT9ProbeDiagnostics();
+  for(const disposition of ["accepted","ignored","superseded"]){
+    d.recordTouch({phase:"began",deliveryMs:3,nativeMs:0.1,jsMs:2,disposition});
+  }
+  d.recordActivity("characterCommands"); d.recordActivity("characterCommands");
+  d.recordActivity("hapticRequests"); d.recordActivity("hapticRequests");
+  d.recordActivity("hapticNativeReturns"); d.recordActivity("hostTextRequests");
+  d.setRimeVersion("1.19.0"); d.flush(); const r=readT9ProbeReport();
+  assert.equal(r.touch.beganAccepted,2); assert.equal(r.touch.beganIgnored,1); assert.equal(r.touch.beganSuperseded,1);
+  assert.equal(r.activity.characterCommands,2); assert.equal(r.activity.hapticRequests,2);
+  assert.equal(r.activity.hapticNativeReturns,1); assert.equal(r.activity.hostTextRequests,1);
+  assert.equal(r.rimeVersion,"1.19.0"); assert.ok(r.checkpoints.count>=1);
+  assert.doesNotMatch(JSON.stringify(r),/touchId|候选|inputText/);
+});
+
+test("actual KeyView callbacks and queue preserve rapid alternating, overlapping, and same-key text", () => {
+  const source=fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
+  const logic=stripTypeScriptTypes(source.slice(source.indexOf("  function emitResolution("),
+    source.indexOf("  // Callback indirection")),{mode:"transform"});
+  const keyboard=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const dispatchCode=stripTypeScriptTypes(keyboard.slice(keyboard.indexOf("  function executeKeyCommand("),
+    keyboard.indexOf("\n  function pressT9Pinyin(")),{mode:"transform"});
+  const { dispatchKeyboardAction }=load("keyboard/input/actionQueue.ts",["dispatchKeyboardAction"]);
+  const { createNativeTouchAdapter }=load("keyboard/input/NativeTouchAdapter.ts",["createNativeTouchAdapter"]);
+  const { createTouchIntentMachine }=load("keyboard/input/TouchIntentMachine.ts",["createTouchIntentMachine"]);
+  const { createSpaceDragController }=load("keyboard/input/SpaceDragController.ts",["createSpaceDragController"]);
+  const resolver=load("keyboard/input/keyActionResolver.ts",["speculativeTapCommand","commandForTouchResolution","commandsForSpeculativeResolution"]);
+  let text="", feedback=0; const rootScope=vm.createContext({dispatchKeyboardAction,
+    dispatch(c){ if(c.type==="backspace")text=text.slice(0,-1); else text+=c.text; },
+    feedbackRef:{current:{hapticsEnabled:true}},playKeyboardHaptic(){feedback++}});
+  vm.runInContext(dispatchCode+"\nglobalThis.run=executeKeyCommand;",rootScope);
+  function key(label){
+    const definition={semantic:{kind:"letter"},actions:{tap:{type:"character",text:label},swipeUp:{type:"rimeText",text:"1"}}};
+    const scope=vm.createContext({...resolver,definition,props:{repeatBackspace:false},
+      machineRef:{current:createTouchIntentMachine()},spaceDragRef:{current:createSpaceDragController()},
+      backspaceRepeatRef:{current:{stop(){}}},backspaceRepeatConsumedRef:{current:false},
+      actionsRef:{current:definition.actions},speculativeTapRef:{current:null},speculativeResolvedRef:{current:false},
+      activeHorizontalDragRef:{current:undefined},horizontalDragRef:{current:undefined},
+      onCommandRef:{current:rootScope.run},onTouchStartRef:{current:()=>feedback++},
+      dragTranslation:e=>({dx:e?.translation?.width||0,dy:e?.translation?.height||0}),
+      setPressedVisual(){},stopBackspaceRepeat(){},clearLongPressTimer(){},clearBackspaceRepeatStartTimer(){},scheduleBackspaceRepeatStart(){},
+      shouldCancelBackspaceRepeat:()=>false});
+    vm.runInContext(logic+"\nglobalThis.callbacks={began:handleTouchChanged,moved:handleTouchChanged,ended:handleTouchEnded,cancelled:cancelTouchWithoutCommit,settled:settleAcceptedTouch};",scope);
+    const adapter=createNativeTouchAdapter(scope.callbacks);
+    return {receive:(touchId,phase,dy=0)=>adapter.receive({touchId,phase,translation:{width:0,height:dy}}),dispose:adapter.dispose};
+  }
+  const a=key("a"), b=key("b");
+  for(let i=0;i<100;i++){
+    a.receive(`a${i}`,"began");b.receive(`b${i}`,"began");a.receive(`a${i}`,"cancelled");b.receive(`b${i}`,"ended");
+    a.receive(`aa${i}`,"began");a.receive(`ab${i}`,"began");a.receive(`aa${i}`,"ended");a.receive(`ab${i}`,"ended");
+  }
+  assert.equal(text,"abaa".repeat(100));assert.equal(feedback,400);
+  a.receive("swipe","began");a.receive("swipe","moved",-60);a.receive("swipe","ended",-60);
+  assert.equal(text,"abaa".repeat(100)+"1");assert.equal(feedback,401);
+  a.dispose();b.dispose();
 });
