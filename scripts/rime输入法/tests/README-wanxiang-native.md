@@ -281,3 +281,47 @@ missing hypotheses. A joint correction/word lattice with several competing
 sentence paths and a whole-input edit budget remains the structural solution;
 not shipped here. Actual mobile engine and grammar activation are not
 verified by these Linux tests.
+
+### 0.3.99: no complete raw spelling, existing native alternatives
+
+A second issue was reproduced using the active, genuine Octagram model:
+when the full raw spelling has no native translation, the existing branch
+can discard the best native sentence ranking and keep the local frequency
+decoder's first word sequence. For `yihouhuiyoujihi`, the generated code for
+`以后会有机会` was already present and its native complete sentence weight
+(-17.37918) beat `以后会有机制` (-19.55355), but the first choice was still
+`以后会有机质`.
+
+Only when the raw spelling is not fully segmentable, the native raw
+translation is absent, and the existing first correction has no preferred
+signal, compare already-produced full-sentence alternatives of equal
+character length using native path weight and the physical-key penalty.
+The native sentence's entry weights establish that its residual differs from
+the missing-model fallback. If the component is absent or unreadable, keep
+the old ranking. There are no additional native queries, no newly generated
+spelling hypotheses, and no new preferred signal that may pass a real native
+phrase. A regression fixture covers the actual failure, fallback, and query
+count; this fixture is not native accuracy evidence.
+
+All 432 cases across the three existing native holdouts were replayed with
+the original and corrected production Lua using the same verified official
+model, deterministic isolated sessions (user dictionary disabled), and real
+first candidate plus space commit:
+- 313/432 to 315/432 first and committed; 347/432 recall unchanged.
+- Omission 30/80 to 32/80. Adjacent 44/80, swap 70/80, repeated 63/80
+  unchanged. Exact 86/92 and incomplete prefix 20/20 unchanged, including all
+  candidate menus and preedits.
+- No existing target-correct commit regressed. Three omission cases changed
+  menu: two became correct (also `zaigiwoyidian` => `再给我一点`), one
+  changed from one incorrect choice to another.
+- Paired independent execution order on a deterministic stratified 63-case
+  subset (1,008 native per-key process/context CPU timings per side): P50
+  26.289 to 25.235 ms, P95 36.970 to 35.788 ms. Normal input P95 33.342 to
+  33.804 ms; physical error P95 37.650 to 36.003 ms. Median paired delta
+  -0.650 ms; this run does not establish a mobile speed improvement.
+  Both models produced the identical verified context score marker.
+
+This is a bounded correction of an existing native-scoring bypass, not
+improved hypothesis recall or a replacement for a joint edit-aware word
+lattice. Actual mobile engine activation, typing feel and accuracy remain
+separate from this isolated native evidence.

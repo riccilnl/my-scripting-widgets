@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.98",
+  "version": "0.3.99",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Use a short native selection tick and reuse native input-mode reads without changing typo correction.",
+  "description": "Use available native word-context scores when no complete raw spelling can be translated.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

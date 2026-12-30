@@ -34251,7 +34251,7 @@ local function codepoint_count(s)
   return count
 end
 
-local function native_query(py, env)
+local function native_query(py, env, confirm_relation)
   if not env or not env.typo_probe then return nil end
   local ok, result = pcall(function()
     local segment = Segment(0, #py)
@@ -34269,8 +34269,22 @@ local function native_query(py, env)
         local chars = codepoint_count(text)
         if type(weight) == "number" and weight == weight and chars > 0 and
             not text:find("[%w]") then
+          local relation
+          if confirm_relation and cand.type == "sentence" then
+            -- Only establish the model component when needed for this
+            -- recovery path. Do not assume a named model loaded correctly.
+            local good, residual = pcall(function()
+              local sentence = cand:get_genuine():to_sentence()
+              local entries = sentence and sentence.entrys
+              if not entries or #entries < 2 then return nil end
+              local total = 0
+              for _, entry in ipairs(entries) do total = total + entry.weight end
+              return weight - total - #entries * math.log(1e-8)
+            end)
+            relation = good and type(residual)=="number" and math.abs(residual)>1e-4
+          end
           return { text = text, kind = cand.type, weight = weight, chars = chars,
-            average = weight / chars }
+            average = weight / chars, relation = relation }
         end
       end
       break
@@ -34304,8 +34318,9 @@ local function semantic_candidates(input, ranked, env, raw_hint, relaxed)
   local raw = raw_hint or native_query(input, env)
   local prior_gap = ranked[2] and ranked[1].gain - ranked[2].gain or math.huge
   local stable_spelling = ranked[1].preferred and prior_gap >= 2.0
+  local missing_raw = not raw and not ranked[1].preferred and not segmentable_full(input)
   for i, item in ipairs(ranked) do
-    local native = (not stable_spelling or i <= 3) and native_query(item.py, env) or nil
+    local native = (not stable_spelling or i <= 3) and native_query(item.py, env, missing_raw) or nil
     local text = native and native.text or item.word
     -- When there is no full raw translation and the old edit is not
     -- confident, a different generated homophone alone is not evidence
@@ -34337,6 +34352,29 @@ local function semantic_candidates(input, ranked, env, raw_hint, relaxed)
     -- complete native sentence. Keep the shorter suggestion visible.
     return not (raw and raw.kind == "sentence" and not item.preferred and
       item.cost >= 1.0 and #item.py < #input and drops_one_character(raw.text, item.word))
+  end
+  if missing_raw then
+    -- There is no complete input path, and these corrections already had
+    -- genuine native full-sentence translations. Rank same-length complete
+    -- paths by the real lexical / grammar weight and physical-key prior.
+    -- Do not promote across a native exact/user phrase or add native queries.
+    local first = out[1]
+    local base = first.native
+    if base and base.kind == "sentence" and base.relation then
+      local best, score = first, base.weight - 1.8 * first.cost
+      for i=2,#out do
+        local item = out[i]
+        local candidate = item.native
+        if candidate and candidate.kind=="sentence" and candidate.relation and
+            candidate.chars==base.chars then
+          local value = candidate.weight - 1.8 * item.cost
+          if value > score then best,score=item,value end
+        end
+      end
+      if best~=first then
+        for i,item in ipairs(out) do if item==best then table.remove(out,i);table.insert(out,1,item);break end end
+      end
+    end
   end
   if raw and raw.kind == "sentence" then
     local first = out[1]

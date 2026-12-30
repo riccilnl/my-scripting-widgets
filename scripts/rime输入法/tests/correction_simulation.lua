@@ -290,7 +290,8 @@ Component={Translator=function(engine,namespace,klass)
         if emitted or not row then return end
         emitted=true
         return {start=0,_end=#py,text=row[1],type=row[2],get_genuine=function()
-          return {to_phrase=function()return {weight=row[3]} end}
+          return {to_phrase=function()return {weight=row[3]} end,
+            to_sentence=function()return row[4] and {entrys=row[4]} or nil end}
         end}
       end
     end}
@@ -372,6 +373,28 @@ check(native_run("nizzaishangdianma",{
   nizzaishangdianma={"你在在商店吗","sentence",-80.88},
   nizaishangdianma={"你再上点吗","sentence",-60.67}
 },"你在在商店吗")[1].text=="你在商店吗","repeated-key correction preserves existing native context")
+-- No complete raw code: compare already generated full native sentences
+-- using genuine grammar weights, and preserve the local fallback when
+-- the native model is absent or its components are not available.
+local grammar_rows={
+  yihouhuiyoujizhi={"以后会有机制","sentence",-19.55355,{{weight=-8},{weight=-9},{weight=-9}}},
+  yihouhuiyoujihu={"以后会有几乎","sentence",-22.27864,{{weight=-8},{weight=-9},{weight=-9}}},
+  yihouhuiyoujishi={"以后会有及时","sentence",-18.17670,{{weight=-8},{weight=-9},{weight=-9}}},
+  yihouhuiyoujiji={"以后会有机极","sentence",-20.40912,{{weight=-8},{weight=-9},{weight=-9}}},
+  yihouhuiyoujihui={"以后会有机会","sentence",-17.37918,{{weight=-8},{weight=-9},{weight=-9}}}
+}
+local old_calls=native_calls
+local missing=native_run("yihouhuiyoujihi",grammar_rows)
+local actual_queries=native_calls-old_calls
+check(missing[1].text=="以后会有机会","full-sentence grammar orders repaired paths without raw translation")
+for _,r in pairs(grammar_rows)do
+  -- Grammar::Evaluate uses log(1e-8) when no model is active.
+  r[4]={{weight=r[3]-2*math.log(1e-8)},{weight=0}}
+end
+old_calls=native_calls
+local no_model=native_run("yihouhuiyoujihi",grammar_rows)
+check(no_model[1].text~="以后会有机会","no-model fallback preserves original local rank")
+check(native_calls-old_calls==actual_queries,"no extra native queries for sentence ranking")
 check(native_calls>0,"native probe used")
 mod.fini(env)
 check(env.typo_probe==nil,"no retained native translator after teardown")
