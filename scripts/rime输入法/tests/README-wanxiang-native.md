@@ -234,3 +234,50 @@ Scripting's public Rime guide only demonstrates a version example of 1.16.1.
 The actual installed engine version is needed before assuming newer native
 capabilities. No external native library loading or cross-thread Rime call was
 introduced.
+
+## 0.3.98: honor the selected schema's contextual suggestions
+
+Re-audited the actual 0.3.97 package source (`389d56d24ad637a92141e8904981e3903086abfa`,
+correction asset Git blob `05b1433fd57872025b3fdc4d17bae1e9705c0716`, byte-identical
+to 0.3.95). Within the current typed sentence the private native translator
+uses the named native grammar. But it used to unconditionally disable
+`contextual_suggestions`, even if the selected main schema enabled the
+existing setting. Official Wanxiang Lite v18.4.3 defaults that option off.
+The private correction translator now inherits the main setting (absent or
+false stays false); the main config, user dictionary, physical edit search,
+score thresholds, candidate limits and keyboard feedback are unchanged.
+
+Native verification was freshly rebuilt with the same official archive and
+383,997,996-byte grammar (SHA256 values above). The independent Octagram
+marker remains `4.3853 -0.4077`. In an isolated actual native session, first
+typed and space-committed `以后会有`, then queried the identical private
+translator for `jihui` with the main contextual setting enabled. Before: probe
+setting false, native candidate `机会`, weight -6.3998057668406. After: probe
+setting true, same candidate weight -2.0145057668405. The exact change of
++4.3853 is the native word-context score, not a simulated frequency rule.
+A different actual commit `我正在路上` and query `liudianqichuang` produced
+`六点起床` weight -12.671287757655 → -13.340587757655, also confirming the
+context is not merely a universal bonus.
+
+Default-off native comparison: all 20 menus, preedits and actual space
+commits identical. With contextual suggestions enabled, 16 deliberately
+difficult omission cases with real preceding commits remained 0/16 target
+first/commit in both builds; 16 exact controls (one initially misspelled
+fixture corrected and separately rerun) were 15/16 in both. One lower-ranked
+menu candidate changed; all first/commit texts and previous correct cases
+were preserved. Isolated 479-key native CPU comparison (including identical
+initial exact fixture misspelling) P50 26.951 → 27.933 ms, P95 37.160 →
+36.344 ms; not evidence of hardware latency or statistically better speed.
+This fixes an option inconsistency, not the overall omission recall.
+
+The remaining bottleneck is upstream of native scoring: the 30k-word
+frequency/edit decoder can accept a plausible but wrong segmentation and
+return no hypothesis. For example the released Lua `liudianqichang` decoded
+`流电器常` with score -25.096, triggering the early exit, and no `六点起床`
+was available in the real menu. `geioyidianshijian` had zero local hypotheses
+and actually committed `给哦一点时间`; `hebeiresui` offered only `河北的虽`
+from the local correction generator. The active grammar does not invent
+missing hypotheses. A joint correction/word lattice with several competing
+sentence paths and a whole-input edit budget remains the structural solution;
+not shipped here. Actual mobile engine and grammar activation are not
+verified by these Linux tests.

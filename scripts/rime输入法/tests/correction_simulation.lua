@@ -383,4 +383,23 @@ config_values["grammar/language"]="fixture_grammar"
 config_values["translator/enable_sentence"]=false
 mod.init(without_model)
 check(not without_model.typo_probe and translator_created==1,"disabled sentence composition remains disabled")
+-- The selected schema's actual contextual preference must apply equally to
+-- native input and the read-only correction probe. Disabled and absent
+-- settings stay disabled; the probe never changes the main translator.
+config_values["translator/enable_sentence"]=true
+for _, enabled in ipairs({true,false}) do
+  config_values["translator/contextual_suggestions"]=enabled
+  local inherited={engine={schema={config=cfg,schema_id="fixture"},context={input=""}}}
+  mod.init(inherited)
+  check(inherited.typo_probe~=nil,"contextual translator initialized")
+  check(config_values["rime_keyboard_typo_probe/contextual_suggestions"]==enabled,
+    "correction probe honors the selected schema contextual setting")
+  check(config_values["translator/contextual_suggestions"]==enabled,"main contextual setting unchanged")
+  mod.fini(inherited)
+end
+config_values["translator/contextual_suggestions"]=nil
+local default_context={engine={schema={config=cfg,schema_id="fixture"},context={input=""}}}
+mod.init(default_context)
+check(config_values["rime_keyboard_typo_probe/contextual_suggestions"]==false,"absent contextual setting defaults off")
+mod.fini(default_context)
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

@@ -34228,7 +34228,10 @@ local function probe_init(env)
     cfg:set_bool(ns .. "/enable_word_completion", false)
     cfg:set_bool(ns .. "/enable_correction", false)
     cfg:set_bool(ns .. "/enable_sentence", true)
-    cfg:set_bool(ns .. "/contextual_suggestions", false)
+    -- Use the selected schema's actual context preference for both the raw
+    -- and corrected native queries. Otherwise correction silently evaluates
+    -- a different language model context from the live main translator.
+    cfg:set_bool(ns .. "/contextual_suggestions", cfg:get_bool("translator/contextual_suggestions") == true)
     local homophones = cfg:get_int("translator/max_homophones")
     if homophones then cfg:set_int(ns .. "/max_homophones", homophones) end
     env.typo_probe = Component.Translator(env.engine, ns, "script_translator")
