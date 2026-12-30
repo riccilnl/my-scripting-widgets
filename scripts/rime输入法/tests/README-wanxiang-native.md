@@ -559,3 +559,26 @@ A separate A/B test disabled the correction translator/promoter while retaining 
 same native scheme and model. Of 232 exact inputs, plain Wanxiang committed 213
 expected target strings. 0.3.102 preserved all 213. This removes the one known
 false promotion in this corpus; the other 19 are not new corrections or regressions.
+
+### 0.3.104: native clause protection, real space commits
+
+Compared against 0.3.103 with official Wanxiang Lite v18.4.3, the same LTS
+Octagram model loaded, and per-key native replay followed by space. In the
+44-row audit (`wanxiang_audit_v103.tsv`), exact first/space rose from 17/22
+to 18/22; short omissions stayed 7/12 and long omissions 2/10. The previous
+false promotion of “这既然是要记住” over “这件事要记住” is gone. Rejecting
+every correction that splits a word was tested but rejected: it broke real
+omission corrections. The new rule only withholds automatic promotion when
+an insertion fragments an intact native word and needs extra segmentation;
+it does not delete the alternative from the menu.
+
+All 915 previous space commits stayed byte-identical (729/915 correct). On
+39 separate held-out cases, exact 12/13, omissions 7/13, transpositions 12/13
+were unchanged. Native CPU P50/P95 across 15,495 paired keys was
+12.804/31.924 → 12.693/31.990 ms (Linux, not on-screen iPhone timing). On the
+44 audit cases the same native model with correction disabled took
+6.143/11.956 ms versus 14.778/34.992 ms enabled. The 24-letter full-string
+bound was left unchanged: long omissions remain a limitation. A second
+known overcorrection (“银行卡放…” → “银行开放…”) remains; the broader
+veto that prevented it also broke “马上就到了” on a previously passing
+omission, so that variant was not shipped.

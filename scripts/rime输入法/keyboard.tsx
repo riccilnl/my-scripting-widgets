@@ -36,7 +36,7 @@ import { InputController } from "./core/input/InputController";
 import { RimeEngine, type RimeSnapshot } from "./core/rime/RimeEngine";
 import { currentPageEntries, type CandidateEntry } from "./core/rime/CandidateView";
 import { CandidateBarSubscriber } from "./keyboard/components/CandidateBarSubscriber";
-import { CandidateViewStore } from "./keyboard/runtime/CandidateViewStore";
+import { CandidateViewStore, highlightedOriginalIndex } from "./keyboard/runtime/CandidateViewStore";
 import { AuxiliarySurfaceHost, type AuxiliarySurfaceId } from "./keyboard/components/AuxiliarySurfaceHost";
 import { ExpandedCandidatePanel } from "./keyboard/components/ExpandedCandidatePanel";
 import { KeyView } from "./keyboard/components/KeyView";
@@ -48,7 +48,7 @@ import { disposeKeyboardHaptics, playKeyboardHaptic } from "./keyboard/feedback/
 import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordinator";
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
 import { clearKeyboardActionQueue, dispatchKeyboardAction, type TouchSpeculation } from "./keyboard/input/actionQueue";
-import { executeUnreadyInputFallback } from "./keyboard/input/UnreadyInputFallback";
+import { executeUnreadyInputFallback, StartupInputBuffer } from "./keyboard/input/UnreadyInputFallback";
 import { createT9ProbeDiagnostics, t9ProbeNow, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
 import { executeHostCommand, isHostCommand } from "./keyboard/toolbar/hostCommand";
@@ -118,6 +118,15 @@ function KeyboardRoot(props: {
   const [inputDiagnosticsEnabled, setInputDiagnosticsEnabled] = useState(false);
   const controllerRef = useRef<InputController | null>(null);
   const rimeFailedRef = useRef(false);
+  const startupInputRef = useRef<StartupInputBuffer | null>(null);
+  if (!startupInputRef.current) startupInputRef.current = new StartupInputBuffer();
+  const startupInput = startupInputRef.current;
+  function cancelStartupInput() {
+    if (startupInput.active) {
+      clearKeyboardActionQueue();
+      startupInput.cancel();
+    }
+  }
   const candidateStoreRef = useRef<CandidateViewStore | null>(null);
   if (!candidateStoreRef.current) candidateStoreRef.current = new CandidateViewStore();
   const candidateStore = candidateStoreRef.current;
@@ -168,6 +177,7 @@ function KeyboardRoot(props: {
   const hostTraitsRef = useRef(hostTraits);
   function syncHostTraits(next: HostTraits) {
     if (sameHostTraits(hostTraitsRef.current, next)) return;
+    if (hostTraitsRef.current.kind !== next.kind) cancelStartupInput();
     hostTraitsRef.current = next;
     setHostTraits(next);
   }
@@ -238,11 +248,20 @@ function KeyboardRoot(props: {
   }
   const sync = syncRef.current;
   useEffect(() => {
-    CustomKeyboard.addListener("textDidChange", sync.hostEvent);
-    CustomKeyboard.addListener("selectionDidChange", sync.hostEvent);
+    const onHostWillChange = () => { if (!controllerRef.current) cancelStartupInput(); };
+    const onHostChange = () => {
+      onHostWillChange();
+      sync.hostEvent();
+    };
+    CustomKeyboard.addListener("textWillChange", onHostWillChange);
+    CustomKeyboard.addListener("selectionWillChange", onHostWillChange);
+    CustomKeyboard.addListener("textDidChange", onHostChange);
+    CustomKeyboard.addListener("selectionDidChange", onHostChange);
     return () => {
-      CustomKeyboard.removeListener("textDidChange", sync.hostEvent);
-      CustomKeyboard.removeListener("selectionDidChange", sync.hostEvent);
+      CustomKeyboard.removeListener("textWillChange", onHostWillChange);
+      CustomKeyboard.removeListener("selectionWillChange", onHostWillChange);
+      CustomKeyboard.removeListener("textDidChange", onHostChange);
+      CustomKeyboard.removeListener("selectionDidChange", onHostChange);
     };
   }, []);
 
@@ -265,8 +284,8 @@ function KeyboardRoot(props: {
     const startupTrace = firstSession.current ? props.startupTrace : createStartupTrace();
     startupTrace?.setLayout(chineseLayout);
     startupTrace?.mark("ui.effect.begin");
-    clearKeyboardActionQueue();
     if (!firstSession.current) {
+      clearKeyboardActionQueue();
       rimeFailedRef.current = false;
       lastT9ActiveRef.current = false;
       setError(null);
@@ -316,9 +335,11 @@ function KeyboardRoot(props: {
         publish(engine.peek());
         startupTrace?.mark("ui.firstPublished");
         startupTrace?.finish("ready");
+        startupInput.drain(cmd => dispatch(cmd, true));
       })
       .catch((error) => {
         if (!disposed) {
+          cancelStartupInput();
           rimeFailedRef.current = true;
           syncAsciiMode(true);
           setError("Rime 启动失败，已切换基础英文输入：" + ((error as Error)?.message ?? String(error)));
@@ -328,6 +349,7 @@ function KeyboardRoot(props: {
 
     return () => {
       disposed = true;
+      cancelStartupInput();
       startupTrace?.finish("cancelled");
       controllerRef.current = null;
       touchDiagnosticsRef.current?.dispose();
@@ -469,10 +491,25 @@ function KeyboardRoot(props: {
     if (diagnostics) diagnostics.recordStage("hostWrite", t9ProbeNow() - started);
   }
 
-  function dispatch(command: KeyboardCommand) {
+  function dispatch(command: KeyboardCommand, replaying = false) {
     const recorder = touchDiagnosticsRef.current;
-    recorder?.recordActivity("commands");
-    if (command.type === "character") recorder?.recordActivity("characterCommands");
+    if (!replaying) {
+      recorder?.recordActivity("commands");
+      if (command.type === "character") recorder?.recordActivity("characterCommands");
+    }
+    // Host navigation or an explicit host edit invalidates an unpublished
+    // composition. It must never replay after the cursor or document changed.
+    if (!controllerRef.current && isHostCommand(command)) cancelStartupInput();
+    if (!controllerRef.current && !rimeFailedRef.current && !isHostCommand(command) &&
+        command.type !== "setSurface" && command.type !== "openClipboardHistory" &&
+        command.type !== "openCommonPhrases" && command.type !== "selectCandidateOnPage" &&
+        startupInput.offer(command, hostAsciiRef.current)) {
+      if (!firstInputBeforeReadyRef.current) {
+        firstInputBeforeReadyRef.current = true;
+        props.startupTrace?.mark("input.firstBeforeReady");
+      }
+      return;
+    }
     if (command.type === "openClipboardHistory") {
       openAuxiliarySurface("clipboard");
       return;
@@ -524,16 +561,12 @@ function KeyboardRoot(props: {
     }
     const controller = controllerRef.current;
     if (!controller) {
-      const handled = executeUnreadyInputFallback(command, rimeFailedRef.current || hostAsciiRef.current, {
+      executeUnreadyInputFallback(command, rimeFailedRef.current || hostAsciiRef.current, {
         insertText: (text) => editController.insertTextReplacingSelectAll(text),
         deleteBackward: () => {
           if (!editController.consumeSelectionForDeletion()) CustomKeyboard.deleteBackward();
         }
       });
-      if (!handled && !firstInputBeforeReadyRef.current) {
-        firstInputBeforeReadyRef.current = true;
-        props.startupTrace?.mark("input.firstBeforeReady");
-      }
       return;
     }
     const diagnostics = touchDiagnosticsRef.current;
@@ -603,6 +636,7 @@ function KeyboardRoot(props: {
     // Never move the host cursor through a composition created by another
     // finger while this cursor gesture is in flight.
     if (engineRef.current?.hasComposition()) return;
+    cancelStartupInput();
     const before = CustomKeyboard.textBeforeCursor ?? "";
     const after = CustomKeyboard.textAfterCursor ?? "";
     const available = requested < 0 ? before.length : after.length;
@@ -775,6 +809,7 @@ function KeyboardRoot(props: {
   }
 
   function dismissKeyboard() {
+    cancelStartupInput();
     try {
       touchDiagnosticsRef.current?.flush();
       CustomKeyboard.dismiss();
@@ -1240,6 +1275,7 @@ function KeyboardRoot(props: {
         return (
           <ZStack
             onAppear={() => { sync.appear(); refreshInputDiagnostics(); }}
+            onDisappear={cancelStartupInput}
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
           >
             <HostTraitsObserver onChange={syncHostTraits} />
@@ -1285,6 +1321,7 @@ function KeyboardRoot(props: {
                 ? (
                   <ExpandedCandidatePanel
                     candidates={expandedCandidates}
+                    highlightedOriginalIndex={highlightedOriginalIndex(candidateStore.getSnapshot())}
                     skin={skin}
                     colors={colors}
                     width={metrics.width}

@@ -6,6 +6,10 @@ export type CandidateViewSnapshot = {
   revision: number;
 };
 
+export function highlightedOriginalIndex(view: CandidateViewSnapshot): number {
+  return view.candidates[view.highlightedIndex]?.originalIndex ?? -1;
+}
+
 const EMPTY_SNAPSHOT: CandidateViewSnapshot = {
   candidates: [],
   highlightedIndex: 0,

@@ -9,6 +9,7 @@ type Props = {
   width: number;
   height: number;
   hasMore: boolean;
+  highlightedOriginalIndex: number;
   onSelect: (originalIndex: number) => void;
   onLoadMore: () => void;
 };
@@ -84,6 +85,7 @@ export function ExpandedCandidatePanel(props: Props) {
           <HStack key={row.key} spacing={0} frame={{ width: props.width, height: cellHeight, alignment: "leading" as any }}>
             {row.cells.map(({ entry, slots }) => {
               const width = slotWidth * slots;
+              const selected = entry.originalIndex === props.highlightedOriginalIndex;
               return (
                 <Button key={entry.originalIndex}
                   action={() => props.onSelect(entry.originalIndex)}
@@ -91,9 +93,12 @@ export function ExpandedCandidatePanel(props: Props) {
                   frame={{ width, height: cellHeight }}
                   contentShape="rect">
                   <ZStack frame={{ width, height: cellHeight }} background={HIT_SURFACE as any}
-                    contentShape="rect" foregroundStyle={props.colors.foreground as any}>
+                    contentShape="rect">
                     <Text font={font} lineLimit={2} minScaleFactor={0.8}
-                      frame={{ width: Math.max(1, width - gap), height: Math.max(1, cellHeight - gap) }}>
+                      frame={{ width: Math.max(1, width - gap), height: Math.max(1, cellHeight - gap) }}
+                      foregroundStyle={(selected ? props.colors.candidateSelectedForeground : props.colors.candidateForeground) as any}
+                      background={(selected ? props.colors.candidateSelectedBackground : HIT_SURFACE) as any}
+                      clipShape={selected ? {type:"rect", cornerRadius:props.skin.visuals.candidateSelectedCornerRadius} as any : undefined}>
                       {firstDisplayLine(entry.candidate.text)}
                     </Text>
                   </ZStack>

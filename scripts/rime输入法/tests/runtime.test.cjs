@@ -1373,18 +1373,67 @@ test("cancelled startup has no runtime ready milestone and closes no unused sess
   assert.equal(f.stats.sessions, 0);
 });
 
-test("unready Rime-bound input is marked once without storing text or replaying keys", () => {
-  const source = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
-  const segment = source.slice(source.indexOf("    const controller = controllerRef.current;"),
-    source.indexOf("    const effect = controller.dispatch(command,"));
-  assert.match(segment, /if \(!controller\)/);
-  assert.match(segment, /if \(!handled && !firstInputBeforeReadyRef\.current\)/);
-  assert.match(segment, /executeUnreadyInputFallback\(command, rimeFailedRef\.current/);
-  assert.match(segment, /props\.startupTrace\?\.mark\("input\.firstBeforeReady"\)/);
-  assert.doesNotMatch(segment, /command\.index|setTimeout\(|queue|replay/);
-  const firstIndex = source.indexOf('props.startupTrace?.mark("input.firstBeforeReady")');
-  const lastIndex = source.indexOf("    const effect = controller.dispatch(command,");
-  assert.ok(firstIndex >= 0 && firstIndex < lastIndex);
+test("startup composition keeps the first key, subsequent space/delete and native order exactly once", () => {
+  const { StartupInputBuffer } = load("keyboard/input/UnreadyInputFallback.ts", ["StartupInputBuffer"]);
+  const q = new StartupInputBuffer();
+  const character = text => ({ type: "character", text });
+  const first = character("n");
+  assert.equal(q.offer({ type: "space" }, false), false); // no composition: literal now
+  assert.equal(q.offer(first, true), false); // ASCII host is ready without Rime
+  assert.equal(q.offer(first, false), true);
+  for (const cmd of [character("i"), {type:"backspace"}, {type:"rimeText",text:"hao"}, {type:"space"}])
+    assert.equal(q.offer(cmd, false), true);
+  const commands = []; q.drain(cmd => commands.push(cmd.type + (cmd.text || "")));
+  q.drain(() => assert.fail("duplicate replay"));
+  assert.deepEqual(commands, ["charactern","characteri","backspace","rimeTexthao","space"]);
+  q.offer(character("a"), false); q.cancel(); q.drain(() => assert.fail("wrong host"));
+  q.offer(character("b"), false); q.offer(character("c"), false); const replay = [];
+  q.drain(cmd => { replay.push(cmd.text); q.cancel(); });
+  assert.deepEqual(replay, ["b"]);
+  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+  for (const name of ["textDidChange","selectionDidChange"]) assert.ok(src.includes('addListener("'+name+'", onHostChange)'));
+  assert.match(src, /onDisappear=\{cancelStartupInput\}/);
+  assert.ok(src.indexOf("controllerRef.current = new InputController") < src.indexOf("startupInput.drain("));
+  assert.match(src, /input\.firstBeforeReady/);
+});
+
+test("actual keyboard dispatch replays startup letters through Rime, not stale host edits or duplicate commands", () => {
+  const source=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const { StartupInputBuffer, executeUnreadyInputFallback }=load("keyboard/input/UnreadyInputFallback.ts",
+    ["StartupInputBuffer","executeUnreadyInputFallback"]);
+  const q=new StartupInputBuffer(),ref=current=>({current});
+  const native=[], host=[], marks=[];
+  const mode=ref(false), ctrl=ref(null);
+  const scope=vm.createContext({
+    touchDiagnosticsRef:ref(null), controllerRef:ctrl, rimeFailedRef:ref(false), hostAsciiRef:mode,
+    startupInput:q, firstInputBeforeReadyRef:ref(false), props:{startupTrace:{mark:s=>marks.push(s)}},
+    engineRef:ref(null), isHostCommand:cmd=>cmd.type==="nextKeyboard", cancelStartupInput:()=>q.cancel(),
+    executeHostCommand:cmd=>{host.push(cmd.type)}, executeUnreadyInputFallback,
+    editController:{insertTextReplacingSelectAll:s=>host.push(s),consumeSelectionForDeletion:()=>false},
+    CustomKeyboard:{deleteBackward:()=>host.push("DELETE")}, shiftedRef:ref(false),capsLockedRef:ref(false),
+    lastShiftTapRef:ref(0),asciiMode:false, surfaceLayer:"main",sync:{idle(){}}
+  });
+  const fn=source.slice(source.indexOf("  function dispatch(command:"),source.indexOf("  function moveSpaceDrag("));
+  vm.runInContext(stripTypeScriptTypes(fn,{mode:"transform"})+"\nglobalThis.key=dispatch",scope);
+  function ready(){ctrl.current={dispatch(cmd){native.push(cmd.text ?? cmd.type);return {skipPublish:true,shifted:false,capsLocked:false,lastShiftTapAt:0}}};
+    q.drain(cmd=>scope.key(cmd,true));}
+  scope.key({type:"character",text:"n"});scope.key({type:"character",text:"i"});
+  scope.key({type:"backspace"});scope.key({type:"space"}); assert.deepEqual(host,[]);
+  ready();assert.deepEqual(native,["n","i","backspace","space"]);assert.deepEqual(marks,["input.firstBeforeReady"]);
+  ctrl.current=null; scope.key({type:"rimeText",text:"234"});scope.key({type:"nextKeyboard"});ready();
+  assert.deepEqual(native,["n","i","backspace","space"]);assert.deepEqual(host,["nextKeyboard"]);
+  ctrl.current=null;mode.current=true;scope.key({type:"character",text:"x"});ready();
+  assert.deepEqual(host,["nextKeyboard","x"]);assert.equal(native.length,4);
+});
+
+test("expanded menu highlights the same native candidate across pages and retains original click identity", () => {
+  const { highlightedOriginalIndex } = load("keyboard/runtime/CandidateViewStore.ts", ["highlightedOriginalIndex"]);
+  assert.equal(highlightedOriginalIndex({candidates:[{originalIndex:5},{originalIndex:6}],highlightedIndex:1}),6);
+  assert.equal(highlightedOriginalIndex({candidates:[],highlightedIndex:0}),-1);
+  const src = fs.readFileSync(path.join(root,"keyboard/components/ExpandedCandidatePanel.tsx"),"utf8");
+  assert.match(src, /entry.originalIndex === props.highlightedOriginalIndex/);
+  assert.match(src, /candidateSelectedBackground/); assert.match(src, /candidateSelectedForeground/);
+  assert.match(src, /props.onSelect\(entry.originalIndex\)/);
 });
 
 test("unready fallback passes only safe literal host actions during Rime startup", () => {
