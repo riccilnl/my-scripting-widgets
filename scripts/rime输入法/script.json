@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.104",
+  "version": "0.3.105",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Compare close pinyin repairs using native word connections and reuse decoded paths for typing.",
+  "description": "Correct physical typos across full sentences with Wanxiang context while protecting correctly typed words.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

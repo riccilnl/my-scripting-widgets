@@ -582,3 +582,7 @@ bound was left unchanged: long omissions remain a limitation. A second
 known overcorrection (“银行卡放…” → “银行开放…”) remains; the broader
 veto that prevented it also broke “马上就到了” on a previously passing
 omission, so that variant was not shipped.
+
+### Long-form physical-input regression (0.3.105)
+
+The three fixed passages in `wanxiang_longform_v105.json` have 687 Han characters in 30 sentences, 120 ordinary commit chunks, and 45 deterministically injected physical typos. The third passage was kept independent of development. `wanxiang_longform_v105.tsv` contains the same data as the four-column native runner input. Compare the production asset with the prior release using the command above and add `--corpus wanxiang_longform_v105.tsv --details`. Pass that JSON to `python3 wanxiang_longform_report.py <receipt.json>` to score actual first-space commits, not top-ten recall. Character accuracy is one minus sentence-level Levenshtein edits divided by expected characters; supplied punctuation is excluded. Distinguish a partial Space with remaining composition from an incorrect committed character. Natural chunking and full uninterrupted sentences are separate cases, as are clean and mistyped input. Native process CPU must not be reported as iOS touch-to-display delay.

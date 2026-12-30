@@ -109,3 +109,32 @@ end
 assert(n==30000,n)
 assert(wt["aaaaaaaaaaaaaaaaaaaaa"]==nil)
 print("CONTEXT_GRAPH_SIM_PASS dictionary_rows="..n)
+
+-- Packed missing-letter alternatives must equal a full enumeration of the
+-- actual installed syllable lexicon, including repeated letters.
+local repair_long=up(mod.preferred_filter.func,"long_repair")
+local build=up(repair_long,"build")
+local variants=up(build,"variants")
+mod._still_typing("nihao")
+local syllables=up(variants,"syllable_set")
+local missing={}
+for py in pairs(syllables) do
+  for pos=1,#py do
+    local raw=py:sub(1,pos-1)..py:sub(pos+1)
+    if #raw>0 then local g=missing[raw] or {};g[py]=true;missing[raw]=g end
+  end
+end
+local keys=0
+for raw,expected in pairs(missing) do
+  local got={};for _,c in ipairs(variants(raw)) do if #c[1]==#raw+1 then got[c[1]]=true end end
+  for py in pairs(expected) do assert(got[py],raw..":"..py) end
+  for py in pairs(got) do assert(expected[py],raw..":"..py) end
+  keys=keys+1
+end
+assert(keys>400)
+local owner={typo_probe={}}
+assert(not repair_long(string.rep("nihao",8),owner,{_end=40,type="sentence"}))
+assert(not owner.typo_long,"typed intact pinyin must bypass the repair lattice")
+assert(not repair_long(string.rep("z",129),owner,{_end=129,type="sentence"}))
+assert(not owner.typo_long)
+print("LONG_TYPING_SYLLABLE_INDEX_OK "..keys)
