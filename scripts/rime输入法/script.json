@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.99",
+  "version": "0.3.100",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Use available native word-context scores when no complete raw spelling can be translated.",
+  "description": "Recover dropped pinyin keys with a context-scored word lattice while keeping ordinary text and responsive input.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

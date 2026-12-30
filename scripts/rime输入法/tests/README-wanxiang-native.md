@@ -325,3 +325,78 @@ This is a bounded correction of an existing native-scoring bypass, not
 improved hypothesis recall or a replacement for a joint edit-aware word
 lattice. Actual mobile engine activation, typing feel and accuracy remain
 separate from this isolated native evidence.
+
+
+## 0.3.100: use word context during spelling generation
+
+Baseline: 0.3.99 on main `c3438456a5812b73c0b88dda5bcd7136fb2c1cbc`.
+This is a new spelling generator, not a second rerank of the 0.3.99 shortlist.
+The 26-key translator traverses a minimized automaton of the existing dictionary
+with a one-missing-key budget across the full current composition. Its beam
+keeps both the spelling and the recent Han characters, and reads local
+Octagram collocations *when extending the path*. It asks the active native
+translator to render the resulting spelling. No previously committed text is
+harvested, and no additional model, service or network access is required.
+
+The local model reader follows the official
+[librime-octagram](https://github.com/lotem/librime-octagram) GramDb,
+GramEncoding and Octagram implementations, using a bounded 256 × 4 KiB page
+cache, not a second 384 MB copy. If the selected model isn't available in a
+supported format, the previous spelling path remains in place. A competing
+lower-quality missing-key interpretation does not outrank a stronger existing
+native edit; for already fully spelled sentences the affected dictionary
+entries, not just the popularity of the other whole sentence, must support a
+rewrite. True native words and user words still take priority.
+
+The 30,000 dictionary rows and their content digest are unchanged.
+`python3 tests/build_spelling_graph.py` (from the Rime project) regenerates
+the finite-state encoding in memory and independently enumerates all 29,998
+spellings of up to 18 keys that it supports. Its 35,638 transitions encode
+into 142,552 ASCII bytes. The remaining two long words remain available in the
+original dictionary. Keeping dictionary rows packed and decoding only
+individual recent hits avoids retaining tables for every word in a queried
+prefix bucket.
+
+### Real engine and space commit
+
+Same verified native setup above: official Wanxiang Lite v18.4.3 and official
+383,997,996-byte grammar, real librime 1.13.1, Lua and Octagram. Both model
+markers returned `4.3853` and `-0.4077`. No device or personal user data.
+Input is fed one key at a time and followed by an actual space key, not
+direct string substitution or scoring of a hand-constructed candidate list.
+
+| Corpus | Omissions: first and actual commit | Correct spellings: first / commit |
+|---|---:|---:|
+| Existing v095 + v095_final + v096 | 32/80 → 47/80 | 86/92 → 86/92 |
+| 40 additional daily phrases, fixed before prototype evaluation | 15/40 → 21/40 | 37/40 → 37/40 |
+| 40 further disjoint phrases, frozen before final lexical guard | 14/40 → 20/40 | 34/40 → 34/40 |
+
+Across 592 cases, first/commit 415 → 442 and top-ten recall 459 → 482.
+Of 160 missing-key cases, 61 → 88 were selected correctly. None of the
+previously correct commits became incorrect. All 172 exact-spelling and
+20 unfinished-prefix **commit strings** stayed byte-for-byte unchanged.
+Adjacent, swap and repeat first/commit were unchanged at 44/80, 70/80 and
+63/80. Some previously incorrect answers changed to other incorrect answers.
+These two new corpora are synthetic: distinct phrases, one reproducibly omitted
+letter per phrase. The first additional set was also used during evaluation;
+the final edit-type arbitration fix came from a regression in the legacy set.
+
+The same local letters in different contexts are not rewritten mechanically:
+`liudianqichang` now commits 六点起床, while `zhegeqichanghenqiang` still
+commits 这个气场很强. `geioyidianshijian` now commits 给我一点时间.
+`hebeiresui` still commits 喝杯热随 instead of 喝杯热水. The compact model of
+word paths and a single missing key do not solve every ambiguous spelling.
+
+Run the native compare script above with the concatenation of v095,
+v095_final, v096, `wanxiang_typo_holdout_context_v100.tsv` and
+`wanxiang_typo_holdout_context_blind_v100.tsv`. For the main run rows were
+split round-robin across four independent pairs; two pairs used reversed
+process order. Pooled per-key CPU (`process_key + get_context`, 10,164
+matched keys): P50 52.680 → 13.415 ms, P95 100.704 → 34.709 ms. Machine
+contention, warmed caches and session length affect those absolute values.
+A separate serial reverse-order run, ten cases per error/control type selected
+by SHA-256 order, covered 944 matched keypresses:
+P50 26.436 → 10.902 ms, P95
+38.193 → 27.624 ms. This is native
+Linux CPU, **not** iPhone touch delivery, physical haptics or first visible
+text latency. No iPhone was operated or updated.

@@ -39,6 +39,12 @@ test("production typo-correction Lua: trigger, ranking and guard simulation", ()
     if (result.error) throw result.error;
     assert.equal(result.status, 0, (result.stdout || "") + (result.stderr || ""));
     assert.match(result.stdout, /^CORRECTION_SIM_PASS assertions=\d+/m);
+    const context = spawnSync("luajit", [
+      path.join(__dirname, "context_graph_simulation.lua"), correctorPath, temp
+    ], { encoding: "utf8", timeout: 15000 });
+    if (context.error) throw context.error;
+    assert.equal(context.status, 0, (context.stdout || "") + (context.stderr || ""));
+    assert.match(context.stdout, /^CONTEXT_GRAPH_SIM_PASS dictionary_rows=30000/m);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
