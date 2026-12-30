@@ -7,9 +7,11 @@ export const T9_PROBE_ENABLED_KEY = "rime_keyboard_f23_probe_enabled_v1";
 export const T9_PROBE_LAST_KEY = "rime_keyboard_f23_probe_last_v1";
 const SHARED = { shared: true } as const;
 const SLOW_THRESHOLD_MS = 8;
-// Checkpoint on the first completed event and during short sessions without
-// requiring a keyboard-extension termination callback.
-const CHECKPOINT_INTERVAL_MS = 500;
+// Preserve the first completed event immediately. Later writes favor a pause
+// in typing; a continuously active session still advances its saved snapshot
+// every 1.5s (rather than forcing synchronous I/O every 0.5s mid-burst).
+const CHECKPOINT_IDLE_MS = 500;
+const CHECKPOINT_MAX_DIRTY_MS = 1500;
 // Small fixed histograms: bounded memory and no raw timestamps or per-key
 // samples are persisted. Quantiles are the upper bound of the measured bin.
 const STAGE_BOUNDS_MS = [0.25,0.5,1,2,4,8,12,16,24,32,48,64,96,128,200,500,1000,2000] as const;
@@ -155,6 +157,8 @@ export class T9ProbeDiagnostics {
   private dirty = false;
   private saved = false;
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirtySince: number | null = null;
+  private lastActivityAt = 0;
 
   isCurrent(): boolean {
     const control = readControl();
@@ -163,11 +167,27 @@ export class T9ProbeDiagnostics {
   private scheduleCheckpoint(): void {
     if (this.stopped) return;
     this.dirty = true;
-    if (this.checkpointTimer !== null) return;
+    const now = t9ProbeNow();
+    this.lastActivityAt = now;
+    if (this.dirtySince === null) this.dirtySince = now;
+    if (this.checkpointTimer === null) this.armCheckpoint(now);
+  }
+  private checkpointDelay(now: number): number {
+    if (!this.saved || this.dirtySince === null) return 0;
+    return Math.max(0, Math.min(
+      this.lastActivityAt + CHECKPOINT_IDLE_MS,
+      this.dirtySince + CHECKPOINT_MAX_DIRTY_MS
+    ) - now);
+  }
+  private armCheckpoint(now: number): void {
     this.checkpointTimer = setTimeout(() => {
       this.checkpointTimer = null;
-      this.flush();
-    }, this.saved ? CHECKPOINT_INTERVAL_MS : 0);
+      const time = t9ProbeNow();
+      // More input may have arrived while the timer was pending. Reuse one
+      // timer and defer without reading/writing shared files until appropriate.
+      if (this.checkpointDelay(time) > 0) this.armCheckpoint(time);
+      else this.flush();
+    }, Math.ceil(this.checkpointDelay(now)));
   }
   dispose(): void {
     this.flush();
@@ -303,7 +323,11 @@ export class T9ProbeDiagnostics {
       this.checkpointCosts.count++;
       this.checkpointCosts.totalMs += ms;
       this.checkpointCosts.maxMs = Math.max(this.checkpointCosts.maxMs, ms);
-      this.saved = true; this.dirty = false;
+      this.saved = true; this.dirty = false; this.dirtySince = null;
+    } else {
+      // Preserve the dirty snapshot for the next input or explicit flush,
+      // without retrying every key against a failed synchronous write.
+      this.dirtySince = t9ProbeNow();
     }
     return ok;
   }

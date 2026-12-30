@@ -2369,3 +2369,106 @@ test("all candidate labels grow without changing key sizes or row selection; blu
     }
   }
 });
+
+
+test("correction asset fingerprint is generated from the shipped string and preserves the marker fast path", async () => {
+  const source=fs.readFileSync(path.join(root,"core/rime/CorrectionAsset.ts"),"utf8");
+  const scope=vm.createContext({});
+  vm.runInContext(source.replace(/\bexport\s+(?=const\b)/g,"")+
+    "\nglobalThis.asset={lua:TYPO_CORRECTOR_LUA,fingerprint:TYPO_CORRECTOR_FINGERPRINT};",scope);
+  let hash=2166136261;
+  for(let i=0;i<scope.asset.lua.length;i++)
+    hash=Math.imul(hash^scope.asset.lua.charCodeAt(i),16777619);
+  assert.equal(scope.asset.fingerprint,`${scope.asset.lua.length}:${(hash>>>0).toString(16)}`,
+    "run node scripts/rime输入法/tests/generate_correction_fingerprint.cjs after changing Lua");
+  const stamp={size:123,modificationDate:456};
+  let stats=0;
+  const marker={version:1,asset:scope.asset.fingerprint,lua:stamp,customs:{wanxiang:stamp}};
+  const { prepareCorrectionRuntime }=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
+    Path:{join:(...parts)=>parts.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
+    Storage:{get:()=>marker},
+    FileManager:{statSync:()=>{stats++;return stamp;}},
+    Rime:{userDataDir:"/rime/user",sharedDataDir:"/rime/shared",deploy:()=>assert.fail("unchanged asset must not redeploy")},
+    TYPO_CORRECTOR_FINGERPRINT:scope.asset.fingerprint,
+    TYPO_CORRECTOR_LUA:{get length(){assert.fail("marker fast path must not scan Lua");}}
+  });
+  const result=await prepareCorrectionRuntime(["wanxiang"]);
+  assert.equal(result.ready,true); assert.equal(result.changed,false); assert.equal(stats,2);
+  // Changing the generated marker must still invalidate the old installation.
+  marker.asset="other";
+  assert.equal((await prepareCorrectionRuntime(["wanxiang"])).ready,false);
+});
+function replayDiagnosticClock(relative="keyboard/runtime/T9ProbeDiagnostics.ts") {
+  let now=1000,seq=0,reportWrites=0,controlReads=0;
+  const timers=new Map(),files=new Map(),writeTimes=[];
+  const shared={
+    appGroupDocumentsDirectory:"/appgroup",
+    readAsStringSync(p){if(p.includes("enabled"))controlReads++;if(!files.has(p))throw Error("not found");return files.get(p)},
+    writeAsStringSync(p,v){if(p.includes("last")) {reportWrites++;writeTimes.push(now);} files.set(p,v)}
+  };
+  const opts={FileManager:shared,performance:{now:()=>now},Date:{now:()=>now},
+    setTimeout:(f,delay)=>{const id=++seq;timers.set(id,{f,at:now+delay});return id;},
+    clearTimeout:id=>timers.delete(id)};
+  const names=["createT9ProbeDiagnostics","setT9ProbeEnabled","readT9ProbeReport","clearT9ProbeReport"];
+  const app=load(relative,names,opts),ext=load(relative,names,opts);
+  app.setT9ProbeEnabled(true);
+  const diag=ext.createT9ProbeDiagnostics();
+  function advance(time){
+    const target=now+time;
+    for(;;){
+      const next=[...timers].filter(([,v])=>v.at<=target).sort((a,b)=>a[1].at-b[1].at)[0];
+      if(!next)break;
+      timers.delete(next[0]);now=next[1].at;next[1].f();
+    }
+    now=target;
+  }
+  function touch(phase){
+    if(phase==="began"){diag.recordActivity("characterCommands");diag.recordStage("rimeDispatch",4);}
+    diag.recordTouch({phase,deliveryMs:20,nativeMs:0.1,jsMs:4,disposition:phase==="began"?"accepted":undefined});
+  }
+  return {app,ext,diag,advance,touch,writeTimes,stats:()=>({reportWrites,controlReads,timers:timers.size})};
+}
+test("active typing batches diagnostic disk writes but preserves the first sample and bounded checkpoints", () => {
+  const r=replayDiagnosticClock();
+  r.touch("began");
+  assert.equal(r.stats().reportWrites,1,"first sample remains synchronously visible cross-process");
+  assert.equal(r.app.readT9ProbeReport().touch.beganAccepted,1);
+  r.advance(40);r.touch("ended");
+  // 240 keys, 100ms spacing: exercise the real recorder and fake only its clock/I/O.
+  for(let i=1;i<240;i++){r.advance(60);r.touch("began");r.advance(40);r.touch("ended");}
+  const beforeIdle=r.stats().reportWrites;
+  assert.ok(beforeIdle<=18,`too many active-typing synchronous saves: ${beforeIdle}`);
+  assert.ok(beforeIdle>=12,"continuous activity must not postpone all checkpoints");
+  assert.ok(r.writeTimes.slice(1).every((at,i)=>at-r.writeTimes[i]<=1600),"no unbounded checkpoint postponement");
+  r.advance(500);
+  const saved=r.app.readT9ProbeReport();
+  assert.equal(saved.touch.beganAccepted,240);assert.equal(saved.touch.count,480);
+  assert.equal(saved.activity.characterCommands,240);
+  assert.equal(saved.stages.rimeDispatch.count,240);
+  assert.equal(r.stats().timers,0);
+  r.diag.dispose();
+});
+test("short pause and explicit lifecycle flushes preserve whole diagnostic snapshots",()=>{
+  const r=replayDiagnosticClock();
+  r.touch("began");r.advance(40);r.touch("ended");
+  r.advance(60);r.touch("began");r.advance(40);r.touch("ended");
+  r.advance(499);
+  assert.equal(r.stats().reportWrites,1,"no periodic I/O while still typing and before the idle interval");
+  r.advance(1);
+  assert.equal(r.app.readT9ProbeReport().touch.beganAccepted,2);
+  r.touch("began");r.diag.dispose();
+  assert.equal(r.app.readT9ProbeReport().touch.beganAccepted,3);
+  assert.equal(r.stats().timers,0);
+});
+test("a queued checkpoint cannot revive cleared or disabled diagnostics",()=>{
+  const r=replayDiagnosticClock();
+  r.touch("began");r.advance(40);r.touch("ended");
+  r.app.clearT9ProbeReport();r.advance(3000);
+  assert.equal(r.app.readT9ProbeReport(),null);
+  const next=r.ext.createT9ProbeDiagnostics();
+  next.recordTouch({phase:"began",deliveryMs:20,nativeMs:0.1,jsMs:4,disposition:"accepted"});
+  next.recordActivity("commands");r.app.setT9ProbeEnabled(false);r.advance(3000);
+  const saved=r.app.readT9ProbeReport();
+  assert.equal(saved.activity.commands,undefined,"old recorder cannot save after disabled");
+  next.dispose();assert.equal(r.stats().timers,0);
+});

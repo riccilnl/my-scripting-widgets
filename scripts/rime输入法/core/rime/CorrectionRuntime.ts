@@ -1,5 +1,5 @@
 import { Path } from "scripting";
-import { TYPO_CORRECTOR_LUA } from "./CorrectionAsset";
+import { TYPO_CORRECTOR_LUA, TYPO_CORRECTOR_FINGERPRINT } from "./CorrectionAsset";
 import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 
 // Installs the 26-key typo-correction Lua translator into every installed
@@ -12,14 +12,6 @@ const FILTER_COMPONENT = "lua_filter@*typo_corrector*preferred_filter";
 const RUNTIME_MARKER_KEY = "rime_input_method_typo_corrector_runtime_v1";
 const RUNTIME_MARKER_VERSION = 1;
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
-
-function assetFingerprint(): string {
-  let hash = 2166136261;
-  for (let i = 0; i < TYPO_CORRECTOR_LUA.length; i++) {
-    hash = Math.imul(hash ^ TYPO_CORRECTOR_LUA.charCodeAt(i), 16777619);
-  }
-  return `${TYPO_CORRECTOR_LUA.length}:${(hash >>> 0).toString(16)}`;
-}
 
 export type CorrectionRuntimeResult = {
   ready: boolean;
@@ -57,7 +49,7 @@ function readRuntimeMarker(): RuntimeMarker | null {
       : null;
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION) return null;
-    if (value.asset !== assetFingerprint()) return null;
+    if (value.asset !== TYPO_CORRECTOR_FINGERPRINT) return null;
     const lua = validStamp(value.lua);
     if (!lua || !value.customs || typeof value.customs !== "object") return null;
     const customs: Record<string, FileStamp> = {};
@@ -297,7 +289,7 @@ export async function prepareCorrectionRuntime(
     if (luaStamp && ids.every((id) => customs[id])) {
       writeRuntimeMarker({
         version: RUNTIME_MARKER_VERSION,
-        asset: assetFingerprint(),
+        asset: TYPO_CORRECTOR_FINGERPRINT,
         lua: luaStamp,
         customs
       });
