@@ -33676,7 +33676,9 @@ local ADJ = {
 local ALPHA = "abcdefghijklmnopqrstuvwxyz"
 local MAX_INPUT = 24
 local MAX_CANDIDATES = 5
-local CACHE_LIMIT = 256
+-- Bound the live Lua heap traversed during input. Retain the recent
+-- composition and common prefixes, not hundreds of obsolete menus.
+local CACHE_LIMIT = 48
 
 local syllable_set = nil
 local syllable_prefix_set = nil
@@ -33718,7 +33720,7 @@ local function ensure_table()
     local e=data:find("|",start,true);local n=data:find(string.char(10),e+1,true) or (#data+1)
     local first,second=data:sub(start,e-1):match("^([^,]+),?(.*)$")
     local entry={first,second~="" and second or nil,tonumber(data:sub(e+1,n-1)) or 0}
-    if size>=768 then hits,size={},0 end
+    if size>=320 then hits,size={},0 end
     hits[key],size=entry,size+1;return entry
   end })
 end
@@ -33753,6 +33755,21 @@ local function repeated_at(s, i)
     (i < #s and s:sub(i + 1, i + 1) == ch)
 end
 
+-- A one-edit dictionary hit must share every byte before the edit.
+-- Past the first impossible prefix don't construct 26 dead variants per
+-- position. This bound also covers the two long keys outside the graph.
+local function direct_limit(s)
+  local bucket = DATA[s:sub(1, 3)]
+  if not bucket then return 2 end
+  for i = 4, #s do
+    local prefix = s:sub(1, i)
+    if bucket:sub(1, i) ~= prefix and not bucket:find(string.char(10)..prefix, 1, true) then
+      return i - 1
+    end
+  end
+  return #s
+end
+
 local function correct(s)
   local cached = result_cache[s]
   if cached then return cached end
@@ -33768,8 +33785,8 @@ local function correct(s)
       best[v] = { py = v, score = score, entry = entry }
     end
   end
-  local n = #s
-  for i = 1, n do
+  local n, limit = #s, direct_limit(s)
+  for i = 1, math.min(n, limit + 1) do
     local ch = s:sub(i, i)
     local pre, post = s:sub(1, i - 1), s:sub(i + 1)
     local adj = ADJ[ch] or ""
@@ -33784,7 +33801,7 @@ local function correct(s)
     end
     consider(pre .. post, repeated_at(s, i) and 0.2 or 1.5)
   end
-  for i = 0, n do
+  for i = 0, limit do
     local pre, post = s:sub(1, i), s:sub(i + 1)
     local ctx = (i > 0 and (ADJ[s:sub(i, i)] or "") or "")
       .. (i < n and (ADJ[s:sub(i + 1, i + 1)] or "") or "")
@@ -33793,7 +33810,7 @@ local function correct(s)
       consider(pre .. c2 .. post, ctx:find(c2, 1, true) and 1.2 or 1.5)
     end
   end
-  for i = 1, n - 1 do
+  for i = 1, math.min(n - 1, limit + 1) do
     local a, b = s:sub(i, i), s:sub(i + 1, i + 1)
     if a ~= b then
       consider(s:sub(1, i - 1) .. b .. a .. s:sub(i + 2), 1.0)
@@ -34054,6 +34071,7 @@ local function phrase_correct(s, relaxed)
   local base = orig_score or math.min(-30, -2.6 * #s)
   local suffix = suffix_scores(s, memo)
   local best, visited = {}, {}
+  local limit = direct_limit(s)
   local function consider(v, cost, repeated, edit_start, edit_end)
     if v == s or (visited[v] and visited[v] <= cost) then return end
     visited[v] = cost
@@ -34082,7 +34100,7 @@ local function phrase_correct(s, relaxed)
     end
     -- A farther physical mis-hit can still be a direct dictionary word.
     -- Do not run sentence decoding for every possible distant substitution.
-    if not relaxed then
+    if not relaxed and i - 1 <= limit then
       for j = 1, 26 do
         local c2 = ALPHA:sub(j, j)
         if c2 ~= ch and not adj:find(c2, 1, true) then
@@ -34103,10 +34121,11 @@ local function phrase_correct(s, relaxed)
     local pre, post = s:sub(1, i), s:sub(i + 1)
     local ctx = (i > 0 and (ADJ[s:sub(i, i)] or "") or "")
       .. (i < n and (ADJ[s:sub(i + 1, i + 1)] or "") or "")
-    for j = 1, 26 do
-      local c2 = ALPHA:sub(j, j)
+    local letters = i <= limit and ALPHA or ctx
+    for j = 1, #letters do
+      local c2 = letters:sub(j, j)
       local variant = pre .. c2 .. post
-      if ctx:find(c2, 1, true) then
+      if i > limit or ctx:find(c2, 1, true) then
         consider(variant, 1.2, false, i, i)
       elseif word_table[variant] then
         -- An omitted key need not be physically adjacent to the typed keys.
@@ -34326,15 +34345,15 @@ end
 -- Only compare the same native score type: Poet sentence weights are path
 -- weights, whereas exact dictionary phrases have a different frequency
 -- scale. The edit prior still chooses between similar spelling hypotheses.
-local function semantic_candidates(input, ranked, env, raw_hint, relaxed)
-  if not env or not env.typo_probe or #ranked == 0 or #input < 6 then return ranked, nil end
+local function semantic_candidates(input, ranked, env, raw_hint, relaxed, literal)
+  if not env or not env.typo_probe or #ranked == 0 or #input < 6 then return ranked, nil, raw_hint end
   local out = {}
-  local raw = raw_hint or native_query(input, env)
+  local raw = raw_hint or native_query(input, env, false, literal)
   local prior_gap = ranked[2] and ranked[1].gain - ranked[2].gain or math.huge
   local stable_spelling = ranked[1].preferred and prior_gap >= 2.0
   local missing_raw = not raw and not ranked[1].preferred and not segmentable_full(input)
   for i, item in ipairs(ranked) do
-    local native = (not stable_spelling or i <= 3) and native_query(item.py, env, missing_raw) or nil
+    local native = (not stable_spelling or i <= 3) and native_query(item.py, env, missing_raw, literal and #item.py > #input) or nil
     local text = native and native.text or item.word
     -- When there is no full raw translation and the old edit is not
     -- confident, a different generated homophone alone is not evidence
@@ -34498,7 +34517,7 @@ local function semantic_candidates(input, ranked, env, raw_hint, relaxed)
     schema = env.engine.schema.schema_id, input = input,
     raw_text = raw and raw.text, preferred = chosen,
     unchanged = chosen and old_code == chosen.py
-  }
+  }, raw
 end
 
 -- A missing key can change syllable boundaries. Instead of first freezing a
@@ -34529,7 +34548,7 @@ local function edges(node)
     e[letter]=o; e[#e+1]=letter; p=p+4
     if floor(v/64)%2==0 then break end
   until false
-  if edge_n>=160 then edge_cache,edge_n={},0 end;edge_cache[node],edge_n=e,edge_n+1
+  if edge_n>=96 then edge_cache,edge_n={},0 end;edge_cache[node],edge_n=e,edge_n+1
   return e
 end
 local root_edges=edges(ROOT)
@@ -34550,7 +34569,7 @@ local function span_states(k)
   if extra then for _,c2 in ipairs(extra) do
     local py=k..c2; if not seen[py] then local z=extra[c2]; o.ed[#o.ed+1]={z[1],z[2],py};seen[py]=true end
   end end
-  if memo_n>96 then memo,memo_n={},0 end
+  if memo_n>48 then memo,memo_n={},0 end
   memo[k],memo_n=o,memo_n+1
   return o
 end
@@ -34624,7 +34643,7 @@ local chars_cache,chars_n={},0
 local function chars(s)
   local t=chars_cache[s]; if t then return t end;t={}
   local at=1;while at<=#s do local b=s:byte(at);local len=b<128 and 1 or (b<224 and 2 or (b<240 and 3 or 4));t[#t+1]=s:sub(at,at+len-1);at=at+len end
-  if #s<=15 then if chars_n>=512 then chars_cache,chars_n={},0 end;chars_cache[s]=t;chars_n=chars_n+1 end;return t
+  if #s<=15 then if chars_n>=192 then chars_cache,chars_n={},0 end;chars_cache[s]=t;chars_n=chars_n+1 end;return t
 end
 local function step(g,nd,v,bytes)
   for i=1,#bytes do local b=bytes:byte(i);nd=xor(xor(nd,offset(v)),b);v=unit(g,nd)
@@ -34657,7 +34676,7 @@ local function gram(g,ctx,w)
     end end
   end
   g.pair[key]=best;g.pair_n=g.pair_n+1
-  if g.pair_n>1200 then g.pair,g.nodes,g.pair_n={},{},0 end
+  if g.pair_n>320 then g.pair,g.nodes,g.pair_n={},{},0 end
   return best
 end
 local function rear_score(g,w)
@@ -34665,7 +34684,7 @@ local function rear_score(g,w)
   local x=g.rear_cache[w];if x then return x end
   x=g.miss
   if #chars(w)<=g.max_len then local n,v=node(g,w.."$");if n>=0 and floor(v/256)%2==1 then x=max(x,unit(g,xor(n,offset(v)))%2147483648/10000+g.rear) end end
-  if g.rear_n>=128 then g.rear_cache,g.rear_n={},0 end;g.rear_cache[w],g.rear_n=x,g.rear_n+1;return x
+  if g.rear_n>=64 then g.rear_cache,g.rear_n={},0 end;g.rear_cache[w],g.rear_n=x,g.rear_n+1;return x
 end
 local function retain(arr,score,py,ctxt,w,prev_g)
   local N=3;local n=#arr
@@ -34686,7 +34705,7 @@ local function search(input,env)
   for j=#chart.input+1,#input do
     local next_layer={{},{}};chart.layers[j]=next_layer
     for i=max(0,j-18),j-1 do
-      local k=input:sub(i+1,j);local fsa=span_states(k)
+      local k=input:sub(i+1,j)
       local function arc(py,used)
         local v=word_table[py];if not v then return end
         local weights=v[3]*2-17.872
@@ -34700,8 +34719,15 @@ local function search(input,env)
          end
         end end
       end
-      if fsa.term then arc(k,0) end
-      for _,s in ipairs(fsa.ed) do if s[2] then arc(s[3],1) end end
+      if #chart.layers[i][1] > 0 then
+        local fsa=span_states(k)
+        if fsa.term then arc(k,0) end
+        for _,s in ipairs(fsa.ed) do if s[2] then arc(s[3],1) end end
+      elseif #chart.layers[i][2] > 0 then
+        -- Every surviving prefix already spent the edit. Only an exact
+        -- word may follow it, so no edited suffix states are needed.
+        arc(k,0)
+      end
     end
   end
   chart.input=input
@@ -34714,8 +34740,9 @@ local function search(input,env)
     return out
   end
   local raw=scores(a)[input] or -999;local choice,sc,sc2=nil,-999,-999
-  for p,v in pairs(scores(b)) do if v>sc or (v==sc and (not choice or p<choice)) then sc2,sc,choice=sc,v,p elseif v>sc2 then sc2=v end end
-  return choice,sc-raw,sc-sc2
+  local paths=scores(b)
+  for p,v in pairs(paths) do if v>sc or (v==sc and (not choice or p<choice)) then sc2,sc,choice=sc,v,p elseif v>sc2 then sc2=v end end
+  return choice,sc-raw,sc-sc2,paths,sc
 end
 
 
@@ -34762,6 +34789,133 @@ local function lexical_repair(raw, alternative)
   return only_single and n>=2
 end
 
+-- A low-frequency word may be the one supported by its neighbours.
+-- Remove the lexical weights from the native sentence so we can require
+-- independent evidence from the word connections, not just total gain.
+local function context_weight(n)
+  if not n.pieces or #n.pieces < 2 then return end
+  local score, at = n.weight, 1
+  for _, entry in ipairs(n.pieces) do
+    if type(entry.weight) ~= "number" or type(entry.text) ~= "string" or entry.text == ""
+        or n.text:sub(at, at + #entry.text - 1) ~= entry.text then return end
+    score = score - entry.weight
+    at = at + #entry.text
+  end
+  if at == #n.text + 1 and math.abs(score - #n.pieces * math.log(1e-8)) > 1e-4 then
+    return score
+  end
+end
+
+local function supported_repair(raw, n)
+  if lexical_repair(raw, n) then return true end
+  if n.weight - raw.weight < 8 then return false end
+  local before, after = context_weight(raw), context_weight(n)
+  return before and after and after - before >= 4 and before < 0 and (after >= 0 or #n.pieces < #raw.pieces)
+end
+
+-- A three-path beam is already available. Let the native decoder decide
+-- close spellings before discarding them; reuse existing query results.
+local function select_repair(input, env, ranked, semantic, raw, literal)
+  local old = ranked[1]
+  local preferred = semantic and semantic.preferred
+  if preferred and (literal or #preferred.py == #input or (preferred.cost < 1 and raw)
+      or not preferred.native or preferred.native.kind ~= "sentence") then return end
+  local code, margin, gap, paths, top = graph_search(input, env)
+  if not paths or (not code and (#ranked == 0 or literal)) then return end
+  -- With no ranked candidates, long inputs have already been queried
+  -- by the relaxed-search gate, even when no full translation exists.
+  if not semantic and not raw and #input < 8 then
+    raw = native_query(input, env, false, literal)
+  end
+  if raw and raw.kind ~= "sentence" then return end
+  -- A malformed syllable can be expanded by Rime as several initials.
+  -- Compare the already translated physical repairs as complete sentences
+  -- instead of rewarding an expansion for having more characters.
+  if not literal and not preferred then
+    local winner, first, next_best = nil, -math.huge, -math.huge
+    for _, item in ipairs(ranked) do
+      local n = item.native
+      if n and n.kind == "sentence" and item.cost <= 1.2 and
+          item.py:sub(1,#input) ~= input and segmentable_full(item.py) then
+        local value = n.weight - 1.8 * item.cost
+        if value > first then
+          if not winner or winner.native.text ~= n.text then next_best = first end
+          winner, first = item, value
+        elseif winner.native.text ~= n.text and value > next_best then
+          next_best = value
+        end
+      end
+    end
+    if winner and first - next_best >= 1.5 then
+      local n = winner.native
+      if (raw and n.text ~= raw.text and n.weight - raw.weight >= 4 and n.chars >= raw.chars / 2 and n.chars <= raw.chars + 1)
+          or (not raw and (winner.cost < 1 or winner == old) and n.relation) then
+        return {word=n.text, py=winner.py, preferred=true, gain=winner.gain,
+                cost=winner.cost, native=n}, raw
+      end
+    end
+  end
+  -- A duplicate vowel can form a syllable of its own. Only remove it
+  -- when the native sentence otherwise stays identical.
+  if literal and raw and #ranked == 0 and raw.chars >= 4 and
+      not (margin >= 4 and gap >= 1.5) then
+    local i = input:find("([aeiou])%1")
+    if i then
+      local py = input:sub(1,i-1)..input:sub(i+1)
+      if segmentable_full(py) then
+        local n = native_query(py, env)
+        if n and n.kind == "sentence" and n.weight >= raw.weight + 8 and
+            drops_one_character(raw.text, n.text) then
+          return {word=n.text, py=py, preferred=true, gain=8, cost=0.2, native=n}, raw
+        end
+      end
+    end
+  end
+  if not code or (literal and margin < -2) then return end
+  local best, score
+  local function consider(py, prior)
+    if py:sub(1,#input) == input then return end
+    local n
+    for _, v in ipairs(ranked) do if v.py == py then n = v.native; break end end
+    n = n or native_query(py, env, false, literal)
+    if not n or (raw and n.text == raw.text) then return end
+    local strong = py == code and margin >= 4 and gap >= 1.5
+    if preferred then
+      if not strong or n.kind ~= "sentence" or n.weight < preferred.native.weight + (preferred.cost < 1 and 8 or 4) then return end
+    elseif raw then
+      if n.kind == "sentence" then
+        local gain = n.weight - raw.weight
+        local min_gain = strong and 3.5 or (gap >= 3 and 8 or 10)
+        if not literal and strong and n.chars + 1 == raw.chars and
+            drops_one_character(raw.text, n.text) then min_gain = 2 end
+        if gain < min_gain then return end
+        if math.abs(n.chars-raw.chars) > 1 and
+            (gain < 10 or n.chars > raw.chars or n.chars < 4) then return end
+        if literal and not supported_repair(raw,n) then return end
+      elseif n.chars < 2 or n.chars < raw.chars - 1 or (not strong and margin < 4) then return end
+    elseif old and old.native and old.native.kind == "sentence" and n.kind == "sentence"
+        and old.word == old.native.text and old.py ~= py and old.native.weight >= n.weight then
+      return
+    end
+    -- The frequency of a dictionary phrase and the weight of a sentence
+    -- are different quantities. Use native weights only within one type.
+    local value = n.weight + 0.25 * (prior - top)
+    if not best or (n.kind == best.native.kind and
+          (value > score or (value == score and py < best.py)))
+        or (n.kind == "phrase" and best.native.kind ~= "phrase") then
+      best = {word=n.text, py=py, preferred=true, gain=math.min(margin,12), cost=1.2, native=n}
+      score = value
+    end
+  end
+  consider(code, top)
+  if not preferred and gap < 3 then
+    for py, prior in pairs(paths) do
+      if py ~= code and top - prior < 3 then consider(py, prior) end
+    end
+  end
+  return best, raw
+end
+
 local function translator(input, seg, env)
   if type(input) ~= "string" then return end
   if #input < 2 or #input > MAX_INPUT then return end
@@ -34793,39 +34947,30 @@ local function translator(input, seg, env)
         -- segmentation. Only request extra spelling hypotheses when the
         -- actual native grammar finds a comparatively weak full sentence.
         -- Exact words and unfinished prefixes already returned above.
-        raw_hint = native_query(input, env)
+        raw_hint = native_query(input, env, false, phrase_only)
         if raw_hint and raw_hint.kind == "sentence" and
             raw_hint.chars >= 4 and raw_hint.average <= -12.5 then
           ranked = phrase_correct(input, true)
           relaxed = true
         end
       end
-      ranked, semantic = semantic_candidates(input, ranked, env, raw_hint, relaxed)
+      ranked, semantic, raw_hint = semantic_candidates(input, ranked, env, raw_hint, relaxed, phrase_only)
 
-      if #input>=6 and env.typo_probe and not (semantic and semantic.preferred) then
-        local ok,code,margin,gap=pcall(graph_search,input,env)
-
-        if ok and code and code:sub(1,#input)~=input and margin>=4 and gap>=1.5 then
-          local literal=segmentable_full(input)
-          local raw=(not literal and raw_hint) or native_query(input,env,false,literal)
-          local n=native_query(code,env,false,literal)
-          local promote=n and n.text~=(raw and raw.text) and
-            (not raw or (raw.kind=="sentence" and
-              ((n.kind=="sentence" and n.weight-raw.weight>=3.5 and math.abs(n.chars-raw.chars)<=1)
-                or (n.kind=="phrase" and n.chars>=2 and n.chars>=raw.chars-1))))
-          -- Without a complete raw candidate, the best pre-existing edit
-          -- is still an alternative explanation. Compare identical native
-          -- score types before displacing it (e.g. a physical transposition).
-          local old=ranked[1]
-          if promote and not raw and n.kind=="sentence" and old and old.native and
-             old.native.kind=="sentence" and old.word==old.native.text and
-             old.py~=code and old.native.weight>=n.weight then promote=false end
-          if promote and literal and raw and n.kind=="sentence" and not lexical_repair(raw,n) then promote=false end
-          if promote then
-            local list={{word=n.text,py=code,preferred=true,gain=math.min(margin,12),cost=1.2,native=n}}
-            for _,v in ipairs(ranked) do if v.word~=n.text then local copy={};for k,x in pairs(v) do copy[k]=x end;copy.preferred=false;list[#list+1]=copy end end
-            ranked=list;semantic={schema=env.engine.schema.schema_id,input=input,raw_text=raw and raw.text,preferred=list[1],unchanged=false}
+      if #input >= 6 and env.typo_probe then
+        local ok, winner, raw = pcall(select_repair, input, env, ranked, semantic, raw_hint, phrase_only)
+        if ok and winner then
+          local list = {winner}
+          for _, v in ipairs(ranked) do
+            if v.word ~= winner.word then
+              local copy = {}
+              for k, x in pairs(v) do copy[k] = x end
+              copy.preferred = false
+              list[#list+1] = copy
+            end
           end
+          ranked = list
+          semantic = {schema=env.engine.schema.schema_id, input=input, raw_text=raw and raw.text,
+                      preferred=winner, unchanged=false}
         end
       end
       semantic_plan = semantic

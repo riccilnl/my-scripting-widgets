@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--progress", action="store_true", help="print progress to stderr during a long native run")
+    parser.add_argument("--details", action="store_true",
+                        help="include menus and per-key [CPU ms, wall ms] for pooled comparisons")
     args = parser.parse_args()
     if not os.environ.get("RIME_LUA_PLUGIN"):
         parser.error("Set RIME_LUA_PLUGIN to the actual librime-lua plugin")
@@ -82,7 +84,7 @@ def main():
                         raise RuntimeError(side + " native probe exited")
                     if line.startswith("KEY "):
                         _, wall, process_cpu, context_cpu = line.split()
-                        times.append(float(process_cpu) + float(context_cpu))
+                        times.append((float(process_cpu) + float(context_cpu), float(wall)))
                     else:
                         result = line.rstrip("\n").split("\t")
                         if result[0] != raw or len(result) not in (4, 5) or len(times) != len(raw):
@@ -112,10 +114,14 @@ def main():
                 if both["before"][2] == expected and both["after"][2] != expected:
                     regressions.append({"raw": raw, "kind": kind, "expected": expected, "actual": both["after"][2]})
                 for pos, (a, b) in enumerate(zip(both["before"][0], both["after"][0]), 1):
-                    timings.append((pos, a, b, kind))
+                    timings.append((pos, a[0], b[0], kind))
                 receipts.append({"raw": raw, "kind": kind, "expected": expected,
                                  "before_first": both["before"][1][0], "before_commit": both["before"][2],
                                  "after_first": both["after"][1][0], "after_commit": both["after"][2]})
+                if args.details:
+                    for side in order:
+                        receipts[-1][side + "_keys_ms"] = both[side][0]
+                        receipts[-1][side + "_menu"] = both[side][1]
         finally:
             for process in procs.values():
                 if process.stdin:

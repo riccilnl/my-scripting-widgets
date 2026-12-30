@@ -43,6 +43,16 @@ int main(int argc,char**argv){
   string line;
   while(getline(cin,line)){
     if(line.empty())continue;
+    // Separate diagnostic pass: raw<TAB>target. Walk to the target or
+    // exhaust the real menu, without including pagination in key timings.
+    const bool rank = string(argv[3])=="rank";
+    string target;
+    if(rank) {
+      auto tab=line.find('\t');
+      if(tab==string::npos || tab+1>=line.size())return 4;
+      target=line.substr(tab+1);
+      line.resize(tab);
+    }
     a->clear_composition(sid);
     auto start=steady_clock::now();
     for(char c:line){
@@ -54,7 +64,13 @@ int main(int argc,char**argv){
     RIME_STRUCT(RimeContext,ctx);a->get_context(sid,&ctx);
     cout<<line<<"\t"<<ms<<"\t"<<(ctx.composition.preedit?ctx.composition.preedit:"")<<"\t";
     RimeCandidateListIterator it={};a->candidate_list_begin(sid,&it);
-    for(int i=0;i<10&&a->candidate_list_next(&it);i++){if(i)cout<<"|";cout<<it.candidate.text;}
+    int position=0, hit=0;
+    while((position<10 || (rank && !hit)) && a->candidate_list_next(&it)) {
+      ++position;
+      if(position<=10){if(position>1)cout<<"|";cout<<it.candidate.text;}
+      if(rank && !hit && target==it.candidate.text)hit=position;
+    }
+    if(rank)cout<<"\t"<<hit<<"\t"<<position;
     a->candidate_list_end(&it);
     a->free_context(&ctx);
     a->process_key(sid,32,0);RIME_STRUCT(RimeCommit,commit);

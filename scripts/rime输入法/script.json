@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.100",
+  "version": "0.3.101",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Recover dropped pinyin keys with a context-scored word lattice while keeping ordinary text and responsive input.",
+  "description": "Compare close pinyin repairs using native word connections and reuse decoded paths for typing.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

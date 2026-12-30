@@ -400,3 +400,124 @@ P50 26.436 → 10.902 ms, P95
 38.193 → 27.624 ms. This is native
 Linux CPU, **not** iPhone touch delivery, physical haptics or first visible
 text latency. No iPhone was operated or updated.
+
+## 0.3.101: word connections and competing physical edits
+
+Baseline: GitHub main `92b9a1b31cdbf53413b253e7614c92d80bed5046` (0.3.100).
+The dictionary, beam width, maximum input length, official model and keyboard
+bridge are unchanged. The runtime contains no test sentences or special
+pinyin mappings. It now asks the native translator to resolve close spellings
+inside the existing three-path beam. It also compares already decoded physical
+repairs when Rime expands a malformed syllable as a sequence of initials.
+The existing lexical check can reject a rare but contextually appropriate
+repair. The additional check subtracts the native entry weights and requires
+a substantial gain in both sentence and connection scores, with a weak
+original connection and either a nonnegative result or a word join. A
+duplicate vowel is removable only under a separate, conservative sentence
+check. Real words, learned words and unfinished prefixes retain their guards.
+
+For long strings the direct dictionary search stops enumerating unrelated
+letters after an impossible prefix. The incremental graph skips unreachable
+spans and only looks up exact words once all paths at a position have spent
+their edit. Reuse native translations from the current key and retain fewer
+decoded entries in the Lua caches. The grammar file page limit is unchanged.
+
+### What was missing in 0.3.100
+
+See `wanxiang_omission_misses_v100.tsv` for all 72 failed space selections.
+The additional `rank` probe mode reads raw pinyin, a tab and the target. It
+types each key and iterates the actual menu until the target is found or the
+iterator ends, always collecting the first ten if available. The two extra
+columns before the commit are one-based target rank (0 means absent) and
+entries examined. The TSV marks absent commits as `<no-commit>`. For example, with the same isolated, learning-disabled
+0.3.100 user profile as above:
+
+```sh
+tail -n +2 wanxiang_omission_misses_v100.tsv | cut -f1,2 |
+  ./wanxiang-native-probe "$scheme" "$profile" rank
+```
+
+The menu and space commit were checked against a separate uninstrumented
+replay. For absent targets, a developer-only diagnostic pass inspected the
+0.3.100 final word graph even when production would skip it, and queried the
+native translator for each surviving spelling. This is a counterfactual
+check. A spelling in the graph does not mean that text reached the menu.
+
+| Diagnostic | Cases | Corrected by 0.3.101 |
+|---|---:|---:|
+| lower-ranked, target in menu at ranks 2/3/4/5 (6/9/2/2 cases) | 19 | 12 |
+| beam-match, target absent but the retained spelling could produce it | 26 | 9 |
+| other-text, target spelling produced different text | 9 | 0 |
+| missing-spelling, target spelling absent from the final beam | 17 | 0 |
+| length-limit, input longer than the 24-key limit | 1 | 0 |
+
+The 19 ranked cases and 53 absent cases are mutually exclusive. For example
+`wobawenjianfagini` moved 我把文件发给你 from third to first. For
+`hebeiresui` the native dictionary could produce 喝杯热水 but the spelling
+gap prevented it from entering the old menu. Both now commit the target.
+The old ambiguity 我明天会去 / 我明天回去 remains.
+
+### Paired native acceptance
+
+Debian 13 x86-64, librime 1.13.1, Lua and Octagram, verified Wanxiang Lite
+v18.4.3 and LTS digests above. All native sessions gave the same two grammar
+scores, 4.3853 and -0.4077. The five existing sets are concatenated in the
+order listed in 0.3.100. New validation uses `wanxiang_typo_holdout_v101.tsv`
+(SHA-256 `41275fcf1ca2e632afdcecf3e59804dd4749b7e70eb3169b3cc1885e5843cf2b`).
+It contains 60 new sentences, each with clean spelling, omission, adjacent
+key, swap and repeated key, with no sentence, pinyin or raw input shared
+with the 592 cases. The candidate was frozen before testing the new rows.
+For each error, use the first four SHA-256 bytes of `kind:pinyin` as an
+unsigned big-endian integer modulo the number of valid positions. A swap
+requires unequal adjacent letters. The same rule with `key:pinyin` selects
+an adjacent key in the existing ADJ string.
+
+Each set ran as four independent A/B pairs. Zero-based row i went to pair
+i modulo four. Odd pairs started in reverse order and all pairs alternated
+order after every row. Each side used an isolated profile, learning off,
+identical warmup, key-by-key replay and a real space key. The optional
+`--details` flag of `wanxiang_native_compare.py` provides the first ten
+menu entries and per-key [CPU ms, elapsed ms] for pooling across processes.
+
+First place and space commit agreed on target success for every row.
+
+| Input | Existing cases, first and commit | New cases, first and commit |
+|---|---:|---:|
+| All | 442 → 482 / 592 | 201 → 228 / 300 |
+| Omission | 88 → 109 / 160 | 28 → 35 / 60 |
+| Adjacent | 44 → 59 / 80 | 30 → 40 / 60 |
+| Swap | 70 → 71 / 80 | 43 → 49 / 60 |
+| Repeat | 63 → 66 / 80 | 45 → 49 / 60 |
+| Exact | 157 → 157 / 172 | 55 → 55 / 60 |
+| Prefix controls | 20 → 20 / 20 | No prefix cases |
+| Target anywhere in top ten, all inputs | 482 → 495 / 592 | 223 → 236 / 300 |
+
+Existing cases gained 40 correct commits and lost none. New cases gained
+28 and lost one. The omission `tamenhimeilai` changed from 他们还没来
+to 他们是没来. No further tuning used the new set. Some other wrong outputs
+changed to different wrong outputs.
+
+All 232 exact and 20 prefix controls retained their old top-ten menus and
+space commits. A third key-by-key pass removed only the script's two
+translator/filter registrations. Of the 213 exact spellings that unassisted
+Wanxiang got right, both versions overrode one incorrectly (你想喝热的吗
+became 你想喝的的吗). No new false correction was observed. Both versions
+preserved all 20 correct prefix results.
+
+| Corpus | Matched keys | CPU P50 / P95 ms, before → after | Elapsed P50 / P95 ms, before → after |
+|---|---:|---:|---:|
+| Existing | 10,164 | 68.510 / 116.469 → 54.183 / 92.473 | 77.369 / 158.149 → 60.699 / 125.039 |
+| New | 4,895 | 63.826 / 110.812 → 50.628 / 87.660 | 69.284 / 131.606 → 55.238 / 105.208 |
+
+Per-key CPU P50 and P95 decreased in every individual pair and in each
+error class in both sets. A separate single-pair run used reverse starting
+order and the first ten rows of each old category in SHA-256 order (hash
+the entire UTF-8 TSV line including LF). All 60 pairs reproduced the same
+commits. For 959 matched keys, CPU P50 / P95 in ms went from 32.105 /
+66.727 to 25.936 / 50.874.
+
+Timings cover process_key plus get_context on the Linux test host. The key
+counts exclude warmup, menu inspection and the final space press. Scheduling,
+host load, session lifetime and model cache state affect absolute times.
+The rates describe these synthetic input sets. No iPhone, personal dictionary
+or mobile UI timings were involved.
