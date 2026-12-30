@@ -30,8 +30,8 @@ export function T9PinyinColumn(props: Props) {
         {constrained ? (
           <VStack spacing={1}
             frame={{ width: props.width, height: rowHeight }}
-            background={props.colors.candidateSelectedBackground as any}
-            foregroundStyle={props.colors.candidateSelectedForeground as any}
+            background={props.colors.t9SelectionBackground as any}
+            foregroundStyle={props.colors.t9SelectionForeground as any}
             contentShape="rect"
             onTapGesture={canUndo ? () => props.onUndo(revision) : undefined}>
             <Text font={13} lineLimit={1} minScaleFactor={0.7}>{last}</Text>

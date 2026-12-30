@@ -34272,7 +34272,31 @@ local function codepoint_count(s)
   return count
 end
 
-local function native_query(py, env, confirm_relation, inspect_alignment)
+-- Code-point patterns instead of byte pairs: adjacent UTF-8 bytes are not
+-- necessarily adjacent characters. The script also runs in LuaJIT.
+local continuation = "[" .. string.char(128) .. "-" .. string.char(191) .. "]"
+local scalar = "[^" .. continuation:sub(2) .. continuation .. "*"
+local echo_pattern = "(" .. scalar .. ")%1"
+local function new_echo_boundary(original, text)
+  if original == text or not text:find(echo_pattern) then return end
+  local before = original:gmatch(scalar)
+  local start, changed, glyph = 1
+  for ch in text:gmatch(scalar) do
+    local old = before()
+    if not old then return end
+    if old ~= ch then
+      if changed then return end
+      changed, glyph = start, ch
+    end
+    start = start + #ch
+  end
+  if not changed or before() then return end
+  local left = changed > #glyph and text:sub(changed-#glyph, changed-1) == glyph
+  local right = text:sub(changed+#glyph, changed+2*#glyph-1) == glyph
+  return left and changed or nil, right and changed+#glyph or nil
+end
+
+local function native_query(py, env, confirm_relation, inspect_alignment, original)
   if not env or not env.typo_probe then return nil end
   local ok, result = pcall(function()
     local segment = Segment(0, #py)
@@ -34304,8 +34328,10 @@ local function native_query(py, env, confirm_relation, inspect_alignment)
             end)
             relation = good and type(residual)=="number" and math.abs(residual)>1e-4
           end
-          local pieces
-          if inspect_alignment and cand.type=="sentence" then
+          local pieces, echo
+          local left, right
+          if original and cand.type == "sentence" then left, right = new_echo_boundary(original, text) end
+          if (inspect_alignment or left or right) and cand.type=="sentence" then
             local ok,parts=pcall(function()
               local sentence=cand:get_genuine():to_sentence()
               local result={}
@@ -34314,10 +34340,24 @@ local function native_query(py, env, confirm_relation, inspect_alignment)
               end
               return result
             end)
-            if ok then pieces=parts end
+            if ok then
+              pieces=parts
+              if left or right then
+                -- Only an echo crossing a *real native word boundary* is
+                -- suspect. Keep genuine reduplicated words and existing
+                -- repeats not produced by this physical edit.
+                local at, hit = 1, false
+                for _,entry in ipairs(parts) do
+                  if at==left or at==right then hit=true end
+                  if type(entry.text)~="string" or text:sub(at,at+#entry.text-1)~=entry.text then break end
+                  at=at+#entry.text
+                end
+                echo=hit and at==#text+1
+              end
+            end
           end
           return { text = text, kind = cand.type, weight = weight, chars = chars, pieces=pieces,
-            average = weight / chars, relation = relation }
+            average = weight / chars, relation = relation, echo = echo }
         end
       end
       break
@@ -34353,7 +34393,8 @@ local function semantic_candidates(input, ranked, env, raw_hint, relaxed, litera
   local stable_spelling = ranked[1].preferred and prior_gap >= 2.0
   local missing_raw = not raw and not ranked[1].preferred and not segmentable_full(input)
   for i, item in ipairs(ranked) do
-    local native = (not stable_spelling or i <= 3) and native_query(item.py, env, missing_raw, literal and #item.py > #input) or nil
+    local original = literal and raw and raw.kind == "sentence" and #item.py == #input and raw.text
+    local native = (not stable_spelling or i <= 3) and native_query(item.py, env, missing_raw, literal and #item.py > #input, original) or nil
     local text = native and native.text or item.word
     -- When there is no full raw translation and the old edit is not
     -- confident, a different generated homophone alone is not evidence
@@ -35032,6 +35073,10 @@ local function preferred_filter(input, env)
           -- calculated semantic promotion on it.
           if not plan.raw_text or cand.text == plan.raw_text or plan.unchanged then
             preferred = plan.preferred
+            -- Keep the native first choice, rather than retrying the search
+            -- for a different edit to an already well-formed input.
+            if preferred and cand.text==plan.raw_text and preferred.native
+                and preferred.native.echo and preferred.word==preferred.native.text then preferred=nil end
           else
             preferred = nil
           end

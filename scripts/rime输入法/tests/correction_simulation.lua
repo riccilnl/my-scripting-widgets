@@ -316,6 +316,29 @@ local function native_run(raw, data, raw_first, native_kind)
   check(env.engine.context.input==raw,"never rewrites live input")
   return cs
 end
+-- A one-key substitution in otherwise complete pinyin can receive the
+-- highest *native* score by copying a neighbouring character across a word
+-- boundary. It must remain selectable, but not displace what was typed.
+local echo_raw="nixiangheredema"
+local echo_py="nixianghededema"
+local function native_echo(original,alternative,parts)
+  local vals={[echo_raw]={original,"sentence",-34.5},
+              [echo_py]={alternative,"sentence",-28.0,parts}}
+  return native_run(echo_raw,vals,original)
+end
+local unwanted="你想喝的的吗"
+local original="你想喝热的吗"
+local echo=native_echo(original,unwanted,{{text="你想喝"},{text="的"},{text="的吗"}})
+check(echo[1].text==original and contains(echo,unwanted),
+      "a newly duplicated cross-word character cannot overrule valid input")
+-- Same mechanism, independent character, other side of the word boundary.
+echo=native_echo("同学想想走","同学想想想",{{text="同学"},{text="想想"},{text="想"}})
+check(echo[1].text=="同学想想走","a copied left neighbour is also protected")
+echo=native_echo("刚想问么","刚想问问",{{text="刚想"},{text="问问"}})
+check(echo[1].text=="刚想问问","a genuine within-word reduplication is still eligible")
+echo=native_echo("想慢慢走","请慢慢走",{{text="请慢"},{text="慢走"}})
+check(echo[1].text=="请慢慢走","an unchanged repeat elsewhere is not evidence against the edit")
+
 local raw="xigqudeshiqing"
 local values={
   xigqudeshiqing={"西岗区的事情","sentence",-76.13},

@@ -2337,3 +2337,35 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
   assert.equal(text,"abaa".repeat(100)+"1");assert.equal(feedback,401);
   a.dispose();b.dispose();
 });
+
+test("all candidate labels grow without changing key sizes or row selection; blue highlight is legible", () => {
+  const { packCandidateRows, candidateColumnCount } = load("core/rime/CandidateView.ts", ["packCandidateRows", "candidateColumnCount"]);
+  const styles = [["defaultSkin", "DEFAULT_SKIN", 20], ["wechatSkin", "WECHAT_SKIN", 20],
+    ["appleClassicSkin", "APPLE_CLASSIC_SKIN", 20], ["ios26Skin", "IOS26_SKIN", 21]];
+  const luminance = rgb => rgb.map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+  const channels = color => {
+    const m = /^rgba\((\d+),(\d+),(\d+),1\)$/.exec(color);
+    assert.ok(m, "contrast check needs opaque foreground and background"); return m.slice(1).map(Number);
+  };
+  const entries = ["你", "还有", "希望今天的长句候选可以正常显示", "最后"].map((text,i) => ({ originalIndex:17+i, candidate:{text} }));
+  for (const [file, name, previous] of styles) {
+    const skin = load("skin/" + file + ".ts", [name], { DEFAULT_KEYBOARD_LAYOUT:{topSurfaceHeight:56} })[name];
+    assert.equal(skin.typography.candidate.fontSize, previous + 2);
+    assert.equal(skin.typography.keys.candidate.fontSize, previous); // key faces stay unchanged
+    assert.equal(skin.layoutDefaults.topSurfaceHeight, 56);
+    for (const c of [skin.light,skin.dark]) {
+      const [r,g,b] = channels(c.candidateSelectedBackground);
+      assert.ok(b > g && g > r);
+      const fg = luminance(channels(c.candidateSelectedForeground)), bg = luminance([r,g,b]);
+      assert.ok((Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05) >= 4.5);
+    }
+    for (const width of [320,393,430]) {
+      const cols = candidateColumnCount(width);
+      const rows = packCandidateRows(entries,width,skin.typography.candidate.fontSize,skin.visuals.expandedCandidateItemSpacing+12);
+      const cells = Array.from(rows).flatMap(r => Array.from(r.cells));
+      assert.deepEqual(cells.map(c=>c.entry.originalIndex),[17,18,19,20]);
+      assert.ok(Array.from(rows).every(r=>r.usedSlots<=cols)); assert.equal(cells[2].slots,cols);
+    }
+  }
+});

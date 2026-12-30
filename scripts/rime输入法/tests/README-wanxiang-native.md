@@ -521,3 +521,41 @@ counts exclude warmup, menu inspection and the final space press. Scheduling,
 host load, session lifetime and model cache state affect absolute times.
 The rates describe these synthetic input sets. No iPhone, personal dictionary
 or mobile UI timings were involved.
+
+## 0.3.102: retain the native first choice when a repair invents a word-boundary echo
+
+Unmodified 0.3.101 with the actual Wanxiang Lite v18.4.3 dictionary and LTS Octagram model
+reproduced the known false promotion. For `nixiangheredema`, space committed
+“你想喝的的吗” instead of native “你想喝热的吗”. Both are scored by the native engine:
+the proposed path (你想喝 | 的 | 的吗) actually had a **better** aggregate
+weight (-27.998 vs -34.503). Raising the generic contextual score is not a fix.
+
+When an otherwise valid full sentence's same-length physical correction replaces one
+character by a copy of its neighbour *across an actual native word boundary*, keep
+the original first choice and leave the alternative selectable. Unchanged repeats,
+within-word reduplications and missing native segmentation are not grounds to inhibit
+promotion. The existing candidate query supplies the word boundaries; no second
+query, no word blacklist and no per-phrase production exceptions.
+
+Paired real librime 1.13.1 / Lua / Octagram replays, with separate profiles, learning
+disabled, alternating order, one key at a time and actual space commits.
+Both model probes returned 4.3853 and -0.4077. This is not iOS end-to-end timing.
+
+| Fixed corpus | Size | 0.3.101 → 0.3.102 correct space commits |
+|---|---:|---:|
+| Original five sets | 592 | 482 → 483 |
+| v101 independent set | 300 | 228 → 228 |
+| Fresh v102 controls (15 exact including ordinary repeats, 8 physical errors, fixed before replay) | 23 | 18 → 18 |
+
+No old correct commit became incorrect. The target is the only new correct result;
+one already wrong input (`woaohebeikafei`) changed between two wrong answers and is
+not counted as progress. First-10 recall was unchanged at 495/592, 236/300 and
+18/23. Physical omission, transposition, adjacent and repeated-key counts on the
+existing corpora were unchanged. The 15,059 paired native CPU samples across the
+892 existing cases had P50/P95 12.079/29.513 → 12.192/30.095 ms (shared host).
+The release does not claim faster key delivery or universal correctness.
+
+A separate A/B test disabled the correction translator/promoter while retaining the
+same native scheme and model. Of 232 exact inputs, plain Wanxiang committed 213
+expected target strings. 0.3.102 preserved all 213. This removes the one known
+false promotion in this corpus; the other 19 are not new corrections or regressions.

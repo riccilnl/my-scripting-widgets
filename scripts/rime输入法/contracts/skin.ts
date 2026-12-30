@@ -56,6 +56,8 @@ export type SkinColors = {
   candidateForeground: string;
   candidateSelectedForeground: string;
   t9PinyinBackground: SkinShapeStyle;
+  t9SelectionBackground: SkinShapeStyle;
+  t9SelectionForeground: string;
   keyBackgrounds: Record<KeyVisualRole, SkinShapeStyle>;
   keyBackgroundOverrides?: Partial<Record<string, SkinShapeStyle>>;
   candidateSelectedBackground: SkinShapeStyle;

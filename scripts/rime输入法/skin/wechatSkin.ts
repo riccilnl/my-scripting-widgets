@@ -29,7 +29,7 @@ export const WECHAT_SKIN: KeyboardSkin = {
       mode: { fontSize: 14, fontWeight: "medium" },
       candidate: { fontSize: 20, fontWeight: "regular" }
     },
-    candidate: { fontSize: 20, fontWeight: "regular" },
+    candidate: { fontSize: 22, fontWeight: "regular" },
     status: { fontSize: 13, fontWeight: "regular" },
     keyHint: { fontSize: 10, fontWeight: "regular" },
     t9DigitHint: { fontSize: 11, fontWeight: "regular" },
@@ -43,28 +43,32 @@ export const WECHAT_SKIN: KeyboardSkin = {
     foreground: "rgba(0,0,0,1)",
     secondaryForeground: "rgba(153,153,153,1)",
     candidateForeground: "rgba(66,66,66,1)",
-    candidateSelectedForeground: "rgba(24,172,102,1)",
+    t9SelectionForeground: "rgba(24,172,102,1)",
+    candidateSelectedForeground: "rgba(255,255,255,1)",
     t9PinyinBackground: "rgba(252,252,254,1)",
     keyBackgrounds: {
       normal: "rgba(252,252,254,1)",
       system: "rgba(183,188,196,1)",
       accent: "rgba(99,194,111,1)"
     },
-    candidateSelectedBackground: "rgba(249,250,251,1)"
+    t9SelectionBackground: "rgba(249,250,251,1)",
+    candidateSelectedBackground: "rgba(0,92,197,1)"
   },
   dark: {
     keyboardBackground: "rgba(44,44,44,1)",
     foreground: "rgba(253,253,253,1)",
     secondaryForeground: "rgba(174,174,174,1)",
     candidateForeground: "rgba(254,254,254,1)",
-    candidateSelectedForeground: "rgba(0,230,142,1)",
+    t9SelectionForeground: "rgba(0,230,142,1)",
+    candidateSelectedForeground: "rgba(255,255,255,1)",
     t9PinyinBackground: "rgba(101,101,101,1)",
     keyBackgrounds: {
       normal: "rgba(101,101,101,1)",
       system: "rgba(60,60,60,1)",
       accent: "rgba(0,177,117,1)"
     },
-    candidateSelectedBackground: "rgba(103,103,103,1)"
+    t9SelectionBackground: "rgba(103,103,103,1)",
+    candidateSelectedBackground: "rgba(20,101,190,1)"
   },
   visuals: {
     keyCornerRadius: 7,

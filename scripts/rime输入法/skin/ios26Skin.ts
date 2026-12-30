@@ -24,7 +24,7 @@ export const IOS26_SKIN: KeyboardSkin = {
       mode: { fontSize: 14, fontWeight: "medium" },
       candidate: { fontSize: 21, fontWeight: "regular" }
     },
-    candidate: { fontSize: 21, fontWeight: "regular" },
+    candidate: { fontSize: 23, fontWeight: "regular" },
     status: { fontSize: 13, fontWeight: "regular" },
     keyHint: { fontSize: 10, fontWeight: "regular" },
     t9DigitHint: { fontSize: 11, fontWeight: "medium" },
@@ -38,28 +38,32 @@ export const IOS26_SKIN: KeyboardSkin = {
     foreground: "rgba(0,0,0,0.94)",
     secondaryForeground: "rgba(60,60,67,0.62)",
     candidateForeground: "rgba(0,0,0,0.94)",
-    candidateSelectedForeground: "rgba(0,0,0,0.94)",
+    t9SelectionForeground: "rgba(0,0,0,0.94)",
+    candidateSelectedForeground: "rgba(255,255,255,1)",
     t9PinyinBackground: "rgba(255,255,255,0.96)",
     keyBackgrounds: {
       normal: "rgba(255,255,255,0.96)",
       system: "rgba(184,189,199,0.96)",
       accent: "rgba(0,122,255,0.96)"
     },
-    candidateSelectedBackground: "rgba(255,255,255,0.74)"
+    t9SelectionBackground: "rgba(255,255,255,0.74)",
+    candidateSelectedBackground: "rgba(0,92,197,1)"
   },
   dark: {
     keyboardBackground: "regularMaterial",
     foreground: "rgba(255,255,255,0.96)",
     secondaryForeground: "rgba(235,235,245,0.62)",
     candidateForeground: "rgba(255,255,255,0.96)",
-    candidateSelectedForeground: "rgba(255,255,255,0.96)",
+    t9SelectionForeground: "rgba(255,255,255,0.96)",
+    candidateSelectedForeground: "rgba(255,255,255,1)",
     t9PinyinBackground: "rgba(92,92,96,0.94)",
     keyBackgrounds: {
       normal: "rgba(92,92,96,0.94)",
       system: "rgba(60,60,64,0.94)",
       accent: "rgba(10,132,255,0.96)"
     },
-    candidateSelectedBackground: "rgba(118,118,122,0.70)"
+    t9SelectionBackground: "rgba(118,118,122,0.70)",
+    candidateSelectedBackground: "rgba(20,101,190,1)"
   },
   visuals: {
     keyCornerRadius: 8,
