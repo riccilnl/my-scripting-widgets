@@ -91,6 +91,14 @@ check(lin[1].text == "另外" and lin[1].comment == "lingwai", "lingeai -> 另�
 check(lin[1].quality == -1.25, "high-confidence signal is still below native exact quality")
 check(lin[2].text == "领带" and lin[2].quality <= -1.5, "alternative not promoted")
 check(#run("lingwai") == 0, "correct lingwai spelling stays native")
+-- Missing key inside a sentence: wojuedejiuzheyang typed without the j in
+-- jiu. The typed spelling is non-segmentable and the repair gain is very
+-- large, so it must carry the promotion quality, not stay buried.
+local missing = run("wojuedeiuzheyang")
+check(missing[1].text == "我觉得就这样" and missing[1].comment == "wojuedejiuzheyang",
+  "wojuedeiuzheyang -> 我觉得就这样 first")
+check(missing[1].quality == -1.0, "missing-key sentence repair reaches first page")
+check(#run("wojuedejiuzheyang") == 0, "correct wojuedejiuzheyang stays native")
 local ambiguous = run("lingea")
 check(ambiguous[1] and ambiguous[1].quality <= -1.5, "ambiguous prefix not preferred")
 

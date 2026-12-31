@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.106",
+  "version": "0.3.107",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Correct physical typos across full sentences with Wanxiang context while protecting correctly typed words.",
+  "description": "Promote very-high-gain missing-key sentence repairs (non-segmentable typed spelling) so they are not buried under generated sentences.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {
