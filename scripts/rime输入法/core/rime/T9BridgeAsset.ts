@@ -14,6 +14,7 @@ local kBatchCapabilityProperty = "t9_bridge_batch_capability"
 
 local kReadyProperty = "t9_bridge_ready"
 local kOptionsProperty = "t9_bridge_options"
+local kOptionsFormatProperty = "t9_bridge_options_format"
 local kSelectionRequestProperty = "t9_bridge_selection_request"
 local kSelectedProperty = "t9_bridge_selected"
 local kPartialPrefixProperty = "t9_bridge_partial_prefix"
@@ -436,7 +437,7 @@ local function collect_option_records(context)
   local tail = unresolved_tail(context, selected)
   local result = {}
   local by_label = {}
-  if tail == nil or tail == "" then return result, 0 end
+  if tail == nil or tail == "" then return result, selected, partial end
   local menu = active_menu(context, kMenuPrepareLimit)
   local candidate_count = math.min(kMenuPrepareLimit, menu_candidate_count(menu))
 
@@ -516,7 +517,7 @@ local function collect_option_records(context)
       end
     end
   end
-  return result
+  return result, selected, partial
 end
 
 local function refresh_context(context)
@@ -586,21 +587,27 @@ local function reconcile_partial_prefix(context)
   end
 end
 
-local function publish_options(context)
-  if context == nil or tostring(context.input or "") == "" then
+local function publish_options(context, packed)
+  if context == nil then return false end
+  local options, selected_text, partial = "", "", ""
+  if tostring(context.input or "") == "" then
     write_selected(context, {})
     write_partial_prefix(context, "")
-    set_property(context, kOptionsProperty, "")
-    return true
+  else
+    reconcile_selected_from_rime(context)
+    reconcile_partial_prefix(context)
+    -- Return the same constraints used by this menu, including an empty tail.
+    local records, selected, prefix = collect_option_records(context)
+    local labels = {}
+    for _, item in ipairs(records) do labels[#labels + 1] = item.label end
+    options = table.concat(labels, ";")
+    if packed then selected_text, partial = encode_selected(selected), prefix end
   end
-
-  reconcile_selected_from_rime(context)
-  reconcile_partial_prefix(context)
-  local records = collect_option_records(context)
-  local labels = {}
-  for _, item in ipairs(records) do labels[#labels + 1] = item.label end
-  local options_ok = set_property(context, kOptionsProperty, table.concat(labels, ";"))
-  return options_ok
+  if packed then
+    -- Only ASCII labels and delimiters. A trailing marker detects truncation.
+    options = "v1|" .. options .. "|" .. selected_text .. "|" .. partial .. "|end"
+  end
+  return set_property(context, kOptionsProperty, options)
 end
 
 local function current_option_map(context)
@@ -729,9 +736,14 @@ end
 local function processor_func(key, env)
   if key:release() then return kNoop end
   if key.keycode == kProbeKey then
-    publish_options(env.engine.context)
-    set_property(env.engine.context, kBatchCapabilityProperty, "v1")
-    if set_property(env.engine.context, kReadyProperty, "1") then return kAccepted end
+    local context = env.engine.context
+    -- Older clients expect a bare semicolon list. Negotiate once per processor.
+    if env.packed_options == nil then
+      env.packed_options = get_property(context, kOptionsFormatProperty) == "v1"
+    end
+    if not publish_options(context, env.packed_options) then return kNoop end
+    set_property(context, kBatchCapabilityProperty, "v1")
+    if set_property(context, kReadyProperty, "1") then return kAccepted end
     return kNoop
   end
   if key.keycode == kApplySelectionKey then

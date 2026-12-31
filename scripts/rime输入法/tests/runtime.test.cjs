@@ -525,9 +525,9 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
 
   assert.match(rootSource, /const candidateStoreRef = useRef<CandidateViewStore \| null>\(null\);/);
   assert.match(rootSource, /candidateStore\.publish\(nextCandidates, Math\.max\(0,/);
-  assert.match(rootSource, /nextCandidateActionCount = Math\.min\(3, nextCandidates\.length\)/);
-  assert.match(rootSource, /candidateActionCountRef\.current !== nextCandidateActionCount/);
-  assert.match(rootSource, /setCandidateActionCount\(nextCandidateActionCount\)/);
+  assert.doesNotMatch(rootSource, /setCandidateActionCount\(|setCompositionActive\(/);
+  assert.match(rootSource, /<CompositionKey key=\{definition\.id\}[\s\S]*?store=\{candidateStore\}/);
+  assert.match(subscriber, /compositionActive=\{snapshot\.compositionActive\}/);
   assert.match(rootSource, /<CandidateBarSubscriber\s+store=\{candidateStore\}/);
   assert.match(rootSource, /candidateStore\.dispose\(\)/);
   assert.doesNotMatch(rootSource, /setCandidates\(|setHighlightedCandidateIndex\(/);
@@ -887,6 +887,78 @@ test("keyboard editor disposal releases large undo data and leaves host untouche
   assert.deepEqual(calls, []);
 });
 
+test("only space tracks candidate thresholds; return tracks idle vs composition", () => {
+  const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+  const start = src.indexOf("function CompositionKey(");
+  const end = src.indexOf("  const active = count >= 0;", start);
+  assert.ok(start >= 0 && end > start);
+  // Run the component's actual hooks without its JSX or a keyboard host.
+  const { CandidateViewStore } = load("keyboard/runtime/CandidateViewStore.ts", ["CandidateViewStore"]);
+  const store = new CandidateViewStore();
+  const updates = { space: [], enter: [] };
+  const cleanups = [];
+  for (const kind of ["space", "enter"]) {
+    const scope = vm.createContext({
+      store, kind,
+      useState(init) {
+        updates[kind].push(init());
+        return [updates[kind][0], value => updates[kind].push(value)];
+      },
+      useEffect(effect) { cleanups.push(effect()); }
+    });
+    vm.runInContext(stripTypeScriptTypes(src.slice(start, end) +
+      "\n}\nCompositionKey({store, definition:{semantic:{kind}}});", {mode:"transform"}), scope);
+  }
+  const entries = n => Array.from({length:n}, (_,i)=>({originalIndex:i,candidate:{text:String(i)}}));
+  assert.equal(store.publish([], 0, true), true, "zero candidates can still be composing");
+  for (const n of [1,2,3,4,7]) store.publish(entries(n),0,true);
+  store.publish(entries(7),1,true);
+  store.publish([],0,false);
+  for (const stop of cleanups) stop();
+  store.publish(entries(1),0,true);
+  assert.deepEqual(updates.space,[-1,0,1,2,3,-1]);
+  assert.deepEqual(updates.enter,[-1,0,-1]);
+});
+
+test("F23 returns one projection, preserving repeated syllables and falling back on legacy or truncated replies", () => {
+  const { RimeEngine } = load("core/rime/RimeEngine.ts", ["RimeEngine"], {T9_SCHEMA_ID:"wanxiang_t9"});
+  const props = {};
+  let response = "v1||||end", probes = 0;
+  const reads = [];
+  const engine = new RimeEngine({
+    currentSchema: {id:"wanxiang_t9"},
+    get commit() { throw Error("probe drained commit"); },
+    setProperty(k,v) { props[k]=v; },
+    getProperty(k) { reads.push(k); return props[k]; },
+    processKey(code) {
+      assert.equal(code,0xffd4);
+      probes++;
+      props.t9_bridge_ready="1";
+      props.t9_bridge_batch_capability="v1";
+      props.t9_bridge_options=response;
+      props.t9_bridge_selected="ni'ni";
+      props.t9_bridge_partial_prefix="h";
+      return true;
+    }
+  });
+  assert.equal(engine.probeT9Bridge(),true);
+  assert.equal(props.t9_bridge_options_format,"v1");
+  for (const raw of ["v1|ha;hao|ni'ni|h|end","ha;hao","v1|ha;hao|ni'ni|h|en"]) {
+    response=raw;
+    reads.length=0;
+    probes=0;
+    const state=engine.queryT9PinyinState();
+    const constraints=state.constraints ?? engine.readT9Constraints();
+    assert.deepEqual(Array.from(state.options),["ha","hao"]);
+    assert.deepEqual(Array.from(constraints.selected),["ni","ni"]);
+    assert.equal(constraints.partial,"h");
+    assert.equal(engine.supportsT9ConstraintUndo(),true);
+    assert.equal(probes,1);
+    assert.deepEqual(reads,raw.endsWith("|end") ? ["t9_bridge_options"] :
+      ["t9_bridge_options","t9_bridge_selected","t9_bridge_partial_prefix"]);
+  }
+});
+
 test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   const source = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
   const start = source.indexOf("  function publish(snapshot:");
@@ -899,10 +971,12 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /engineAsciiBefore = engine && t9Layout \? engine\.asciiMode : undefined/);
   assert.match(publish, /const t9Active = Boolean\(t9Layout && engine && !hostAsciiRef\.current &&\s*!engineAsciiBefore && engine\.isT9BridgeTargetSchema\(\)\);/);
   assert.equal((publish.match(/engine\.isT9BridgeTargetSchema\(\)/g) || []).length, 1);
-  assert.match(publish, /const t9Options = needsProbe && engine \? engine\.queryT9PinyinOptions\(\) : \[\];/);
+  assert.match(publish, /const t9State = needsProbe && engine \? engine\.queryT9PinyinState\(\) : null;/);
+  assert.match(publish, /t9State\?\.constraints \?\? engine\.readT9Constraints\(\)/);
+  assert.match(publish, /needsProbe && engine \? engine\.peek\(\)\.context : snapshot\.context/);
   assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAsciiBefore \?\? engine\.asciiMode\);/);
   // Idle-to-idle publishes skip store/host work entirely.
-  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current && candidateActionCountRef\.current === 0 &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
+  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
 
 test("keyboard metrics cache reuses geometry and invalidates on width/layout/skin changes", () => {
@@ -2087,7 +2161,7 @@ test("normal mixed ASCII editing leaves native candidates untouched and preserve
   assert.equal(peeks, 3);
 });
 
-test("actual root publish notifies key-surface state only on composition, gesture-count or mode transitions", () => {
+test("actual root publishes composition via the store and only updates root state on mode transitions", () => {
   const src = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
   const take = (from, to) => src.slice(src.indexOf(from),src.indexOf(to,src.indexOf(from)));
   const body = take("  function publish(snapshot:", "\n  function dispatch(");
@@ -2112,7 +2186,8 @@ test("actual root publish notifies key-surface state only on composition, gestur
     touchDiagnosticsRef:{current:null}, expandedDirtyRef:{current:false},
     rimeAsciiModeRef:{current:false}, hostAsciiRef:{current:false},
     lastT9ActiveRef:{current:false}, markedTextActiveRef:{current:false},
-    compositionActiveRef:{current:false}, candidateActionCountRef:{current:0}, candidateExpanded:false,
+    compositionActiveRef:{current:false}, candidateExpanded:false,
+    appliedHostKindRef:{current:"normal"}, hostTraitsRef:{current:{kind:"normal"}},
     candidateStore, t9PinyinStore, currentPageEntries, applyRimeHostText,
     displayedPreeditCursor:(_s,cursor)=>cursor,
     CustomKeyboard:{setMarkedText(t){host.push(t); order.push("host")},unmarkText(){host.push("unmark")}},
@@ -2129,12 +2204,16 @@ test("actual root publish notifies key-surface state only on composition, gestur
       candidates:[0,1,2,3,4].map(j=>({text:"candidate-"+i+"-"+j})), highlightedIndex:0
     }},commit:null});
   }
-  assert.deepEqual(calls,[["composition",true],["count",3]]);
+  assert.deepEqual(calls,[], "composition and threshold changes stay off the root");
+  assert.equal(candidateStore.getSnapshot().compositionActive,true);
+  assert.equal(scope.compositionActiveRef.current,true);
   assert.equal(candidateChanges,6,"candidate bar still updates for each changed candidate list");
   assert.equal(host.length,6,"marked text still reaches host for each key");
   assert.deepEqual(order,Array.from({length:6},()=>["host","candidates","mode"]).flat(),"host always precedes candidate repaint");
   scope.publishTest({context:null,commit:"你"});
-  assert.deepEqual(calls,[["composition",true],["count",3],["composition",false],["count",0]]);
+  assert.deepEqual(calls,[]);
+  assert.equal(candidateStore.getSnapshot().compositionActive,false);
+  assert.equal(scope.compositionActiveRef.current,false);
   assert.deepEqual(host.slice(-2),["你","unmark"]);
   engine.asciiMode=true;
   scope.publishTest({context:null,commit:null});

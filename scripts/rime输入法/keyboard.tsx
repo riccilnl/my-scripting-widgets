@@ -36,7 +36,7 @@ import { InputController } from "./core/input/InputController";
 import { RimeEngine, type RimeSnapshot } from "./core/rime/RimeEngine";
 import { currentPageEntries, type CandidateEntry } from "./core/rime/CandidateView";
 import { CandidateBarSubscriber } from "./keyboard/components/CandidateBarSubscriber";
-import { CandidateViewStore, highlightedOriginalIndex } from "./keyboard/runtime/CandidateViewStore";
+import { CandidateViewStore, highlightedOriginalIndex, type CandidateViewSnapshot } from "./keyboard/runtime/CandidateViewStore";
 import { AuxiliarySurfaceHost, type AuxiliarySurfaceId } from "./keyboard/components/AuxiliarySurfaceHost";
 import { ExpandedCandidatePanel } from "./keyboard/components/ExpandedCandidatePanel";
 import { KeyView } from "./keyboard/components/KeyView";
@@ -54,10 +54,10 @@ import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
 import { executeHostCommand, isHostCommand } from "./keyboard/toolbar/hostCommand";
 import { KeyboardEditController } from "./keyboard/edit/EditController";
 import { toolbarItemsForIds } from "./keyboard/toolbar/toolCatalog";
-import { resolveBackspaceSwipeUp } from "./keyboard/actions/specialKeyActions";
+import { resolveBackspaceSwipeUp, spaceActionMap } from "./keyboard/actions/specialKeyActions";
 import {
-  SPACE_CANDIDATE_DRAG_STEP,
-  SPACE_CURSOR_DRAG_STEP
+  stepSizeForSpaceDragMode,
+  type SpaceDragMode
 } from "./keyboard/input/SpaceDragController";
 import {
   createKeyboardKeyCatalog,
@@ -94,6 +94,56 @@ function HostTraitsObserver(props: { onChange: (next: HostTraits) => void }) {
   const traits = projectHostTraits(CustomKeyboard.useTraits());
   useEffect(() => { props.onChange(traits); }, [traits.kind, traits.returnKeyType]);
   return <EmptyView />;
+}
+
+// Idle definitions keep the nine-key "0" swipe and the numeric space label.
+const idleSpace = { compositionActive: false, candidateCount: 0, t9: false };
+const qwertySpace = spaceKey("space", true, idleSpace);
+const numericSpace = spaceKey("numeric-space", false, idleSpace);
+const t9Space = spaceKey("t9-space", true, { ...idleSpace, t9: true });
+
+type CompositionKeyProps = Parameters<typeof KeyView>[0] & {
+  store: CandidateViewStore;
+  returnKeyType: string;
+  nineKey?: boolean;
+  onSpaceDrag?: (steps: number, mode: SpaceDragMode) => void;
+};
+
+// Return only tracks the composition boundary. Space also needs the
+// 0/1/2/3+ action thresholds. Idle and composing with no candidates differ.
+function CompositionKey({ store, returnKeyType, nineKey, onSpaceDrag, ...props }: CompositionKeyProps) {
+  const space = props.definition.semantic.kind === "space";
+  function project(view: CandidateViewSnapshot) {
+    if (!view.compositionActive) return -1;
+    return space ? Math.min(3, view.candidates.length) : 0;
+  }
+  const [count, setCount] = useState(() => project(store.getSnapshot()));
+  useEffect(() => {
+    let previous = count;
+    function update(view: CandidateViewSnapshot) {
+      const next = project(view);
+      if (next === previous) return;
+      previous = next;
+      setCount(next);
+    }
+    const unsubscribe = store.subscribe(update);
+    update(store.getSnapshot());
+    return unsubscribe;
+  }, [store, space]);
+
+  const active = count >= 0;
+  if (!space || !onSpaceDrag) {
+    return <KeyView {...props} definition={hostReturnKey(props.definition, returnKeyType, active)} />;
+  }
+  const mode: SpaceDragMode = count > 0 ? "candidate" : "cursor";
+  const definition = active ? {
+    ...props.definition,
+    actions: spaceActionMap({ compositionActive: true, candidateCount: count, t9: nineKey === true })
+  } : props.definition;
+  return <KeyView {...props} definition={definition} horizontalDrag={{
+    stepSize: stepSizeForSpaceDragMode(mode),
+    onSteps: (steps) => dispatchKeyboardAction(() => onSpaceDrag(steps, mode))
+  }} />;
 }
 
 function KeyboardRoot(props: {
@@ -170,9 +220,6 @@ function KeyboardRoot(props: {
   // Diagnostic-only timestamp for the first Rime-bound tap before setup ends.
   const firstInputBeforeReadyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  // Only root-level space-gesture thresholds 0, 1, 2, 3+ need a rerender.
-  // Candidate texts and highlight are published to the separate candidate bar.
-  const [candidateActionCount, setCandidateActionCount] = useState(0);
   const [hostTraits, setHostTraits] = useState(() => projectHostTraits(CustomKeyboard.traits));
   const hostTraitsRef = useRef(hostTraits);
   function syncHostTraits(next: HostTraits) {
@@ -203,11 +250,9 @@ function KeyboardRoot(props: {
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
-  const [compositionActive, setCompositionActive] = useState(false);
-  // Mirrors of the two publish-owned states, so an idle publish can prove
-  // there is nothing to update without trusting a render closure.
+  // Updated before host callbacks. The candidate store publishes UI state
+  // after the host write. Only subscribed keys need these updates.
   const compositionActiveRef = useRef(false);
-  const candidateActionCountRef = useRef(0);
   const [candidateExpanded, setCandidateExpanded] = useState(false);
   const [expandedCandidates, setExpandedCandidates] = useState<CandidateEntry[]>([]);
   const [expandedHasMore, setExpandedHasMore] = useState(false);
@@ -216,13 +261,14 @@ function KeyboardRoot(props: {
   const expandedLoadLimitRef = useRef(EXPANDED_CANDIDATE_BATCH);
   const expandedLoadTriggerCountRef = useRef(-1);
 
-  useEffect(() => {
-    if (appliedHostKindRef.current === hostKind || compositionActive || engineRef.current?.hasComposition()) return;
-    appliedHostKindRef.current = hostKind;
-    const nextAscii = hostKind === "ascii";
+  function applyPendingHostKind() {
+    const kind = hostTraitsRef.current.kind;
+    if (appliedHostKindRef.current === kind || compositionActiveRef.current || engineRef.current?.hasComposition()) return;
+    appliedHostKindRef.current = kind;
+    const nextAscii = kind === "ascii";
     hostAsciiRef.current = nextAscii;
     setHostAscii(nextAscii);
-    setSurfaceLayer(hostKind === "numeric" ? "numeric" : "main");
+    setSurfaceLayer(kind === "numeric" ? "numeric" : "main");
     setAuxiliarySurface(null);
     resetExpandedCandidates();
     shiftedRef.current = false;
@@ -230,7 +276,8 @@ function KeyboardRoot(props: {
     lastShiftTapRef.current = 0;
     setShifted(false);
     setCapsLocked(false);
-  }, [hostKind, compositionActive]);
+  }
+  useEffect(() => { applyPendingHostKind(); }, [hostKind]);
 
   const syncRef = useRef<ReturnType<typeof createLayoutSync> | null>(null);
   if (!syncRef.current) {
@@ -294,9 +341,8 @@ function KeyboardRoot(props: {
       setSurfaceLayer(appliedHostKindRef.current === "numeric" ? "numeric" : "main");
       setAuxiliarySurface(null);
       resetExpandedCandidates();
-      candidateActionCountRef.current = 0;
-      setCandidateActionCount(0);
-      candidateStore.publish([], 0);
+      compositionActiveRef.current = false;
+      candidateStore.publish([], 0, false);
       t9PinyinStore.publish({
         options: [], selected: [], partial: "", compositionActive: false,
         canUndo: false, revision: candidateStore.getSnapshot().revision
@@ -402,7 +448,8 @@ function KeyboardRoot(props: {
     const needsProbe = Boolean(finalStep && t9Active && engine &&
       (!lastT9ActiveRef.current || snapshot.context?.preedit || t9PinyinStore.getSnapshot().compositionActive));
     if (finalStep) lastT9ActiveRef.current = t9Active;
-    const t9Options = needsProbe && engine ? engine.queryT9PinyinOptions() : [];
+    const t9State = needsProbe && engine ? engine.queryT9PinyinState() : null;
+    const t9Options = t9State?.options ?? [];
     const context = needsProbe && engine ? engine.peek().context : snapshot.context;
     snapshot = { context, commit: snapshot.commit };
     const nextPreedit = context?.preedit ?? "";
@@ -412,13 +459,11 @@ function KeyboardRoot(props: {
     // sets would all be no-ops; skip them and only sync ascii mode.
     const idleNoop = Boolean(finalStep && !snapshot.commit && !nextPreedit &&
       !markedTextActiveRef.current && !candidateExpanded &&
-      !compositionActiveRef.current && candidateActionCountRef.current === 0 &&
+      !compositionActiveRef.current &&
       candidateStore.getSnapshot().candidates.length === 0 &&
       !t9PinyinStore.getSnapshot().compositionActive);
     const nextCompositionActive = Boolean(nextPreedit);
-    const compositionChanged = finalStep && !idleNoop &&
-      compositionActiveRef.current !== nextCompositionActive;
-    if (compositionChanged) compositionActiveRef.current = nextCompositionActive;
+    if (finalStep) compositionActiveRef.current = nextCompositionActive;
     // Preserve Rime's final snapshot while delivering marked text before
     // candidate/root UI work. Host callbacks consult the composition ref above.
     try {
@@ -452,22 +497,19 @@ function KeyboardRoot(props: {
       if (finalStep && !idleNoop) {
         const diagnostics = touchDiagnosticsRef.current;
         const uiStarted = diagnostics ? t9ProbeNow() : 0;
-        if (compositionChanged) setCompositionActive(nextCompositionActive);
         const nextCandidates = currentPageEntries(context);
-        candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0));
-        const nextCandidateActionCount = Math.min(3, nextCandidates.length);
-        if (candidateActionCountRef.current !== nextCandidateActionCount) {
-          candidateActionCountRef.current = nextCandidateActionCount;
-          setCandidateActionCount(nextCandidateActionCount);
-        }
+        candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0), nextCompositionActive);
 
         if (t9Layout || t9PinyinStore.getSnapshot().compositionActive) {
           const active = Boolean(t9Active && nextPreedit);
-          const constraints = active && engine ? engine.readT9Constraints() : { selected: [], partial: "" };
+          const constraints = active && engine
+            ? t9State?.constraints ?? engine.readT9Constraints()
+            : { selected: [], partial: "" };
           t9PinyinStore.publish({
             options: active ? t9Options : [],
             ...constraints,
             compositionActive: active,
+            // A verified F27 capability is already cached by probeT9Bridge.
             canUndo: Boolean(active && engine?.supportsT9ConstraintUndo()),
             revision: candidateStore.getSnapshot().revision
           });
@@ -475,6 +517,10 @@ function KeyboardRoot(props: {
 
         if (!nextPreedit || candidateExpanded || expandedDirtyRef.current) resetExpandedCandidates();
         if (diagnostics) diagnostics.recordStage("candidateUI", t9ProbeNow() - uiStarted);
+      }
+      // Flush a deferred focus change even when a new session opens idle.
+      if (finalStep && !nextPreedit && appliedHostKindRef.current !== hostTraitsRef.current.kind) {
+        applyPendingHostKind();
       }
     }
     if (finalStep && engine) syncAsciiMode(engineAsciiBefore ?? engine.asciiMode);
@@ -577,7 +623,7 @@ function KeyboardRoot(props: {
       lastShiftTapAt: lastShiftTapRef.current,
       forceAscii: hostAsciiRef.current,
       idleAsciiView: asciiMode && !markedTextActiveRef.current &&
-        !compositionActiveRef.current && !candidateExpanded && candidateActionCountRef.current === 0 &&
+        !compositionActiveRef.current && !candidateExpanded &&
         !candidateStore.getSnapshot().candidates.length && !t9PinyinStore.getSnapshot().compositionActive
     });
     if (diagnostics) diagnostics.recordStage("rimeDispatch", t9ProbeNow() - rimeStarted);
@@ -825,44 +871,27 @@ function KeyboardRoot(props: {
     metrics: KeyboardMetrics,
     hit?: Partial<HorizontalHitFrame & VerticalHitFrame>
   ) {
-    return (
-      <KeyView
-        key={definition.id}
-        definition={hostReturnKey(definition, hostTraits.returnKeyType, compositionActive)}
-        preferences={keyFacePreferences}
-        actionHints={keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined}
-        skin={skin}
-        colors={colors}
-        width={width}
-        height={metrics.keyHeight}
-        touchWidth={hit?.touchWidth}
-        touchHeight={hit?.touchHeight}
-        visualOffsetX={hit?.visualOffsetX}
-        visualOffsetY={hit?.visualOffsetY}
-        shifted={shifted}
-        capsLocked={capsLocked}
-        asciiMode={asciiMode}
-        horizontalDrag={definition.semantic.kind === "space"
-          ? {
-            stepSize: compositionActive && candidateActionCount > 0
-              ? SPACE_CANDIDATE_DRAG_STEP
-              : SPACE_CURSOR_DRAG_STEP,
-            onSteps: (steps: number) => dispatchKeyboardAction(() => moveSpaceDrag(steps,
-              compositionActive && candidateActionCount > 0 ? "candidate" : "cursor"))
-          }
-          : undefined}
-        repeatBackspace={definition.actions.tap.type === "backspace"}
-        keyPopupEnabled={keyPopupEnabled}
-        onTouchStart={physicalTouchFeedback}
-        onNativeTiming={inputDiagnosticsEnabled
-          ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing)
-          : undefined}
-        onNativePhase={inputDiagnosticsEnabled
-          ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase)
-          : undefined}
-        onCommand={executeKeyCommand}
-      />
-    );
+    const keyProps: Parameters<typeof KeyView>[0] = {
+      definition,
+      preferences: keyFacePreferences,
+      actionHints: keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined,
+      skin, colors, width, height: metrics.keyHeight,
+      touchWidth: hit?.touchWidth, touchHeight: hit?.touchHeight,
+      visualOffsetX: hit?.visualOffsetX, visualOffsetY: hit?.visualOffsetY,
+      shifted, capsLocked, asciiMode,
+      repeatBackspace: definition.actions.tap.type === "backspace",
+      keyPopupEnabled,
+      onTouchStart: physicalTouchFeedback,
+      onNativeTiming: inputDiagnosticsEnabled ? (timing) => touchDiagnosticsRef.current?.recordTouch(timing) : undefined,
+      onNativePhase: inputDiagnosticsEnabled ? (phase) => touchDiagnosticsRef.current?.setNativePhase(phase) : undefined,
+      onCommand: executeKeyCommand
+    };
+    if (definition.semantic.kind === "space" || definition.actions.tap.type === "return") {
+      return <CompositionKey key={definition.id} {...keyProps} store={candidateStore}
+        returnKeyType={hostTraits.returnKeyType} onSpaceDrag={moveSpaceDrag}
+        nineKey={effectiveLayout === "t9" && surfaceLayer === "main"} />;
+    }
+    return <KeyView key={definition.id} {...keyProps} />;
   }
 
   function renderPartitionedKey(
@@ -907,7 +936,7 @@ function KeyboardRoot(props: {
     const bottomDefinitions: KeyDefinition[] = [
       keyCatalog.qwerty.numbers,
       keyCatalog.qwerty.comma,
-      spaceKey("space", true, { compositionActive, candidateCount: candidateActionCount, t9: false }),
+      qwertySpace,
       keyCatalog.qwerty.mode,
       keyCatalog.qwerty.enter
     ];
@@ -985,7 +1014,7 @@ function KeyboardRoot(props: {
     const bottomDefinitions: KeyDefinition[] = [
       keyCatalog.t9.symbols,
       keyCatalog.t9.numeric,
-      spaceKey("t9-space", true, { compositionActive, candidateCount: candidateActionCount, t9: true }),
+      t9Space,
       keyCatalog.t9.mode
     ];
     const bottomWidths = [
@@ -1053,8 +1082,10 @@ function KeyboardRoot(props: {
             rowTouches[1]
           )}
           <ZStack frame={{ width: metrics.t9.rightWidth, height: enterTouchHeight, alignment: "topLeading" as any }}>
-            <KeyView
-              definition={hostReturnKey(keyCatalog.t9.enter, hostTraits.returnKeyType, compositionActive)}
+            <CompositionKey
+              store={candidateStore}
+              returnKeyType={hostTraits.returnKeyType}
+              definition={keyCatalog.t9.enter}
               preferences={keyFacePreferences}
               skin={skin}
               colors={colors}
@@ -1138,7 +1169,7 @@ function KeyboardRoot(props: {
             {[
               keyCatalog.numeric.abc,
               keyCatalog.numeric.zero,
-              spaceKey("numeric-space", false, { compositionActive, candidateCount: candidateActionCount, t9: false })
+              numericSpace
             ].map((definition, index) =>
               renderKey(definition, metrics.numeric.keyWidth, metrics, {
                 ...horizontalHitFrame(index, 3, metrics.numeric.keyWidth, metrics.keySpacing),
@@ -1303,7 +1334,6 @@ function KeyboardRoot(props: {
               <CandidateBarSubscriber
                   store={candidateStore}
                   showToolbar={showToolbar}
-                  compositionActive={compositionActive}
                   ready={ready}
                   error={error}
                   skin={skin}

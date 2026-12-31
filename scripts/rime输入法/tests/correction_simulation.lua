@@ -206,6 +206,19 @@ local prefix_scores=upvalue(mod._phrase_correct,"prefix_scores")
 local suffix_scores=upvalue(mod._phrase_correct,"suffix_scores")
 local edited_score=upvalue(mod._phrase_correct,"edited_score")
 local omitted=upvalue(mod._phrase_correct,"each_omitted_key")
+-- Check extensions, deletion, replacement and a separate scoring caller.
+-- Reuse the same lexical prefix only for the active, advancing spelling.
+mod._decode("a")
+for _,s in ipairs({"wo","wome","women","womeny","womenyiqi","women","woemn","woemnqu","womenqu"}) do
+  local current = prefix_scores(s)
+  local separate = prefix_scores("zhongguo", {})
+  check(separate ~= current, "independent scoring must not alias the active prefix")
+  for j=1,#s do
+    local expected = mod._decode(s:sub(1,j))
+    check(current[j] == expected or (current[j] and expected and math.abs(current[j]-expected)<1e-8),
+      "cached prefix must equal a fresh decode at each endpoint")
+  end
+end
 local letters="abcdefghijklmnopqrstuvwxyz"
 -- Include valid, invalid and long pinyin strings, and edits at every
 -- boundary, including a transposition between two dictionary tokens.

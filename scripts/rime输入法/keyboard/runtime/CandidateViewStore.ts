@@ -1,6 +1,7 @@
 import type { CandidateEntry } from "../../core/rime/CandidateView";
 
 export type CandidateViewSnapshot = {
+  compositionActive: boolean;
   candidates: CandidateEntry[];
   highlightedIndex: number;
   revision: number;
@@ -11,6 +12,7 @@ export function highlightedOriginalIndex(view: CandidateViewSnapshot): number {
 }
 
 const EMPTY_SNAPSHOT: CandidateViewSnapshot = {
+  compositionActive: false,
   candidates: [],
   highlightedIndex: 0,
   revision: 0
@@ -23,7 +25,7 @@ function sameDisplayedCandidates(left: readonly CandidateEntry[], right: readonl
   );
 }
 
-/** Candidate-only state, never persists input or owns the Rime Session. */
+/** One atomic projection for the header and composition-dependent keys. */
 export class CandidateViewStore {
   private current: CandidateViewSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<(snapshot: CandidateViewSnapshot) => void>();
@@ -33,15 +35,17 @@ export class CandidateViewStore {
     return this.current;
   }
 
-  publish(candidates: CandidateEntry[], highlightedIndex: number): boolean {
+  publish(candidates: CandidateEntry[], highlightedIndex: number, compositionActive = candidates.length > 0): boolean {
     if (this.disposed) return false;
     const previous = this.current;
     const sameCandidates = sameDisplayedCandidates(previous.candidates, candidates);
     const index = Math.max(0, highlightedIndex);
     // Nothing the bar displays changed: keep the snapshot and revision so
     // subscribers do not repaint and in-flight taps stay valid.
-    if (sameCandidates && index === previous.highlightedIndex) return false;
+    if (sameCandidates && index === previous.highlightedIndex &&
+        compositionActive === previous.compositionActive) return false;
     const snapshot = {
+      compositionActive,
       candidates: sameCandidates ? previous.candidates : candidates,
       highlightedIndex: index,
       revision: previous.revision + 1

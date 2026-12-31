@@ -27,6 +27,7 @@ const T9_BRIDGE_BATCH_REQUEST = "t9_bridge_batch_request";
 const T9_BRIDGE_BATCH_RESULT = "t9_bridge_batch_result";
 const T9_BRIDGE_READY_PROPERTY = "t9_bridge_ready";
 const T9_BRIDGE_OPTIONS_PROPERTY = "t9_bridge_options";
+const T9_BRIDGE_OPTIONS_FORMAT = "t9_bridge_options_format";
 const T9_BRIDGE_SELECTION_REQUEST_PROPERTY = "t9_bridge_selection_request";
 const T9_BRIDGE_CANDIDATE_INDEX_PROPERTY = "t9_bridge_candidate_index";
 const T9_BRIDGE_TARGET_SCHEMA_ID = T9_SCHEMA_ID;
@@ -41,6 +42,28 @@ function parseBridgeOptions(value: string): string[] {
     result.push(label);
   }
   return result;
+}
+
+type T9PinyinState = {
+  options: string[];
+  constraints: { selected: string[]; partial: string } | null;
+};
+
+function decodeT9PinyinState(raw: string): T9PinyinState {
+  // An older Lua bridge still publishes its original semicolon list.
+  if (!raw.includes("|")) return { options: parseBridgeOptions(raw), constraints: null };
+  const fields = raw.split("|");
+  if (fields[0] !== "v1" || fields.length < 3) return { options: [], constraints: null };
+  const options = parseBridgeOptions(fields[1]);
+  // Never treat a truncated selection as confirmed. The old properties are
+  // still available without issuing a second F23 or draining a commit.
+  if (fields.length !== 5 || fields[4] !== "end" ||
+      !/^(?:[a-z]+(?:'[a-z]+)*)?$/.test(fields[2]) || !/^[a-z]*$/.test(fields[3])) {
+    return { options, constraints: null };
+  }
+  return { options, constraints: {
+    selected: fields[2] ? fields[2].split("'") : [], partial: fields[3]
+  } };
 }
 
 function decodeBatchRows(raw: string, start: number, limit: number): IndexedRimeCandidate[] {
@@ -371,6 +394,9 @@ export class RimeEngine {
     try {
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
       this.session.setProperty(T9_BRIDGE_BATCH_CAPABILITY, "");
+      // Optional. Legacy bridges ignore this request, and their responses
+      // are recognized by content even if a schema has already been probed.
+      try { this.session.setProperty(T9_BRIDGE_OPTIONS_FORMAT, "v1"); } catch {}
       const consumed = Boolean(this.mutateKey(T9_BRIDGE_PROBE_KEY));
       const ready = this.session.getProperty(T9_BRIDGE_READY_PROPERTY) === "1";
       this.session.setProperty(T9_BRIDGE_READY_PROPERTY, "");
@@ -388,44 +414,40 @@ export class RimeEngine {
   }
 
   queryT9PinyinOptions(): string[] {
-    if (!this.isT9BridgeTargetSchema()) return [];
+    return this.queryT9PinyinState()?.options ?? [];
+  }
+
+  queryT9PinyinState(): T9PinyinState | null {
+    if (!this.isT9BridgeTargetSchema()) return null;
     const observer = this.t9ProbeObserver;
-    if (!observer) {
-      try {
-        if (!this.mutateKey(T9_BRIDGE_PROBE_KEY)) return [];
-        return parseBridgeOptions(
-          String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "")
-        );
-      } catch { return []; }
-    }
-    const started = t9ProbeNow();
+    const started = observer ? t9ProbeNow() : 0;
     let processed = started;
     let read = started;
-    let parsed = started;
-    let failed = false;
-    let options: string[] = [];
+    let result: T9PinyinState | null = null;
     try {
-      if (!this.mutateKey(T9_BRIDGE_PROBE_KEY)) throw new Error("T9 probe not consumed");
-      processed = t9ProbeNow();
+      const consumed = this.mutateKey(T9_BRIDGE_PROBE_KEY);
+      if (observer) read = processed = t9ProbeNow();
+      if (!consumed) return null;
       const raw = String(this.session.getProperty(T9_BRIDGE_OPTIONS_PROPERTY) ?? "");
-      read = t9ProbeNow();
-      options = parseBridgeOptions(raw);
+      if (observer) read = t9ProbeNow();
+      result = decodeT9PinyinState(raw);
+      return result;
     } catch {
-      failed = true;
+      return null;
     } finally {
-      parsed = t9ProbeNow();
-      // Diagnostic callbacks must never change input results.
-      try {
-        observer({
-          processMs: processed - started,
-          propertyMs: read - processed,
-          parseMs: parsed - read,
-          totalMs: parsed - started,
-          failed
-        });
-      } catch {}
+      if (observer) {
+        const parsed = t9ProbeNow();
+        try {
+          observer({
+            processMs: processed - started,
+            propertyMs: read - processed,
+            parseMs: parsed - read,
+            totalMs: parsed - started,
+            failed: result === null
+          });
+        } catch {}
+      }
     }
-    return options;
   }
 
   readT9Constraints(): { selected: string[]; partial: string } {
