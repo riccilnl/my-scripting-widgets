@@ -356,7 +356,7 @@ function KeyboardRoot(props: {
       setAuxiliarySurface(null);
       resetExpandedCandidates();
       compositionActiveRef.current = false;
-      candidateStore.publish([], 0, false);
+      candidateStore.publish([], 0, false, true);
       t9PinyinStore.publish({
         options: [], selected: [], partial: "", compositionActive: false,
         canUndo: false, revision: candidateStore.getSnapshot().revision
@@ -528,7 +528,23 @@ function KeyboardRoot(props: {
             }
           }
         }
-        candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0), nextCompositionActive);
+        // Native predictors normally provide a single short page. If a
+        // customized schema returns additional pages, keep them accessible
+        // in the one horizontal strip rather than requiring expansion.
+        if (!t9Layout && !nextPreedit && !hostAsciiRef.current && engine &&
+            (committedText || !candidateStore.idleSuggestionsDismissed) &&
+            nextCandidates.length && context?.menu?.isLastPage === false && !context.menu.pageNo) {
+          const batch = engine.collectCandidateBatch(Number.MAX_SAFE_INTEGER);
+          const restored = currentPageEntries(engine.peek().context);
+          const firstPageMatches = (items: readonly CandidateEntry[]) =>
+            nextCandidates.every((entry, index) => entry.originalIndex === items[index]?.originalIndex &&
+              entry.candidate.text === items[index]?.candidate.text);
+          if (restored.length === nextCandidates.length && firstPageMatches(restored) && firstPageMatches(batch.items)) {
+            nextCandidates = batch.items;
+          }
+        }
+        candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0),
+          nextCompositionActive, !t9Layout && Boolean(committedText));
 
         if (t9Layout || t9PinyinStore.getSnapshot().compositionActive) {
           const active = Boolean(t9Active && nextPreedit);
@@ -825,6 +841,24 @@ function KeyboardRoot(props: {
     });
   }
 
+  function dismissPostCommitSuggestions(revision: number) {
+    dispatchKeyboardAction(() => {
+      const engine = engineRef.current;
+      const view = candidateStore.getSnapshot();
+      if (selection.chineseLayout !== "qwerty" || hostAsciiRef.current ||
+          view.revision !== revision || view.compositionActive || !view.candidates.length ||
+          !engine || engine.asciiMode || engine.hasComposition()) return;
+      if (!candidateStore.dismissIdleSuggestions(revision)) return;
+      resetExpandedCandidates();
+      // Only native entries have a live Rime panel. The existing cancellation
+      // API clears it without committing text or changing prediction options.
+      // If it stays idle and still reports old entries, the store suppresses
+      // them until a genuinely new commit or composition.
+      if (view.candidates.some(item => item.originalIndex >= 0)) engine.clearComposition();
+      playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
+    });
+  }
+
   function selectT9Pinyin(option: string) {
     const engine = engineRef.current;
     if (!engine || hostAsciiRef.current || engine.asciiMode || !engine.isT9BridgeTargetSchema()) return;
@@ -846,13 +880,7 @@ function KeyboardRoot(props: {
     const engine = engineRef.current;
     if (!engine) return false;
     const view = candidateStore.getSnapshot();
-    if (view.candidates[view.candidates.length - 1]?.continuationAfter) {
-      expandedDirtyRef.current = true;
-      setExpandedRevision(view.revision);
-      setExpandedCandidates(view.candidates);
-      setExpandedHasMore(false);
-      return true;
-    }
+    if (selection.chineseLayout === "qwerty" && !hostAsciiRef.current && !engine.asciiMode && !view.compositionActive) return false;
     const batch = engine.collectCandidateBatch(EXPANDED_CANDIDATE_BATCH);
     if (!candidateMenuStillMatches(engine)) {
       resetExpandedCandidates();
@@ -1414,6 +1442,8 @@ function KeyboardRoot(props: {
                   height={metrics.candidateHeight}
                   expanded={candidateExpanded}
                   onSelect={selectCandidate}
+                  allowPostCommitClose={selection.chineseLayout === "qwerty" && !asciiMode}
+                  onDismissSuggestions={dismissPostCommitSuggestions}
                   onToggleExpanded={toggleCandidateExpanded}
                   onDismissKeyboard={dismissKeyboard}
                   onCommand={executeKeyCommand}

@@ -31,19 +31,38 @@ export class CandidateViewStore {
   private current: CandidateViewSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<(snapshot: CandidateViewSnapshot) => void>();
   private disposed = false;
+  private dismissedIdleSuggestions = false;
 
   getSnapshot(): CandidateViewSnapshot {
     return this.current;
   }
 
-  publish(candidates: CandidateEntry[], highlightedIndex: number, compositionActive = candidates.length > 0): boolean {
+  get idleSuggestionsDismissed(): boolean { return this.dismissedIdleSuggestions; }
+
+  dismissIdleSuggestions(revision: number): boolean {
+    const view = this.current;
+    if (this.disposed || revision !== view.revision || view.compositionActive || !view.candidates.length) return false;
+    this.dismissedIdleSuggestions = true;
+    return this.publish([], 0, false);
+  }
+
+  publish(candidates: CandidateEntry[], highlightedIndex: number,
+    compositionActive = candidates.length > 0, freshCommit = false): boolean {
     if (this.disposed) return false;
+    if (compositionActive || freshCommit) this.dismissedIdleSuggestions = false;
+    else if (this.dismissedIdleSuggestions) {
+      candidates = [];
+      highlightedIndex = 0;
+    }
     const previous = this.current;
     const sameCandidates = sameDisplayedCandidates(previous.candidates, candidates);
     const index = Math.max(0, highlightedIndex);
     // Nothing the bar displays changed: keep the snapshot and revision so
     // subscribers do not repaint and in-flight taps stay valid.
-    if (sameCandidates && index === previous.highlightedIndex &&
+    // The same predicted words after a different commit are a new menu:
+    // an older queued close/tap must not act on this later commit.
+    if (!(freshCommit && !compositionActive && candidates.length > 0) &&
+        sameCandidates && index === previous.highlightedIndex &&
         compositionActive === previous.compositionActive) return false;
     const snapshot = {
       compositionActive,

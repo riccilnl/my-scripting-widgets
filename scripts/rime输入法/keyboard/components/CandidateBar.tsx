@@ -32,6 +32,8 @@ type Props = {
   height: number;
   onSelect: (originalIndex: number, revision: number) => void;
   revision: number;
+  allowPostCommitClose: boolean;
+  onDismissSuggestions: (revision: number) => void;
   onToggleExpanded: () => void;
   onDismissKeyboard: () => void;
   onCommand: (command: KeyboardCommand) => void;
@@ -54,6 +56,8 @@ export function CandidateBar(props: Props) {
   const edgeHitSurface = "rgba(0,0,0,0.001)";
   const contentWidth = Math.max(0, props.width - horizontalInset * 2);
   const hasCandidates = props.candidates.length > 0;
+  const postCommitMode = props.allowPostCommitClose && !props.compositionActive && hasCandidates;
+  const visibleCandidates = postCommitMode ? props.candidates : props.candidates.slice(0, 12);
   const headerMode = resolveKeyboardHeaderMode({
     ready: props.ready,
     error: props.error,
@@ -61,7 +65,9 @@ export function CandidateBar(props: Props) {
     candidateCount: props.candidates.length
   });
   const toolbarMode = headerMode === "toolbar" && props.showToolbar;
-  const rightButtonImage = hasCandidates
+  const rightButtonImage = postCommitMode
+    ? "xmark.circle"
+    : hasCandidates
     ? props.expanded
       ? "chevron.up.circle"
       : "chevron.down.circle"
@@ -108,7 +114,7 @@ export function CandidateBar(props: Props) {
         candidateScrollTimerRef.current = null;
       }
     };
-  }, [highlightedKey, props.highlightedIndex, centerWidth, props.height]);
+  }, [highlightedKey, props.highlightedIndex, centerWidth, props.height, postCommitMode ? props.revision : 0]);
 
   return (
     <HStack spacing={0} frame={{ width: props.width, height: props.height }}>
@@ -154,6 +160,7 @@ export function CandidateBar(props: Props) {
                     scrollEdgeEffectHidden={true}
                     axes="horizontal"
                     scrollIndicator="hidden"
+                    scrollDismissesKeyboard={postCommitMode ? "never" : undefined}
                     onScrollPhaseChange={(_, next) => {
                       userScrollingRef.current = next === "tracking" || next === "interacting" || next === "decelerating";
                       if (userScrollingRef.current) {
@@ -174,7 +181,7 @@ export function CandidateBar(props: Props) {
                       background={edgeHitSurface as any}
                       contentShape="rect"
                     >
-                      {props.candidates.slice(0, 12).map((entry, index) => {
+                      {visibleCandidates.map((entry, index) => {
                         const displayText = firstDisplayLine(entry.candidate.text);
                         const isSingleCharacter = Array.from(displayText).length === 1;
                         const minTouchWidth = isSingleCharacter
@@ -247,7 +254,7 @@ export function CandidateBar(props: Props) {
           foregroundStyle={props.colors.foreground as any}
           background={edgeHitSurface as any}
           contentShape="rect"
-          onTapGesture={() => hasCandidates ? props.onToggleExpanded() : props.onDismissKeyboard()}
+          onTapGesture={() => postCommitMode ? props.onDismissSuggestions(props.revision) : hasCandidates ? props.onToggleExpanded() : props.onDismissKeyboard()}
         >
           <Image
             systemName={rightButtonImage}

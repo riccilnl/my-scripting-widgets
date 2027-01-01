@@ -2717,14 +2717,14 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
     expandedDirtyRef:{current:false},setExpandedCandidates:v=>ui.expanded=v,setExpandedRevision:v=>ui.revision=v,
     setExpandedHasMore:v=>ui.more=v,dispatchKeyboardAction:fn=>fn(),playKeyboardHaptic(){},
     feedbackRef:{current:{}},resetExpandedCandidates(){},syncAsciiMode(){} });
-  vm.runInContext(stripTypeScriptTypes(body+"\nglobalThis.api={publish,selectCandidate,openExpandedCandidates}",{mode:"transform"}),scope);
-  const {publish,selectCandidate,openExpandedCandidates}=scope.api;
+  vm.runInContext(stripTypeScriptTypes(body+"\nglobalThis.api={publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions}",{mode:"transform"}),scope);
+  const {publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions}=scope.api;
   const items=()=>Array.from(store.getSnapshot().candidates,x=>x.candidate.text);
   publish({context:null,commit:"今天天气"});
   assert.equal(text,"今天天气");
   assert.deepEqual(items(),["很","不错","比","真","太"]); // longest matching corpus head, no rehearsal
   assert.equal(resolveKeyboardHeaderMode({ready:true,error:null,candidateCount:items().length,compositionActive:false}),"candidate");
-  assert.equal(openExpandedCandidates(),true);assert.equal(ui.expanded.length,5);assert.equal(ui.more,false);
+  assert.equal(openExpandedCandidates(),false,"post-commit menu is closed instead of expanded");
   const revision=store.getSnapshot().revision;
   selectCandidate(-2,revision);selectCandidate(-2,revision);
   assert.equal(text,"今天天气不错");assert.deepEqual(edit,["今天天气","不错"]);
@@ -2767,7 +2767,7 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   assert.equal(panel.menu.candidates.length,2);
   const mixed=store.getSnapshot();
   assert.deepEqual(Array.from(mixed.candidates,x=>x.originalIndex),[0,1,-2,-3,-4]);
-  assert.ok(openExpandedCandidates());assert.equal(ui.expanded.length,5);assert.equal(ui.more,false);
+  assert.equal(openExpandedCandidates(),false,"mixed post-commit menu also stays in the horizontal strip");
   selectCandidate(-2,mixed.revision);selectCandidate(-2,mixed.revision);
   assert.equal(cleared,1);assert.equal(text,"天气好");
   text="";publish({commit:"天气",context:panel});
@@ -2777,13 +2777,73 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   const nativePick=store.getSnapshot().revision;
   engine.selectCandidate=i=>{assert.equal(i,1);return {context:null,commit:"我的原生续词"}};
   selectCandidate(1,nativePick);assert.equal(text,"天气我的原生续词");assert.equal(cleared,1);
+  const later={originalIndex:2,candidate:{text:"第三页也能滚到"}};
   for(const menu of [{...panel.menu,isLastPage:false},{...panel.menu,pageNo:1}]) {
-    publish({commit:"天气",context:{preedit:"",menu}});
-    assert.deepEqual(items(),["预报","我的原生续词"]);
+    const ctx={preedit:"",menu};
+    engine.peek=()=>({context:ctx,commit:null});
+    engine.collectCandidateBatch=()=>({items:[...currentPageEntries(ctx),later],hasMore:false});
+    publish({commit:"天气",context:ctx});
+    assert.deepEqual(items(),menu.isLastPage===false?["预报","我的原生续词","第三页也能滚到"]:["预报","我的原生续词"]);
   }
+  // Through the real pager, cross eighteen native predictions (greater than
+  // the old twelve-item UI cap) without moving the native page/highlight.
+  const Pager=load("core/rime/RimeEngine.ts",["RimeEngine"],{
+    KEY_PAGE_DOWN:0xff56,KEY_PAGE_UP:0xff55,KEY_UP:0xff52,KEY_DOWN:0xff54,
+    KEY_ESCAPE:0xff1b,T9_SCHEMA_ID:"wanxiang_t9"}).RimeEngine;
+  const pagedFixture=createPagedRimeSession(18,5,0,2);
+  const pager=new Pager(pagedFixture.session);
+  engine.peek=()=>pager.peek();engine.collectCandidateBatch=limit=>pager.collectCandidateBatch(limit);
+  publish({commit:"天气",context:pager.peek().context});
+  assert.deepEqual(items(),Array.from({length:18},(_,i)=>"第"+i));
+  assert.deepEqual(pagedFixture.state(),{page:0,highlight:2});
+  assert.equal(store.getSnapshot().highlightedIndex,2);
+  engine.peek=()=>blank;
   text="";publish({commit:"天气",context:panel});
   engine.clearComposition=()=>({context:panel,commit:null});
   selectCandidate(-2,store.getSnapshot().revision);assert.equal(text,"天气");
+  // Actual root close callback is guarded by the candidate revision and FIFO.
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{KEY_ESCAPE:0xff1b,T9_SCHEMA_ID:"wanxiang_t9"});
+  let nativePanel=panel,escapeCalls=0,nativeClears=0;
+  const nativeEngine=new RimeEngine({get context(){return nativePanel},get commit(){throw Error("close must never drain a commit")},
+    clearComposition(){nativeClears++;nativePanel=null},processKey(key){assert.equal(key,0xff1b);escapeCalls++;return true}});
+  engine.clearComposition=()=>nativeEngine.clearComposition();
+  text="";publish({commit:"天气",context:panel});
+  let closeRevision=store.getSnapshot().revision;
+  dismissPostCommitSuggestions(closeRevision);
+  assert.equal(text,"天气");assert.equal(marked,"");
+  assert.equal(nativeClears,1);assert.equal(escapeCalls,1);assert.deepEqual(items(),[]);
+  assert.equal(resolveKeyboardHeaderMode({ready:true,error:null,compositionActive:false,candidateCount:items().length}),"toolbar");
+  publish({context:panel,commit:null});assert.deepEqual(items(),[],"even a stale native peek stays hidden");
+  selectCandidate(0,closeRevision);assert.equal(text,"天气","stale candidate tap cannot write");
+  publish({context:null,commit:"天气"});assert.ok(items().length>0);
+  closeRevision=store.getSnapshot().revision;
+  dismissPostCommitSuggestions(closeRevision);assert.equal(nativeClears,1,"offline-only dismissal must not touch native composition");
+  assert.equal(text,"天气天气");assert.deepEqual(items(),[]);
+  const closing=store.getSnapshot().revision;
+  text="其他输入框";publish({context:panel,commit:null});assert.equal(store.getSnapshot().revision,closing);
+  // Space, direct punctuation and continued input still use their ordinary path.
+  for(const [cmd,want] of [[{type:"space"}," "],[{type:"insertLiteral",text:"。"},"。"]]){
+    engine.peek=()=>({context:panel,commit:null});
+    const effect=ctrl.dispatch(cmd,state);assert.equal(effect.insertText,want);
+    publish(effect.snapshot);assert.deepEqual(items(),[]);
+  }
+  engine.peek=()=>blank;
+  publish(ctrl.dispatch({type:"character",text:"t"},state).snapshot);
+  assert.equal(marked,"t");assert.deepEqual(items(),["天"]);
+  dismissPostCommitSuggestions(store.getSnapshot().revision);assert.deepEqual(items(),["天"]);
+  publish({context:null,commit:"天气"});assert.ok(items().length>0);assert.equal(marked,"");
+  // A queued X pressed before a different (identical-looking) commit is harmless.
+  closeRevision=store.getSnapshot().revision;
+  publish({context:null,commit:"天气"});
+  const before=items();dismissPostCommitSuggestions(closeRevision);assert.deepEqual(items(),before);
+  // Pure native, mixed and offline menus all restore after their next commit.
+  const single={preedit:"",menu:{candidates:[{text:"原生唯一"}]}};
+  publish({context:single,commit:"天气"});assert.deepEqual(items(),["原生唯一"]);
+  scope.selection.chineseLayout="t9";const clearBefore=nativeClears;
+  dismissPostCommitSuggestions(store.getSnapshot().revision);assert.equal(nativeClears,clearBefore);assert.deepEqual(items(),["原生唯一"]);
+  scope.selection.chineseLayout="qwerty";nativePanel=single;
+  dismissPostCommitSuggestions(store.getSnapshot().revision);assert.equal(nativeClears,clearBefore+1);assert.deepEqual(items(),[]);
+  publish({context:single,commit:"天气"});assert.deepEqual(items(),["原生唯一"]);
   for(const ending of ["hello","中。","我\n","𠀀"]) assert.deepEqual(Array.from(postCommitEntries(ending)),[]);
   engine.allowsLitePostPrediction=false;publish({context:null,commit:"今天天气"});assert.deepEqual(items(),[]);
   engine.allowsLitePostPrediction=true;scope.hostAsciiRef.current=true;
@@ -3346,4 +3406,62 @@ test("26-key action hint symbols stay secondary to text without resizing nine-ke
   }
   assert.match(source,/<Image systemName=\{face.centerImage\} font=\{skin.visuals.iconSize\}/);
   assert.match(source,/font=\{face.centerFontSizeOverride \?\? typography.fontSize\}/);
+});
+
+test("closing idle predictions is revision-scoped and never persists a prediction preference",()=>{
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const store=new CandidateViewStore();
+  const menu=[{originalIndex:0,candidate:{text:"原生"}},{originalIndex:-1,continuationAfter:"天气",candidate:{text:"很好"}}];
+  store.publish(menu,0,false,true);
+  const r=store.getSnapshot().revision;
+  assert.ok(store.dismissIdleSuggestions(r));
+  const closed=store.getSnapshot().revision;
+  assert.ok(closed>r);
+  assert.equal(store.getSnapshot().candidates.length,0);
+  assert.equal(store.publish(menu,0,false),false,"passive old native prediction cannot reopen");
+  assert.ok(store.publish(menu,0,false,true),"new commit may show identical predictions again");
+  const newRevision=store.getSnapshot().revision;
+  assert.ok(newRevision>closed);
+  assert.equal(store.dismissIdleSuggestions(r),false,"stale X cannot close a newer commit");
+  assert.ok(store.publish(menu,0,false,true),"same-list consecutive commits must invalidate stale X");
+  assert.ok(store.getSnapshot().revision>newRevision);
+  store.publish(menu,0,true);
+  assert.equal(store.dismissIdleSuggestions(store.getSnapshot().revision),false,"active pinyin is not a prediction");
+  store.publish(menu,0,false,true);
+  assert.ok(store.dismissIdleSuggestions(store.getSnapshot().revision));
+  store.publish(menu,0,true);assert.equal(store.getSnapshot().candidates.length,2);
+  store.publish(menu,0,false,true);assert.equal(store.getSnapshot().candidates.length,2);
+});
+
+test("26-key idle suggestions use one horizontal strip with fixed X, not the expansion action",()=>{
+  const bar=fs.readFileSync(path.join(root,"keyboard/components/CandidateBar.tsx"),"utf8");
+  const decl=name=>bar.match(new RegExp("  const "+name+" = [\\s\\S]*?;"))?.[0]??"";
+  const action=bar.match(/onTapGesture=\{(\(\) => [^\n]*onToggleExpanded\(\)[^\n]*)\}/)?.[1];
+  assert.ok(action);
+  const run=(allowPostCommitClose,compositionActive,candidateCount)=>{
+    const calls=[];
+    const props={allowPostCommitClose,compositionActive,expanded:false,candidates:Array.from({length:candidateCount},(_,i)=>i),revision:42,
+      onToggleExpanded:()=>calls.push("expand"),onDismissSuggestions:r=>calls.push("close:"+r),onDismissKeyboard:()=>calls.push("keyboard")};
+    const out=vm.runInNewContext([decl("hasCandidates"),decl("postCommitMode"),decl("visibleCandidates"),decl("rightButtonImage"),
+      action+";", "("+action+")();", "[rightButtonImage,typeof visibleCandidates==='undefined'?12:visibleCandidates.length]"].join("\n"),{props});
+    return {icon:out[0],count:out[1],action:calls[0]};
+  };
+  assert.deepEqual(run(true,false,18),{icon:"xmark.circle",count:18,action:"close:42"});
+  assert.deepEqual(run(true,true,18),{icon:"chevron.down.circle",count:12,action:"expand"});
+  assert.deepEqual(run(false,false,18),{icon:"chevron.down.circle",count:12,action:"expand"});
+  assert.equal(run(true,false,0).action,"keyboard");
+  const strip=bar.slice(bar.indexOf("<ScrollView\n"),bar.indexOf("</ScrollView>"));
+  assert.match(strip,/axes="horizontal"/);
+  assert.match(strip,/visibleCandidates\.map/);
+  assert.match(strip,/buttonStyle="plain"/);
+  assert.doesNotMatch(strip,/onTapGesture=/);
+  assert.match(strip,/scrollDismissesKeyboard=\{postCommitMode \? "never" : undefined\}/);
+  assert.match(bar,/frame=\{\{ width: edgeButtonWidth, height: props.height \}\}[\s\S]*?onDismissSuggestions/);
+  for(const skin of ["defaultSkin","ios26Skin","wechatSkin","appleClassicSkin"]){
+    const data=fs.readFileSync(path.join(root,"skin/"+skin+".ts"),"utf8");
+    const prop=name=>Number(data.match(new RegExp(name+": (\\d+)"))?.[1]);
+    const width=390,edge=prop("toolbarEdgeButtonWidth"),inset=prop("toolbarHorizontalInset");
+    assert.ok(width-2*inset-edge>0,skin);
+    assert.equal(run(true,false,18).count,18);
+  }
 });
