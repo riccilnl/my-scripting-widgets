@@ -3324,3 +3324,26 @@ test("a legacy layout-only mirror never claims that a newer binding has already 
   assert.equal(renewed.actionRevision,fresh.layoutRevision);
   assert.equal(renewed.settings.actionPreferences.qwerty["letter-x"].swipeDown.type,"cut");
 });
+
+test("26-key action hint symbols stay secondary to text without resizing nine-key or primary icons",()=>{
+  const source=fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
+  const assignment=source.match(/  const keyHintSymbolSize = [\s\S]*?;/)?.[0]??"";
+  const expressions=["topLeft","topRight"].map(side=>{
+    const anchor=`systemName={props.actionHints.${side}.systemImage}`;
+    const start=source.indexOf(anchor);
+    assert.ok(start>=0,anchor);
+    return source.slice(start,source.indexOf("/>",start)).match(/font=\{([^}]+)\}/)?.[1];
+  });
+  assert.equal(expressions[0],expressions[1],"both gesture hint slots must be sized the same");
+  for(const file of ["appleClassicSkin.ts","defaultSkin.ts","ios26Skin.ts","wechatSkin.ts"]){
+    const skinSource=fs.readFileSync(path.join(root,"skin",file),"utf8");
+    const symbolSize=Number(skinSource.match(/keyHintSymbolSize: (\d+)/)[1]);
+    const textSize=Number(skinSource.match(/keyHint: \{ fontSize: (\d+)/)[1]);
+    for(const [kind,expected] of [["letter",8],["t9",symbolSize],["icon",symbolSize]]){
+      const value=vm.runInNewContext(assignment+"\n"+expressions[0],{skin:{visuals:{keyHintSymbolSize:symbolSize},typography:{keyHint:{fontSize:textSize}}},definition:{semantic:{kind}}});
+      assert.equal(value,expected,file+" "+kind);
+    }
+  }
+  assert.match(source,/<Image systemName=\{face.centerImage\} font=\{skin.visuals.iconSize\}/);
+  assert.match(source,/font=\{face.centerFontSizeOverride \?\? typography.fontSize\}/);
+});

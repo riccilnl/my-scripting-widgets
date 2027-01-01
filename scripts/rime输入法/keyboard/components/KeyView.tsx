@@ -148,6 +148,11 @@ export function KeyView(props: Props) {
   const keyHintHorizontalInset = definition.semantic.kind === "t9"
     ? skin.visuals.keyHintT9HorizontalInset
     : skin.visuals.keyHintQwertyHorizontalInset;
+  // SF Symbols are optically larger than text at the same point size.
+  // Letter-key gesture hints must not compete with their primary labels.
+  const keyHintSymbolSize = definition.semantic.kind === "letter"
+    ? Math.min(skin.visuals.keyHintSymbolSize, skin.typography.keyHint.fontSize * 0.8)
+    : skin.visuals.keyHintSymbolSize;
   const keyHintTrackWidth = Math.max(16, width - keyHintHorizontalInset * 2);
   const keyHintHalfWidth = Math.max(8, keyHintTrackWidth / 2);
   const basePopupLabel = definition.semantic.kind === "letter"
@@ -557,7 +562,7 @@ export function KeyView(props: Props) {
                       ? (
                         <Image
                           systemName={props.actionHints.topLeft.systemImage}
-                          font={skin.visuals.keyHintSymbolSize}
+                          font={keyHintSymbolSize}
                           foregroundStyle={colors.secondaryForeground as any}
                         />
                       )
@@ -589,7 +594,7 @@ export function KeyView(props: Props) {
                       ? (
                         <Image
                           systemName={props.actionHints.topRight.systemImage}
-                          font={skin.visuals.keyHintSymbolSize}
+                          font={keyHintSymbolSize}
                           foregroundStyle={colors.secondaryForeground as any}
                         />
                       )
