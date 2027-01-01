@@ -513,7 +513,7 @@ function KeyboardRoot(props: {
         const committedText = snapshot.commit || continuedText;
         if (committedText && !nextPreedit && !nextCandidates.length && !t9Layout &&
             !hostAsciiRef.current && engine?.allowsLitePostPrediction) {
-          nextCandidates = postCommitEntries(committedText);
+          nextCandidates = postCommitEntries(committedText, () => CustomKeyboard.textBeforeCursor);
         }
         candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0), nextCompositionActive);
 

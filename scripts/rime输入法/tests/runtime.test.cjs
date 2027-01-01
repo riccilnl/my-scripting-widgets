@@ -2713,6 +2713,24 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   assert.deepEqual(items(),["我的原生续词"]);assert.equal(store.getSnapshot().candidates[0].originalIndex,0);
   publish({context:null,commit:"今天天气"});const stale=store.getSnapshot().revision;
   text="另一个输入框";selectCandidate(-1,stale);assert.equal(text,"另一个输入框");assert.deepEqual(items(),[]);
+  // Same final text must not lose its cold candidates at a commit boundary.
+  const compose = word => {
+    publish({context:{preedit:"x",cursorPos:1,menu:{candidates:[{text:word}]}},commit:null});
+    publish({context:null,commit:word});
+  };
+  for (const [left, right] of [["今天","天气"],["图书","馆"],["圣诞","节"],["周","末"]]) {
+    text=""; compose(left+right); const together=items();
+    assert.ok(together.length>0);
+    text=""; compose(left); compose(right);
+    assert.deepEqual(items(),together,"split "+left+" + "+right);
+    assert.equal(text,left+right);
+  }
+  text="";compose("图书");compose("。");compose("馆");assert.deepEqual(items(),[]);
+  text="";compose("图书");text="另一个输入框";compose("馆");assert.deepEqual(items(),[]);
+  text="";compose("图书");compose("馆");const oldContinuation=store.getSnapshot().revision;
+  text="昨天的饭馆";selectCandidate(-1,oldContinuation);assert.equal(text,"昨天的饭馆");
+  text="";compose("图书");publish({commit:"馆",context:{preedit:"",menu:{candidates:[{text:"原生候选"}]}}});
+  assert.deepEqual(items(),["原生候选"]);
   for(const ending of ["hello","中。","我\n","𠀀"]) assert.deepEqual(Array.from(postCommitEntries(ending)),[]);
   engine.allowsLitePostPrediction=false;publish({context:null,commit:"今天天气"});assert.deepEqual(items(),[]);
   engine.allowsLitePostPrediction=true;scope.hostAsciiRef.current=true;
@@ -2823,4 +2841,22 @@ test("dismissal while the first speculative enumerate is pending does not alloca
   const pending=prepareKeyboardRimeRuntime({chineseLayout:"qwerty",preferredSchemaId:"wanxiang",initialSchemaPrefetch,isCancelled:()=>cancelled});
   cancelled=true;resolve([{id:"wanxiang"}]);
   await assert.rejects(pending,e=>e instanceof RimeRuntimeCancelled);assert.equal(sessions,0);
+});
+
+test("offline lookup prefers contiguous context only when a longer corpus head is possible", () => {
+  const {NEXT_WORD_BUCKETS}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const words=(commit,read)=>Array.from(postCommitEntries(commit,read),e=>e.candidate.text);
+  let hostReads=0; const mustNotRead=()=>{ hostReads++; return null; };
+  for(const x of ["。","英文。","hello"])assert.deepEqual(words(x,mustNotRead),[]);
+  assert.deepEqual(words("图书馆",mustNotRead),["里","在","的","学习","有"]);
+  assert.equal(hostReads,0);
+  for (const read of [()=>null,()=>undefined,()=>"过时的上下文",()=>{throw Error("unavailable")}])
+    assert.deepEqual(words("天气",read),words("天气"));
+  assert.deepEqual(words("馆",()=>"图书。馆"),[]);
+  assert.deepEqual(words("馆",()=>"图书 馆"),[]);
+  for(const bucket of NEXT_WORD_BUCKETS)for(const line of bucket.split("\n")){
+    const head=line.split(" ")[0];
+    for(let i=1;i<head.length;i++)assert.deepEqual(words(head.slice(i),()=>head),words(head),head+"/"+i);
+  }
 });
