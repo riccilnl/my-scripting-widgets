@@ -24,6 +24,7 @@ import {
   effectiveEnabledSchemeIds,
   ensureSchemeEnabled
 } from "../../settings/scheme/rimeSchemeManager";
+import { litePredictionMode, readLitePredictionMode, saveLitePredictionMode } from "../../settings/litePrediction";
 import { RimeSchemeSettingsPage } from "../RimeSchemeSettingsPage";
 import { KeyboardSettingsPage } from "./KeyboardSettingsPage";
 import { SkinSettingsPage } from "./SkinSettingsPage";
@@ -44,6 +45,7 @@ function availableFor(
 export function SettingsHomePage() {
   const initial = readKeyboardSettings();
   const [chineseLayout, setChineseLayout] = useState<ChineseLayoutId>(initial.chineseLayout);
+  const [prediction, setPrediction] = useState(readLitePredictionMode());
   const [schemes, setSchemes] = useState<SchemePreferences>({ ...initial.schemes });
   const [installedSchemes, setInstalledSchemes] = useState<RimeSchemeDescriptor[]>([]);
   const [schemeStatus, setSchemeStatus] = useState("读取可用方案中…");
@@ -173,6 +175,19 @@ export function SettingsHomePage() {
             </Picker>
           )
           : <Text foregroundStyle="secondaryLabel">当前布局没有可用方案。</Text>}
+        {chineseLayout === "qwerty" && currentSchemeId === "wanxiang_lite" ? (
+          <Picker title="上屏联想" value={prediction} pickerStyle="menu" onChanged={(value: string) => {
+            const mode = litePredictionMode(value);
+            if (!saveLitePredictionMode(mode)) { setSchemeStatus("联想设置未保存。"); return; }
+            setPrediction(mode);
+            setSchemeStatus("已保存。下次唤起键盘生效。");
+          }}>
+            <Text tag="inherit">沿用方案</Text>
+            <Text tag="post">显示后续词</Text>
+            <Text tag="reorder">仅上下文调频</Text>
+            <Text tag="off">关闭</Text>
+          </Picker>
+        ) : null}
         {schemeStatus ? <Text foregroundStyle="secondaryLabel">{schemeStatus}</Text> : null}
         <NavigationLink title="方案下载&更新" destination={<WanxiangManagerPage />} />
         <NavigationLink title="方案设置" destination={<RimeSchemeSettingsPage />} />

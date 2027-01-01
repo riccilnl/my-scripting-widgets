@@ -1,6 +1,8 @@
 export type CandidateEntry = {
   candidate: Rime.Candidate;
   originalIndex: number;
+  // Only offline post-commit UI entries; never an index into a Rime menu.
+  continuationAfter?: string;
 };
 
 // Display projection only. Never mutates or filters the Rime candidate itself.

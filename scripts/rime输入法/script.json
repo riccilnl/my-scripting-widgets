@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.109",
+  "version": "0.3.110",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Recover a mistyped first word plus a later omission and surface Wanxiang Lite's local post-commit predictions.",
+  "description": "Offer offline next-word candidates from the first Wanxiang Lite commit, preserving native learned results and prediction settings.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

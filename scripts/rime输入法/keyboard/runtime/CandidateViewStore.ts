@@ -21,6 +21,7 @@ const EMPTY_SNAPSHOT: CandidateViewSnapshot = {
 function sameDisplayedCandidates(left: readonly CandidateEntry[], right: readonly CandidateEntry[]): boolean {
   return left.length === right.length && left.every((entry, index) =>
     entry.originalIndex === right[index]?.originalIndex &&
+    entry.continuationAfter === right[index]?.continuationAfter &&
     entry.candidate.text === right[index]?.candidate.text
   );
 }

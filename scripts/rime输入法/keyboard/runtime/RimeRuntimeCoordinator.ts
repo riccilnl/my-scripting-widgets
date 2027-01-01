@@ -1,4 +1,5 @@
 import type { ChineseLayoutId } from "../../contracts/preferences";
+import { readLitePredictionMode } from "../../settings/litePrediction";
 import { RimeEngine } from "../../core/rime/RimeEngine";
 import {
   describeSchemes,
@@ -155,7 +156,7 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
       throw new Error(`Rime 方案切换失败：期望 ${targetScheme.id}，实际 ${actual}`);
     }
     if (chineseLayout === "qwerty" && targetScheme.id === "wanxiang_lite")
-      engine.initializeLitePrediction();
+      engine.initializeLitePrediction(readLitePredictionMode());
     trace?.mark("rime.schemaSelection.end");
     if (chineseLayout === "t9") {
       trace?.mark("t9.probe.begin");

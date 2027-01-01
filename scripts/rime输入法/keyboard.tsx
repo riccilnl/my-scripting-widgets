@@ -34,6 +34,7 @@ import {
 import { horizontalHitFrame, verticalHitFrame, type HorizontalHitFrame, type VerticalHitFrame } from "./layout/hitGeometry";
 import { InputController } from "./core/input/InputController";
 import { RimeEngine, type RimeSnapshot } from "./core/rime/RimeEngine";
+import { postCommitEntries } from "./core/rime/PostCommitSuggestions";
 import { currentPageEntries, type CandidateEntry } from "./core/rime/CandidateView";
 import { CandidateBarSubscriber } from "./keyboard/components/CandidateBarSubscriber";
 import { CandidateViewStore, highlightedOriginalIndex, type CandidateViewSnapshot } from "./keyboard/runtime/CandidateViewStore";
@@ -298,6 +299,14 @@ function KeyboardRoot(props: {
     const onHostWillChange = () => { if (!controllerRef.current) cancelStartupInput(); };
     const onHostChange = () => {
       onHostWillChange();
+      const anchor = candidateStore.getSnapshot().candidates[0]?.continuationAfter;
+      if (anchor) {
+        const before = CustomKeyboard.textBeforeCursor;
+        if (typeof before === "string" && !before.endsWith(anchor)) {
+          candidateStore.publish([], 0, false);
+          resetExpandedCandidates();
+        }
+      }
       sync.hostEvent();
     };
     CustomKeyboard.addListener("textWillChange", onHostWillChange);
@@ -432,7 +441,7 @@ function KeyboardRoot(props: {
     expandedLoadTriggerCountRef.current = -1;
   }
 
-  function publish(snapshot: RimeSnapshot, finalStep = true) {
+  function publish(snapshot: RimeSnapshot, finalStep = true, continuedText = "") {
     const engine = engineRef.current;
     // The nine-key bridge is only part of the selected nine-key layout.
     // A 26-key publish does not need another schema/status read before
@@ -457,7 +466,7 @@ function KeyboardRoot(props: {
     // no preedit, no marked text, empty candidate/T9 stores and root states
     // already idle. Store publishes, host-text writes and same-value state
     // sets would all be no-ops; skip them and only sync ascii mode.
-    const idleNoop = Boolean(finalStep && !snapshot.commit && !nextPreedit && !context?.menu?.candidates?.length &&
+    const idleNoop = Boolean(finalStep && !continuedText && !snapshot.commit && !nextPreedit && !context?.menu?.candidates?.length &&
       !markedTextActiveRef.current && !candidateExpanded &&
       !compositionActiveRef.current &&
       candidateStore.getSnapshot().candidates.length === 0 &&
@@ -497,7 +506,12 @@ function KeyboardRoot(props: {
       if (finalStep && !idleNoop) {
         const diagnostics = touchDiagnosticsRef.current;
         const uiStarted = diagnostics ? t9ProbeNow() : 0;
-        const nextCandidates = currentPageEntries(context);
+        let nextCandidates = currentPageEntries(context);
+        const committedText = snapshot.commit || continuedText;
+        if (committedText && !nextPreedit && !nextCandidates.length && !t9Layout &&
+            !hostAsciiRef.current && engine?.allowsLitePostPrediction) {
+          nextCandidates = postCommitEntries(committedText);
+        }
         candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0), nextCompositionActive);
 
         if (t9Layout || t9PinyinStore.getSnapshot().compositionActive) {
@@ -752,7 +766,22 @@ function KeyboardRoot(props: {
   function selectCandidate(index: number, revision: number) {
     dispatchKeyboardAction(() => {
       const engine = engineRef.current;
-      if (!engine || revision !== candidateStore.getSnapshot().revision) return;
+      const view = candidateStore.getSnapshot();
+      if (!engine || revision !== view.revision) return;
+      if (index < 0) {
+        const entry = view.candidates.find((item) => item.originalIndex === index);
+        if (!entry?.continuationAfter) return;
+        const before = CustomKeyboard.textBeforeCursor;
+        candidateStore.publish([], 0, false); // invalidate queued duplicate taps
+        resetExpandedCandidates();
+        if (!engine.allowsLitePostPrediction || hostAsciiRef.current || engine.hasComposition() ||
+            (typeof before === "string" && !before.endsWith(entry.continuationAfter))) return;
+        playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
+        insertHostText(entry.candidate.text);
+        // The host write above is the only commit. A passive peek has no commit.
+        publish(engine.peek(), true, entry.candidate.text);
+        return;
+      }
       playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
       resetExpandedCandidates();
       publish(engine.selectCandidate(index));
@@ -779,6 +808,14 @@ function KeyboardRoot(props: {
   function openExpandedCandidates() {
     const engine = engineRef.current;
     if (!engine) return false;
+    const view = candidateStore.getSnapshot();
+    if (view.candidates[0]?.continuationAfter) {
+      expandedDirtyRef.current = true;
+      setExpandedRevision(view.revision);
+      setExpandedCandidates(view.candidates);
+      setExpandedHasMore(false);
+      return true;
+    }
     const batch = engine.collectCandidateBatch(EXPANDED_CANDIDATE_BATCH);
     if (!candidateMenuStillMatches(engine)) {
       resetExpandedCandidates();
@@ -855,6 +892,10 @@ function KeyboardRoot(props: {
 
   function dismissKeyboard() {
     cancelStartupInput();
+    if (candidateStore.getSnapshot().candidates[0]?.continuationAfter) {
+      candidateStore.publish([], 0, false);
+      resetExpandedCandidates();
+    }
     try {
       touchDiagnosticsRef.current?.flush();
       CustomKeyboard.dismiss();

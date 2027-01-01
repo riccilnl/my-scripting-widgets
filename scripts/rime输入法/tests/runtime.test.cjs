@@ -976,7 +976,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /needsProbe && engine \? engine\.peek\(\)\.context : snapshot\.context/);
   assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAsciiBefore \?\? engine\.asciiMode\);/);
   // Idle-to-idle publishes skip store/host work entirely.
-  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit && !context\?\.menu\?\.candidates\?\.length &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
+  assert.match(publish, /const idleNoop = Boolean\(finalStep && !continuedText && !snapshot\.commit && !nextPreedit && !context\?\.menu\?\.candidates\?\.length &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
 
 test("keyboard metrics cache reuses geometry and invalidates on width/layout/skin changes", () => {
@@ -2650,4 +2650,96 @@ test("Lite fresh sessions enable prediction once; explicit off, reorder and post
     const e=new RimeEngine(session);e.initializeLitePrediction();e.initializeLitePrediction();
     assert.deepEqual(writes,existing?[]:["user_predict_post"]);
   }
+});
+
+test("cold Lite commit → visible post menu → tapped host insert only once; native lists and later typing win", () => {
+  const { NEXT_WORD_BUCKETS }=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const {resolveKeyboardHeaderMode}=load("keyboard/toolbar/headerMode.ts",["resolveKeyboardHeaderMode"]);
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const {currentPageEntries}=load("core/rime/CandidateView.ts",["currentPageEntries"]);
+  const {applyRimeHostText}=load("keyboard/input/RimeHostTextBridge.ts",["applyRimeHostText"]);
+  const {InputController}=load("core/input/InputController.ts",["InputController"],{KEY_SPACE:32});
+  const src=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const take=(from,to)=>src.slice(src.indexOf(from),src.indexOf(to,src.indexOf(from)));
+  const body=take("  function publish(snapshot:","\n  function dispatch(")+
+    take("  function selectCandidate(index:","\n  function selectT9Pinyin(")+
+    take("  function openExpandedCandidates()","\n  function toggleCandidateExpanded()");
+  const store=new CandidateViewStore(), blank={context:null,commit:null};
+  const engine={asciiMode:false,allowsLitePostPrediction:true,hasComposition:()=>false,
+    peek:()=>blank, selectCandidate:()=>assert.fail("offline index passed to native"),
+    processKey:code=>({consumed:true,commit:null,context:{preedit:String.fromCharCode(code),menu:{candidates:[{text:"天"}]}}})};
+  const edit=[], ui={};let text="",marked="";
+  const scope=vm.createContext({engineRef:{current:engine},selection:{chineseLayout:"qwerty"},
+    lastT9ActiveRef:{current:false},markedTextActiveRef:{current:false},compositionActiveRef:{current:false},
+    hostAsciiRef:{current:false},candidateExpanded:false,candidateStore:store,
+    currentPageEntries,postCommitEntries,applyRimeHostText,touchDiagnosticsRef:{current:null},
+    t9PinyinStore:{getSnapshot:()=>({compositionActive:false})},displayedPreeditCursor:(_p,i)=>i,
+    appliedHostKindRef:{current:"normal"},hostTraitsRef:{current:{kind:"normal"}}, sync:{idle(){},noteLocalEdit(){}},
+    CustomKeyboard:{get textBeforeCursor(){return text},setMarkedText(t){marked=t},unmarkText(){text+=marked;marked=""}},
+    editController:{insertTextReplacingSelectAll(t){text+=t;edit.push(t)}},
+    expandedDirtyRef:{current:false},setExpandedCandidates:v=>ui.expanded=v,setExpandedRevision:v=>ui.revision=v,
+    setExpandedHasMore:v=>ui.more=v,dispatchKeyboardAction:fn=>fn(),playKeyboardHaptic(){},
+    feedbackRef:{current:{}},resetExpandedCandidates(){},syncAsciiMode(){} });
+  vm.runInContext(stripTypeScriptTypes(body+"\nglobalThis.api={publish,selectCandidate,openExpandedCandidates}",{mode:"transform"}),scope);
+  const {publish,selectCandidate,openExpandedCandidates}=scope.api;
+  const items=()=>Array.from(store.getSnapshot().candidates,x=>x.candidate.text);
+  publish({context:null,commit:"今天天气"});
+  assert.equal(text,"今天天气");
+  assert.deepEqual(items(),["很","不错","比","真","太"]); // longest matching corpus head, no rehearsal
+  assert.equal(resolveKeyboardHeaderMode({ready:true,error:null,candidateCount:items().length,compositionActive:false}),"candidate");
+  assert.equal(openExpandedCandidates(),true);assert.equal(ui.expanded.length,5);assert.equal(ui.more,false);
+  const revision=store.getSnapshot().revision;
+  selectCandidate(-2,revision);selectCandidate(-2,revision);
+  assert.equal(text,"今天天气不错");assert.deepEqual(edit,["今天天气","不错"]);
+  assert.ok(items().length>0); // next click can chain
+  const ctrl=new InputController(engine);
+  const space=ctrl.dispatch({type:"space"},state);
+  assert.equal(space.insertText," ");publish(space.snapshot);assert.deepEqual(items(),[]);
+  publish({context:null,commit:"下班"});assert.deepEqual(items(),["了","前","后"]);
+  const oldPick=store.getSnapshot().revision;
+  const key=ctrl.dispatch({type:"character",text:"t"},state);publish(key.snapshot);
+  assert.deepEqual(items(),["天"]);selectCandidate(-1,oldPick);assert.equal(marked,"t");
+  publish({commit:"明天",context:{preedit:"",menu:{candidates:[{text:"我的原生续词"}]}}});
+  assert.deepEqual(items(),["我的原生续词"]);assert.equal(store.getSnapshot().candidates[0].originalIndex,0);
+  publish({context:null,commit:"今天天气"});const stale=store.getSnapshot().revision;
+  text="另一个输入框";selectCandidate(-1,stale);assert.equal(text,"另一个输入框");assert.deepEqual(items(),[]);
+  for(const ending of ["hello","中。","我\n","𠀀"]) assert.deepEqual(Array.from(postCommitEntries(ending)),[]);
+  engine.allowsLitePostPrediction=false;publish({context:null,commit:"今天天气"});assert.deepEqual(items(),[]);
+  engine.allowsLitePostPrediction=true;scope.hostAsciiRef.current=true;
+  publish({context:null,commit:"今天天气"});assert.deepEqual(items(),[]);
+});
+
+test("Lite mode is shared across setting/extension and two negative modes never enable post suggestions", () => {
+  const storage=new Map();const Storage={get:(k,o)=>{assert.ok(o.shared);return storage.get(k)},
+    set:(k,v,o)=>{assert.ok(o.shared);storage.set(k,v)}};
+  const {readLitePredictionMode,saveLitePredictionMode}=load("settings/litePrediction.ts",
+    ["readLitePredictionMode","saveLitePredictionMode"],{Storage});
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{T9_SCHEMA_ID:"wanxiang_t9"});
+  assert.equal(readLitePredictionMode(),"inherit");
+  for(const mode of ["off","reorder","post","inherit"]){
+    const flags=new Set(["user_predict_off"]);
+    const e=new RimeEngine({getOption:k=>flags.has(k),setOption:(k,v)=>v?flags.add(k):flags.delete(k)});
+    assert.ok(saveLitePredictionMode(mode));e.initializeLitePrediction(readLitePredictionMode());
+    assert.equal(e.allowsLitePostPrediction,mode==="post");
+    assert.deepEqual(Array.from(flags),["user_predict_"+(mode==="inherit"?"off":mode)]);
+  }
+});
+
+test("installing the vendor predictor after an old correction fast-path marker wires it and redeploys only once", async () => {
+  const dir="/rime/shared",user="/rime/user",custom=dir+"/wanxiang_lite.custom.yaml",lua=user+"/lua/typo_corrector.lua";
+  const paths=new Map([[dir,""],[user,""],[user+"/lua",""],[lua,"LUA"],[dir+"/wanxiang_lite.schema.yaml","schema:\n  schema_id: wanxiang_lite\n"],[custom,'patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector\n  "engine/filters/@before 0": lua_filter@*typo_corrector*preferred_filter\n']]);
+  const stamp={size:123,modificationDate:456};let marker={version:2,asset:"hash",lua:stamp,customs:{wanxiang_lite:stamp}},deploys=0;
+  const {prepareCorrectionRuntime}=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
+    Path:{join:(...a)=>a.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
+    Storage:{get:()=>marker,set:(_k,v)=>{marker=v}},FileManager:{
+      statSync:p=>paths.has(p)?stamp:null,existsSync:p=>paths.has(p),readAsStringSync:p=>paths.get(p),
+      writeAsStringSync:(p,v)=>paths.set(p,v)},Rime:{userDataDir:user,sharedDataDir:dir,deploy:()=>{deploys++}},
+    TYPO_CORRECTOR_LUA:"LUA",TYPO_CORRECTOR_FINGERPRINT:"hash"});
+  assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,false);
+  paths.set(dir+"/lua/wanxiang/user_predict.lua","-- vendor");
+  assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,true);
+  for(const part of ["*P","*T","*F"])assert.equal(paths.get(custom).split("wanxiang.user_predict"+part).length,2);
+  assert.equal(marker.litePredictorInstalled,true);assert.equal(deploys,1);
+  assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,false);assert.equal(deploys,1);
 });

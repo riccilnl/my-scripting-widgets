@@ -24,6 +24,7 @@ type RuntimeMarker = {
   asset: string;
   lua: FileStamp;
   customs: Record<string, FileStamp>;
+  litePredictorInstalled?: boolean;
 };
 
 function storageApi(): any {
@@ -58,7 +59,7 @@ function readRuntimeMarker(): RuntimeMarker | null {
       if (!valid) return null;
       customs[id] = valid;
     }
-    return { version: RUNTIME_MARKER_VERSION, asset: value.asset, lua, customs };
+    return { version: RUNTIME_MARKER_VERSION, asset: value.asset, lua, customs, litePredictorInstalled: value.litePredictorInstalled === true };
   } catch {
     return null;
   }
@@ -232,7 +233,11 @@ export async function prepareCorrectionRuntime(
       String(Path.join(paths.sharedDataDir, `${id}.custom.yaml`)).trim()
     ]));
 
+    const hasPredictor = async () =>
+      (await exists(fm, String(Path.join(paths.sharedDataDir, "lua/wanxiang/user_predict.lua")))) === true ||
+      (await exists(fm, String(Path.join(luaDir, "wanxiang/user_predict.lua")))) === true;
     const marker = readRuntimeMarker();
+    let litePredictorInstalled = false;
     trace?.mark(marker ? "correction.marker.present" : "correction.marker.missing");
     if (marker && ids.every((id) => marker.customs[id])) {
       const [luaStamp, ...customStamps] = await Promise.all([
@@ -240,7 +245,8 @@ export async function prepareCorrectionRuntime(
         ...ids.map((id) => fileStamp(fm, customPaths.get(id)!))
       ]);
       if (sameStamp(luaStamp, marker.lua)
-        && ids.every((id, i) => sameStamp(customStamps[i], marker.customs[id]))) {
+        && ids.every((id, i) => sameStamp(customStamps[i], marker.customs[id]))
+        && (!ids.includes("wanxiang_lite") || marker.litePredictorInstalled || !(await hasPredictor()))) {
         trace?.mark("correction.fastpath");
         return { ready: true, changed: false };
       }
@@ -266,10 +272,9 @@ export async function prepareCorrectionRuntime(
       // Use Lite's own post-commit predictor only when the installed bundle
       // ships it. Other schemas/older bundles keep their existing behavior.
       let predictionSchema = "";
-      if (id === "wanxiang_lite" && (
-          await exists(fm, String(Path.join(paths.sharedDataDir, "lua/wanxiang/user_predict.lua"))) ||
-          await exists(fm, String(Path.join(luaDir, "wanxiang/user_predict.lua"))))) {
+      if (id === "wanxiang_lite" && await hasPredictor()) {
         predictionSchema = await readText(fm, String(Path.join(paths.sharedDataDir, id + ".schema.yaml"))) || "";
+        litePredictorInstalled = Boolean(predictionSchema);
       }
       const registration = ensureCorrectionRegistration(before, predictionSchema);
       if (registration.changed) {
@@ -297,6 +302,7 @@ export async function prepareCorrectionRuntime(
         version: RUNTIME_MARKER_VERSION,
         asset: TYPO_CORRECTOR_FINGERPRINT,
         lua: luaStamp,
+        litePredictorInstalled,
         customs
       });
     }

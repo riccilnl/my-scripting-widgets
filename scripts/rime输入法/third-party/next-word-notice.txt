@@ -1,0 +1,125 @@
+# Offline next-word suggestions — third-party data notice
+
+This resource is a statistical adaptation of the Tatoeba Mandarin Chinese
+(cmn) sentence collection, created for the Rime input-method script. It is
+not an official Wanxiang or Tatoeba prediction model, and does not contain
+or learn from the device user's input. The adapted dictionary is made
+available under Creative Commons Attribution 2.0 France (CC BY 2.0 FR).
+
+Corpus: https://tatoeba.org/ ; exports: https://tatoeba.org/en/downloads
+Corpus licence: https://creativecommons.org/licenses/by/2.0/fr/
+Source: https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2
+Snapshot export date: 2026-12-26. Exact compressed snapshot SHA-256:
+75c63bf363f524c806fb4a62f25f7764fba047140cb52f8d4a54ed3443111ca3
+
+Adaptation: simplified-character mapping, normalization and deduplication,
+deterministic dictionary-frequency word segmentation, public-sentence
+hash split (80,000 training sentences and 8,856 validation sentences),
+Han-token adjacency counting within punctuation-bounded runs, rejection of
+pairs observed fewer than twice, and retaining up to five frequent next
+words per preceding token. The resulting f2k5 table contains 6,678 contexts.
+Canonical compact JSON SHA-256 before runtime partitioning:
+1b023724e1b8f85a89551b186c7e2c60b3f2a436e2a67b97cccd7581ef44a8ca
+No trained model parameters, raw sentence collection or entire segmentation
+dictionary are distributed as part of this table.
+
+Build-time processing resources:
+- Jieba v0.42.1 (MIT); https://github.com/fxsjy/jieba/tree/v0.42.1
+  Source dict.txt (word-segmentation frequencies), SHA-256:
+  7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8
+- OpenCC ver.1.1.9 (Apache License, Version 2.0);
+  https://github.com/BYVoid/OpenCC/tree/ver.1.1.9
+  Source TSCharacters.txt (character conversion), SHA-256:
+  6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a
+
+Attribution: 944 distinct Tatoeba usernames associated with the 80,000
+training sentence rows in the snapshot, as credited by the source export,
+listed below without alteration. All retained training rows had a nonempty
+attributed owner; there were zero ownerless rows in this sample. References
+for individual sentence IDs are https://tatoeba.org/en/sentences/show/{id}.
+For exact reproducibility, attribution.tsv.gz records source sentence ID and
+owner for all 80,000 training rows. SHA-256:
+4eb396c9b7d9a2f05406ae40ae19244b80406ae51fb662694987877e3ec324d4
+No endorsement by the listed contributors is implied.
+
+## Tatoeba credited contributors
+
+15090367643, 1753191944, 21violins, 2938065914, 400S, 442436179, 59, 745404527, 9h0ost, _LoLa_, a15997853561, aaroned
+ABChessel, abiniz, AC, acamacho, ACB, acbarbosa, acvector, adamtrousers, Adelpa, adjlyhwwn, adjusting, adri42
+ADUTIE, aebijjang, Aerhus, aeriph, Ag12x, AH865, Aharlekyn, airiek, aisajan, aizuddineismail, Akem_20, Akh2403
+al, AlbadeG, Albert, albertwang, albuseer, aldar, alekso, AlexandreDupont, Alexlegende, Alieen, aliene, Alkrasnov
+alreadytired, Alucard, alvations, Amberwei, amywan1982, andrewfx51, andymakespasta, Angela, anndiana, AnthonyFP, antonb, antscavemen
+Aphima, arabela, Arania, arbsemo, argentum, ArizonaJim, arliang, Arraroak, aruhito, ashulga, asosan, asula
+asuliu, Asynja, atitarev, Atomo, atsukoloid, Attack_Infantry, augine, avi1000, AwabiJan, awesome_kimbos_123, Ayalche, aye1995
+Ayer, bailujia, baisong, baiyongrui, Balamax, basilhan, Batko, baxtree, bdanner, bekindtoall, Ben26, Benjameno
+bfsutian, bigfatpanda, biglion, billt_estates, bingxiong, bionicboy, biscotto, Bitefasnowia, black333, blaho, bmeecgkan, boanw
+BobbyLee, bobobo123, bobomaygo, bohande, bojnin, boyhero, BRW, busymanhenry, butterflywinds, bwpanda, Cabo, cagey_cat
+cai_lw, cailey06, CanadianBoson, CanonNi, carenas, carlosboyero, carloszo, cburgmer, cc_neko, cdcjr, chaarii_jpn, Chan
+changerduo520, chatparle, Cheng, chenruby, Chenweijun, Cherubian, cherylting, china_njlsc, ChinesePoster, chloe77, chowhak, Chrikaru
+chrisrice314, chyiz, cienias, Ciernet, cindycute, Cintra, cirosantilli, clare, CLARET, Clic, cntrational, coffe94
+ColawithIce, ColinG, Connum, coobit, coolcoolercoolest, cooper, corina, cosecose, Costi, Covered, cranewang, CreeperVLin
+crescat, cutebunny, cxnhiieano, cxpadonis, cynthia, CynthiaGAN, dalp, dandan4doris, DaoSeng, davjd, dbahasa, DeanFumu
+Deanna, Debbie_Linder, DebbieT, Deerhound, deng, DennisGiusti, dericteng, DeSha, Destiny, DetErMinNavn, di7, dispy
+DJ_Saidez, dngzz1, doezeedoats, dongwang, Drake, dreiundzwanzig, Drwhooooo, DrWinters, dryhay, DuanCongCong, Dusun_Les, Duyu09
+dzllztm, e78xx_xxx, eamost, Eana, easononizuka, eastasiastudent, ecl1, edelyn90, ednorog, EDOBEAR, Eevee, egg0073
+eiocha, ejvalle, ekgermana, Elaineeeeee, Eleanor, elena_chang, elenachang, elencw, elisei, elizabethchan, Elliot2560, eltacodemex
+Emmy, Emperor, enclectm, enebi, Enzo, enzubii, ErdemTan, eskcourt, etala, Ethan_lin, europeanlanguages, Eve519
+everylanguage, evkon, FAErika, faraway9911, fcbond, FeAst, feichaishu, feiningyuan, fenfang557, fengli, Fenrir, fercheung
+FeuDRenais, fihyer, FishlandicFishy, flysun, fncischen, francaisr0wlet, frankou, freeair, fresky, frpzzd, fsynirvana, fucongcong
+fudede, funghsu, fup6m3vj0, furatdo7, FXB, GabrielPires, Gaeiie, garborg, garthberry, gdaniel, gheescoo, ginger
+gleki, gli315400, GlossaMatik, Glossika, gnailuy, gnomebubble, go_oo, gofronty, Goldsun, gonnastop, grahambond, grindeldore
+guesser, guijiu, gumblex, GussyBoy, Gustav249, gxv2, HAGNi, hamsolo474, han, han637376, hanchingame, hanksudo
+Hans07, happyui89, harans, harry8985, haya, hefeiming, Hellomarc, hendjo, hhyyhh4547, hkfreddy, hoishing, holger_reinherzen
+honeychip, honeysuckle, hongsly, hotel66, howd, howie, hoyakoh, hrin, HSUAN, hsuan07, huangfen, huanle0610
+hujiujs, humihiro, hunzerf, huooc, hutian, hzy980512, iainmb93, Ice_cream, Icydelle, ignis, iiujik, iMaple
+Imp, inkarl, Interpreter, intratech, irrationale, ismael_avila, issiao1024, itsthejazzkid, Ivan24, Ivanka, Ivanovb, Ivanovich
+Iye_Tete, j0rd4nkzf, jacintoo, JackyJiaqiSun, jacquiceung, jalex813, jamesforsyth, jan_OkulaJu, Jana7082, JaneTuski, Janevy, janTuki
+jbiesnecker, jeanne1102, Jeannie, jeannie12, jenny123, jenny5752, jerome, Jerry, jessie0422, jiangche, jiangliang, jiaweikai
+jienisi, jimcor, JimiYoru, jimmy9pints, JimmyUK, jin1, Jin_Dehong, jjbraam, jkao, jkyochen, Jlemien, jmolina116
+johannjunge, jojo, Jokubas, jono1001, jordanlucas, joro, Josephlingo, joulin, jprudent, JSakuragi, jsk, jt8900
+Jubilee11, JueLuo, JumJum, jwimmer, kaenif, kaistanb, kaitlinroten, kaktuswasser, kanaorange, kanlaon, kaoet, Karingui
+Karl69Marx, Kath, katshi94, kayano, kcaze, kchen52, kebukebu, kefesh09305d1L, kellenparker, ken123ben123, Kenbi93, KerenDeng
+KevinWang, khe, kimi, king_dozz, KISEKI, Kiwi, kiyawang23, klzlueylx, knifegod, koenfoo, kooler, kotobaboke
+kroko, krrk, krski, KUI, Kuka19, kupo033, KuroiKarasu, la_cismas, la_kanro, Lancho, landinggao, LanguageExpert
+Laoan, laofu, Larkspurlazarus, larryli, layu, leafjensen, Lebensfreude, lee_wan, LeeSooHa, Leetsan, Lemmih, Leolaaziano
+leoyzy, LeviHighway, liaison, liangh, lihsun, lijing, lijun, Lily_at_School, limmy, lingxy, Linisdjxm, linli101
+linzilyu, lionliu77, liseteja, liszt, liting, liuxiao, liuzhongjun, liyongtao, llluyt, lnvq, lochiwei, Loene
+lokria, Lu, Lunar, luwenzhuo, lynn2012, lzydsb, maggiesq, magicalrpetz47, magick1, maina, malaili, Malape
+Manfredo, mangle552, mao, maomao, maple, marcelostockle, Martha, marupiter, mavaddat, max03, Max_Hydrogen, Max_San
+maxine, mayun, mazztech, McMeao, mcq, Mechelle, meetrice, megamanenm, melajue, mendel, menyo, mercure
+mervegorus, mervert1, mianbaobao, miaojiandao, michaelkyb, MichelTesmon, michu, migl, mikeee, mikomz, mikulthegreat, miky
+mimosawang, ming2553, minmin123, minshirui, MiracleQ, MirendaBABY, mirrorvan, misaka14, misao09, MITOCHONDRIA323, MiyaUna, mkpoli
+mml, mng, mochico, moira, Mojo, Mokurai, momowuwen, Moonlight, moonoops, moorishlinguist, moracia, morganlmallory
+morningstar, mountaintree, mouseburglar, Mouseneb, mov0021, Mrew2Vier, mrillgrill12345, MrJuice, mrtaistoi, mtdot, murr, musclegirlxyp
+myang, myblessing, mywuhuaguo, n3, Na_Ly, nan10203, neaolee, nemesis, nerveimpulse, nevergetup, newtonlkh, neximus
+ngbaanh, NickC, nickyeow, NielDLR, NigerianSmiths, Nina_1A, ninefi, Ninja, nitedemon, noahall, nonong, notabene
+npes89033, Nuschele, o_o_l, Objectivesea, offdare, Ole, olia1204, olive_wang, oliveroil, olyalya, omerfarukckmk, oooo3
+opalandwoof, Optimisto, orangebox, Orion, ozidra, pan176, PanShiBo, panxiao81, paperwings, patricedenis, peipei, penelope0707
+Pengaterch, penguooo, Penny_Bo, pentaxxx, peterius, pftest2382785, pierrot105, pig8322, Pincenoire, pingpang, pllim, plutowu
+pne, pocket_lab, pokeonimac, popolady, Popolon, porfiriy, pullnosemans, purple_pulp, pyrat, qana, qazz0003, qcomplex5
+Qian, qiushu, QJTX, Quazel, qwoat, qwopsno, Raccoonwao, raihana, rainbowcake, Rainnye, RainShelter, raulopezb
+rayshih715, Rebeca, Rebecca, redcat, Redwars22, relaxchinese, reminiz, remo, ren, ribel, riccioberto, richwarm
+rick0218, rickjiang, RickShaw, ricky, RightPattern, rike, Rinrin, ritsuko, RJH, rmgao, robbieheslop, robingaspi
+RockyLee, Roddern, roeschter, rokii9, rokito, Rovo, rpm2008, rramphal, rsd0324, rtnF, Ruben, ruicong
+rul, ryanwoo, ryq1212, S01, s0m30n3, sadhen, Saiwei, Sal66, salonz, samuelgilman, Saney, sans
+sarah, Sarah_6669, saran, saray, SbrAkr, schlagermanx, schur, scoremissvee, Seael, SecondInstance, Seek, Selina
+serendipity42, Sethlang, SHamp, shanghainese, shangkuanlc, ShaniceTomlinson7, Shasmisha, Shawn666, shekitten, Shelley123, SherryChen, sherryyyf
+shirleyleee, Shishir, shou, si, Siganiv, siriusbb, sirpoot, sissima, sivelock, sixtynine, sKy_, skyner
+slo_oth, slooth, sneijder, SnowWalkerJ, sodajuice, SofiaLee, soldier, somekinda, soredewa, sorpaas, soueihin, Sprachprofi
+STARST666, steve, strawberz, street, suitchic, summer, sunflower, sunnywqing, Suzumeya_Meiya, svhschinese, switch, swolesuki
+sysko, SyunSei, szilviez, Szyra_nn, Tajfun, Takuya, Tamajeq1286, tanay, TanukiKun, tarim222, tato23bak, tatomeimei
+teazle, tengooi, terrylin328, testonit, Thai, ThatHorse, theachaean, Theocracy, thepaperwings, theresiachen, thomasstrand, Thsuom
+tianblr, tigro1973, tim1452, timmerix, TinBreker, tmzg, tod, tomgodber, tomkun01, tommyfang95, Tonari, toughbird
+Trailsend, treskro3, trieuho, TroubleTree, TROYE717, tsayng, Tsetseg, tskat, tsukimori, Tximist, tzutinghsu, U2FS
+uhasan, Ultronimation, umidake, untruth0423, UomoChina, urgan, urro, User106598, User5120, User55521, User5916, User83002
+Uyturk, valhentai, valleybox, vanda_t, varjedag, Venki, ver, verdakoro, verdastelo9604, vermouthmjl, Verna0072001, Versuss
+vexvine, vgigregg, vicch, victor831009, Vintotal, visualtoday, vitorii, Vivian, viviand41, VornVolken, Vortarulo, wabisabi
+Wakano, wangchou, WangDusheng, wangzi0921, watsonjamisont, websoap, Wedd, weihaiping, weipipi, Wezel, wfyanmnm, why
+will66, WilliamKwok, willthemiller, WilsonWong, witchrin, wolfwind, wonkk, woodmouth, woshiheyao, Wu, wumuou, wyodoodoyw
+wzhd, Xanthe, xfig, xiaobalu, xiaofeng502190, xiaohong, xieming, xinqian94, xinyuan0604, xiongmao, xiuqin, xiuyuan
+xjjAstrus, xtofu80, xuan, xugermany, xujie8410, xuzhao, xylc, XZJqz, yangmaster, yangsx, yangyusun97, YanLi
+yanxj1983, yapefan, Yashanti, yayaxz, ydcok, Yetiowin, yeyue, yhlyhl, yibu, yici, yifen238, yihags00
+yly123, Yorwba, youngprocreate, yss123231, ytmssroutlookcom, yue_dongchen, YueBei, yufanlou, Yug, yuiyu, yujianing, yurusu
+yusukekan, yutaka, yuya, yuzazaza, yw_0611, Zac2333, zaynchen, ZDrakido, zebra, ZeroAurora, zhangsan, zhangtai
+zhangxr91, zhangzhang, Zhanmusi, zhaoxin, zhou24, zhoucantd, zhoudoufu, zhouj1955, Zifre, zineb, ziska, zmoo
+znc, Zoe, ZPVIP, zustiger, zvzuibqx, zweisamkeit, zyfwong, zzztat

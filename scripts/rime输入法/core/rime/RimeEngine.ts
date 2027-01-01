@@ -1,3 +1,4 @@
+import type { LitePredictionMode } from "../../settings/litePrediction";
 import { t9ProbeNow, type T9ProbeTiming } from "../../keyboard/runtime/T9ProbeDiagnostics";
 import { KEY_DOWN, KEY_ESCAPE, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_UP } from "./keys";
 import { T9_SCHEMA_ID } from "./schema";
@@ -359,6 +360,7 @@ export class RimeEngine {
     }
     this.session.clearComposition();
     const changed = Boolean(this.session.selectSchema(id));
+    if (changed) this.isLitePredictionSession = false;
     this.invalidateSchemaCache();
     this.t9BatchCapabilityCache = null;
     return changed;
@@ -375,7 +377,23 @@ export class RimeEngine {
     return this.t9SchemaCache;
   }
 
-  initializeLitePrediction(): void {
+  private isLitePredictionSession = false;
+
+  get allowsLitePostPrediction(): boolean {
+    return this.isLitePredictionSession && !this.asciiMode && this.session.getOption("user_predict_post") &&
+      !this.session.getOption("user_predict_off") && !this.session.getOption("user_predict_reorder");
+  }
+
+  initializeLitePrediction(mode: LitePredictionMode = "inherit"): void {
+    this.isLitePredictionSession = true;
+    if (mode !== "inherit") {
+      const selected = "user_predict_" + mode;
+      for (const key of ["user_predict_post", "user_predict_reorder", "user_predict_off"]) {
+        if (key !== selected && this.session.getOption(key)) this.session.setOption(key, false);
+      }
+      if (!this.session.getOption(selected)) this.session.setOption(selected, true);
+      return;
+    }
     // A new librime 1.16 session can report all three flags false even
     // when a switches/options group exists. Initialize only an undecided
     // session; never override a saved off/reorder/post choice.
