@@ -309,12 +309,12 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
     }
   }
 
-  // Same 9-pixel orthogonal average as the previous live edge detector,
-  // but calculated once when the image is imported.
+  // 5-pixel orthogonal average, calculated once when the image is imported.
+  // A wider window dilutes short edges and corners below the snap threshold.
   for (let x = 1; x < width; x++) {
     let sum = 0
     let count = 0
-    const firstEnd = Math.min(height - 1, 4)
+    const firstEnd = Math.min(height - 1, 2)
     for (let yy = 0; yy <= firstEnd; yy++) {
       sum += raw[yy * width + x]
       count++
@@ -322,8 +322,8 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
 
     for (let y = 0; y < height; y++) {
       vertical[y * width + x] = Math.round(sum / Math.max(1, count))
-      const leaving = y - 4
-      const entering = y + 5
+      const leaving = y - 2
+      const entering = y + 3
       if (leaving >= 0) {
         sum -= raw[leaving * width + x]
         count--
@@ -349,7 +349,7 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
     const row = y * width
     let sum = 0
     let count = 0
-    const firstEnd = Math.min(width - 1, 4)
+    const firstEnd = Math.min(width - 1, 2)
     for (let xx = 0; xx <= firstEnd; xx++) {
       sum += raw[row + xx]
       count++
@@ -357,8 +357,8 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
 
     for (let x = 0; x < width; x++) {
       horizontal[row + x] = Math.round(sum / Math.max(1, count))
-      const leaving = x - 4
-      const entering = x + 5
+      const leaving = x - 2
+      const entering = x + 3
       if (leaving >= 0) {
         sum -= raw[row + leaving]
         count--
@@ -377,38 +377,59 @@ function findVisualEdge(
   maps: EdgeMaps | null,
   p: Point,
   axis: "x" | "y",
-  radius: number
-): number | null {
+  radius: number,
+  stickPos: number | null
+): { pos: number; score: number } | null {
   if (maps == null) return null
 
   const center = axis === "x" ? p.x : p.y
   const max = axis === "x" ? maps.width - 1 : maps.height - 1
   const from = Math.max(1, Math.round(center - radius))
   const to = Math.min(max, Math.round(center + radius))
-  const fixedX = Math.max(0, Math.min(maps.width - 1, Math.round(p.x)))
-  const fixedY = Math.max(0, Math.min(maps.height - 1, Math.round(p.y)))
+  const fixedX = Math.round(p.x)
+  const fixedY = Math.round(p.y)
+
+  // Scan a few rows/columns around the finger: the finger row alone misses
+  // the edge whenever it sits a pixel outside the element. Off-center rows
+  // count for less so a parallel edge nearby cannot dominate.
+  const orthoWeights = [0.7, 0.85, 1, 0.85, 0.7]
 
   let bestPos = -1
   let bestScore = 0
-  let secondScore = 0
+  let bestEffective = 0
 
   for (let pos = from; pos <= to; pos++) {
-    const score = axis === "x"
-      ? maps.vertical[fixedY * maps.width + pos]
-      : maps.horizontal[pos * maps.width + fixedX]
+    let score = 0
+    for (let o = -2; o <= 2; o++) {
+      const w = orthoWeights[o + 2]
+      let raw = 0
+      if (axis === "x") {
+        const yy = fixedY + o
+        if (yy >= 0 && yy < maps.height) raw = maps.vertical[yy * maps.width + pos]
+      } else {
+        const xx = fixedX + o
+        if (xx >= 0 && xx < maps.width) raw = maps.horizontal[pos * maps.width + xx]
+      }
+      if (raw * w > score) score = raw * w
+    }
+    if (score < 10) continue
 
-    if (score > bestScore) {
-      secondScore = bestScore
+    // Nearest plausible edge wins over a stronger edge farther away, and
+    // the currently snapped position gets a bonus so the endpoint does
+    // not jitter between two edges while the finger moves slowly.
+    const dist = Math.abs(pos - center)
+    let effective = score * Math.pow(0.7, dist)
+    if (stickPos != null && pos === stickPos) effective *= 1.6
+
+    if (effective > bestEffective) {
+      bestEffective = effective
       bestScore = score
       bestPos = pos
-    } else if (score > secondScore) {
-      secondScore = score
     }
   }
 
-  if (bestPos < 0 || bestScore < 10) return null
-  if (secondScore > 0 && bestScore < 24 && bestScore < secondScore * 1.5) return null
-  return bestPos
+  if (bestPos < 0) return null
+  return { pos: bestPos, score: bestScore }
 }
 
 
@@ -645,6 +666,8 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
   const sourceEncodedRef = useRef<EncodedImageSource | null>()
   const edgeMapsRef = useRef<EdgeMaps | null>()
   const draftStartRef = useRef<{ point: Point; state: SnapState } | null>()
+  const grabOffsetRef = useRef<Point | null>()
+  const snapStickRef = useRef<{ x: number | null; y: number | null }>()
   marksRef.current = marks
 
   function cycleLayoutScale() {
@@ -992,26 +1015,64 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           )
           const alignThreshold = Math.max(1, 7 / Math.max(0.001, fit * zoom))
           const rawValue = axis === "x" ? p.x : p.y
-          const edge = findVisualEdge(edgeMapsRef.current ?? null, p, axis, visualRadius)
+          const stick = snapStickRef.current?.[axis] ?? null
+          const edge = findVisualEdge(
+            edgeMapsRef.current ?? null, p, axis, visualRadius, stick
+          )
 
-          if (edge != null) {
-            return { value: edge, snapped: true, kind: "edge" }
-          }
-
-          let value = Math.round(rawValue)
-          let best = alignThreshold + 1
+          // Nearest alignment candidate (other marks, image bounds).
+          let alignValue: number | null = null
+          let alignDist = alignThreshold + 1
           for (const candidate of candidates) {
             const d = Math.abs(candidate - rawValue)
-            if (d <= alignThreshold && d < best) {
-              best = d
-              value = Math.round(candidate)
+            if (d <= alignThreshold && d < alignDist) {
+              alignDist = d
+              alignValue = Math.round(candidate)
             }
           }
 
+          const stickRef = snapStickRef.current ?? { x: null, y: null }
+          snapStickRef.current = stickRef
+
+          function accept(value: number, kind: SnapKind) {
+            const clamped = Math.max(0, Math.min(limit, value))
+            stickRef[axis] = clamped
+            return { value: clamped, snapped: true, kind }
+          }
+
+          // An alignment point essentially under the finger is intent.
+          if (alignValue != null && alignDist <= 1) {
+            return accept(alignValue, "align")
+          }
+
+          if (edge != null) {
+            const edgeDist = Math.abs(edge.pos - rawValue)
+            // Alignment clearly closer than the edge wins; otherwise the
+            // visual edge is what the user is aiming at.
+            if (alignValue != null && alignDist < edgeDist - 1) {
+              return accept(alignValue, "align")
+            }
+            // Element edges sit on pt boundaries: when the gradient peak
+            // lands a pixel off the pt grid (anti-aliasing), prefer the
+            // grid position so measurements come out in whole pt.
+            if (layoutScale > 1) {
+              const grid = Math.round(edge.pos / layoutScale) * layoutScale
+              if (Math.abs(grid - edge.pos) <= 1) {
+                return accept(grid, "edge")
+              }
+            }
+            return accept(edge.pos, "edge")
+          }
+
+          if (alignValue != null) {
+            return accept(alignValue, "align")
+          }
+
+          stickRef[axis] = null
           return {
-            value: Math.max(0, Math.min(limit, value)),
-            snapped: best <= alignThreshold,
-            kind: best <= alignThreshold ? "align" : "none",
+            value: Math.max(0, Math.min(limit, Math.round(rawValue))),
+            snapped: false,
+            kind: "none",
           }
         }
 
@@ -1294,7 +1355,7 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           if (centerY < minCenterY) centerY = anchor.y + radius + gap
           centerY = Math.max(minCenterY, Math.min(maxCenterY, centerY))
 
-          const sample = 28
+          const sample = zoom >= 8 ? 14 : zoom >= 4 ? 20 : 28
           const c = size / 2
           const sampleScale = size / sample
           const rawSx = source.x - sample / 2
@@ -1589,11 +1650,23 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
               activeHandleRef.current = handle
               setActiveHandle(handle)
               setDraft(null)
+              // Keep the endpoint's offset from the finger so grabbing a
+              // handle does not make it jump to the finger center.
+              const current = marksRef.current ?? marks
+              const mark = current[handle.index]
+              const endpoint = handle.endpoint === "a" ? mark.a : mark.b
+              const grab = sourcePoint(g.startLocation)
+              grabOffsetRef.current = {
+                x: endpoint.x - grab.x,
+                y: endpoint.y - grab.y,
+              }
             }
           }
 
           if (handle != null) {
-            applyHandleMove(handle, sourcePoint(g.location))
+            const loc = sourcePoint(g.location)
+            const off = grabOffsetRef.current ?? { x: 0, y: 0 }
+            applyHandleMove(handle, { x: loc.x + off.x, y: loc.y + off.y })
             return
           }
 
@@ -1619,7 +1692,11 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
 
           const handle = activeHandleRef.current ?? null
           if (handle != null) {
-            applyHandleMove(handle, sourcePoint(g.location))
+            const loc = sourcePoint(g.location)
+            const off = grabOffsetRef.current ?? { x: 0, y: 0 }
+            applyHandleMove(handle, { x: loc.x + off.x, y: loc.y + off.y })
+            grabOffsetRef.current = null
+            snapStickRef.current = { x: null, y: null }
             setActiveHandle(null)
             activeHandleRef.current = null
     draftStartRef.current = null
@@ -1644,6 +1721,7 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
 
           const built = buildDraftMark(g.startLocation, g.location)
           const completed = built.mark
+          snapStickRef.current = { x: null, y: null }
 
           const nextMarks = [...(marksRef.current ?? marks), completed]
           marksRef.current = nextMarks
