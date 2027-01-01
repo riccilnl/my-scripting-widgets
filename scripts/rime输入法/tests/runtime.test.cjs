@@ -2236,7 +2236,7 @@ test("every accepted touch-down requests feedback and visual before synchronous 
     const scope = vm.createContext({
       machine:{begin:()=>true},
       speculativeResolvedRef:{current:false}, speculativeTapRef:{current:false},
-      definition:{}, props:{asciiMode:ascii},
+      definition:{}, props:{asciiMode:ascii}, details:{}, gapLetterAtRef:{current:null}, popupOverrideRef:{current:null},
       speculativeTapCommand:()=>speculative ? {type:"character", text:"q"} : null,
       onTouchStartRef:{current:()=>trace.push("feedback")},
       onCommandRef:{current:(_cmd, options)=>{assert.equal(options.feedback,false); assert.equal(options.speculation.phase,"begin"); assert.ok(options.speculation.token); trace.push("output")}},
@@ -2412,7 +2412,7 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       "interface StartupTrace {mark(name:string):void}",
       coordinator.slice(coordinator.indexOf("type RuntimeSchemas"),coordinator.indexOf("export type RimeRuntimeRequest"))
     ].join("\n"));
-    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early];
+    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early, path.join(root,"layout/hitGeometry.ts")];
     let result = spawnSync("tsc", flags, {encoding:"utf8"});
     if (result.error?.code === "ENOENT") {
       result = spawnSync("npx", ["--yes", "--package=typescript@5.9.3", "tsc", ...flags], {encoding:"utf8", timeout:90000});
@@ -2478,9 +2478,9 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
     dispatch(c){ if(c.type==="backspace")text=text.slice(0,-1); else text+=c.text; },
     feedbackRef:{current:{hapticsEnabled:true}},playKeyboardHaptic(){feedback++}});
   vm.runInContext(dispatchCode+"\nglobalThis.run=executeKeyCommand;",rootScope);
-  function key(label){
+  function key(label, landing){
     const definition={semantic:{kind:"letter"},actions:{tap:{type:"character",text:label},swipeUp:{type:"rimeText",text:"1"}}};
-    const scope=vm.createContext({...resolver,definition,props:{repeatBackspace:false},
+    const scope=vm.createContext({...resolver,definition,props:{repeatBackspace:false},gapLetterAtRef:{current:landing},popupOverrideRef:{current:undefined},
       machineRef:{current:createTouchIntentMachine()},spaceDragRef:{current:createSpaceDragController()},
       backspaceRepeatRef:{current:{stop(){}}},backspaceRepeatConsumedRef:{current:false},
       actionsRef:{current:definition.actions},speculativeTapRef:{current:null},speculativeResolvedRef:{current:false},
@@ -2491,7 +2491,7 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
       shouldCancelBackspaceRepeat:()=>false});
     vm.runInContext(logic+"\nglobalThis.callbacks={began:handleTouchChanged,moved:handleTouchChanged,ended:handleTouchEnded,cancelled:cancelTouchWithoutCommit,settled:settleAcceptedTouch};",scope);
     const adapter=createNativeTouchAdapter(scope.callbacks);
-    return {receive:(touchId,phase,dy=0)=>adapter.receive({touchId,phase,translation:{width:0,height:dy}}),dispose:adapter.dispose};
+    return {receive:(touchId,phase,dy=0,startLocation)=>adapter.receive({touchId,phase,startLocation,translation:{width:0,height:dy}}),dispose:adapter.dispose};
   }
   const a=key("a"), b=key("b");
   for(let i=0;i<100;i++){
@@ -2501,7 +2501,15 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
   assert.equal(text,"abaa".repeat(100));assert.equal(feedback,400);
   a.receive("swipe","began");a.receive("swipe","moved",-60);a.receive("swipe","ended",-60);
   assert.equal(text,"abaa".repeat(100)+"1");assert.equal(feedback,401);
-  a.dispose();b.dispose();
+  let looks=0; text=""; feedback=0;
+  const c=key("c",point=>{looks++;return point.y<0?{semantic:{kind:"letter"},actions:{tap:{type:"character",text:"d"}}}:undefined;});
+  c.receive("land","began",0,{x:4,y:-1}); assert.equal(text,"d"); assert.equal(feedback,1);
+  c.receive("land","moved",2,{x:4,y:4});c.receive("land","ended",2);
+  assert.equal(looks,1);assert.equal(text,"d");assert.equal(feedback,1);
+  c.receive("missing","began");c.receive("missing","ended");assert.equal(text,"dc");
+  c.receive("s","began",0,{x:4,y:-1});c.receive("s","moved",-60);c.receive("s","ended",-60);
+  assert.equal(text,"dc1");assert.equal(looks,2);assert.equal(feedback,3);
+  c.dispose();a.dispose();b.dispose();
 });
 
 test("all candidate labels grow without changing key sizes or row selection; blue highlight is legible", () => {
@@ -2950,4 +2958,96 @@ test("post-commit ranking handles new noun contexts and punctuation without reme
     assert.ok(values.length<=2);
     for(let i=1;i<full.length;i++)assert.deepEqual(words(full.slice(i),full),words(full),full);
   }
+});
+
+test("26-key function gaps favor Z/M without moving faces or changing bottom controls", () => {
+  const g=load("layout/hitGeometry.ts",["horizontalHitFrame","qwertyHitFrame"]);
+  for(const [row, widths, weights] of [[2,[51,34,34,34,34,34,34,34,51],[-1.25,1.25,0,0,0,0,0,1.25,-1.25]], [3,[68,40,140,40,68],[0,0,0,0,0]]]) {
+    let left=0,oldLeft=0;
+    widths.forEach((width,i)=>{
+      const old=g.horizontalHitFrame(i,widths.length,width,5);
+      const next=g.qwertyHitFrame(row,i,widths.length,width,5);
+      assert.equal(next.touchWidth-old.touchWidth, weights[i]);
+      assert.equal(left+next.visualOffsetX,oldLeft+old.visualOffsetX);
+      assert.ok(next.visualOffsetX>=0 && next.visualOffsetX+width<=next.touchWidth);
+      oldLeft+=old.touchWidth;left+=next.touchWidth;
+    });
+    assert.equal(left,oldLeft);
+  }
+});
+
+test("26-key gap landing chooses the nearer actual letter on down; visible faces never cross", () => {
+  const {resolveKeyboardMetrics}=load("layout/metrics.ts",["resolveKeyboardMetrics"]);
+  const {qwertyGapNeighbor}=load("layout/hitGeometry.ts",["qwertyGapNeighbor"]);
+  const rule={min:25,max:60,fraction:.15};
+  for(const width of [320,390,430,768]){
+    const m=resolveKeyboardMetrics(width,{keyboardBodyHeight:212,topSurfaceHeight:44},{t9LeftColumn:rule,t9RightColumn:rule,numericLeftColumn:rule,numericRightColumn:rule});
+    const w=m.letterWidth,h=m.keyHeight;
+    // Below Q's right corner, still in Q's rectangular hit frame but A's centre is nearer.
+    let p=qwertyGapNeighbor(m,0,0,w,h+2.9);
+    assert.deepEqual(p && [p.row,p.column],[1,0]);
+    for(const x of [0,w/2,w]) for(const y of [0,h/2,h]) assert.equal(qwertyGapNeighbor(m,0,0,x,y),undefined);
+    assert.equal(qwertyGapNeighbor(m,0,0,w/2,-1),undefined);
+    assert.equal(qwertyGapNeighbor(m,2,0,0,h+2.8),undefined);
+    assert.equal(qwertyGapNeighbor(m,0,0,NaN,h+2.9),undefined);
+  }
+});
+
+test("paired synthetic 26-key landing replay reports corrected and newly lost targets", () => {
+  const {resolveKeyboardMetrics}=load("layout/metrics.ts",["resolveKeyboardMetrics"]);
+  const g=load("layout/hitGeometry.ts",["horizontalHitFrame","qwertyHitFrame","verticalHitFrame","qwertyGapNeighbor"]);
+  const rules={min:25,max:60,fraction:.15};
+  let seed=0x95ac2be;
+  const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)+.5)/4294967296;
+  // Intents precede point generation, not chosen by the new resolver. Spread is a synthetic stress model.
+  const normal=()=>Math.sqrt(-2*Math.log(rand()))*Math.cos(2*Math.PI*rand());
+  const out={};
+  const tally=(group,old,now,intent)=>{
+    const item=out[group]??={total:0,before:0,after:0,rescued:0,lost:0};
+    item.total++;item.before+=+(old===intent);item.after+=+(now===intent);
+    item.rescued+=+(now===intent&&old!==intent);item.lost+=+(now!==intent&&old===intent);
+  };
+  for(const viewport of [320,390,430,768]) for(const height of [212,258]){
+    const m=resolveKeyboardMetrics(viewport,{keyboardBodyHeight:height,topSurfaceHeight:44},{t9LeftColumn:rules,t9RightColumn:rules,numericLeftColumn:rules,numericRightColumn:rules});
+    const keys=[Array.from("qwertyuiop"),Array.from("asdfghjkl"),["Shift",...Array.from("zxcvbnm"),"Backspace"],["123",",","Space","Mode","Enter"]];
+    const widths=[keys[0].map(()=>m.letterWidth),keys[1].map(()=>m.secondRowLetterWidth),keys[2].map((k,i)=>i===0||i===8?m.shiftWidth:m.thirdRowLetterWidth),Object.values(m.bottom)];
+    const layout=(enhanced)=>{
+      let top=0;
+      return keys.map((row,r)=>{
+        const vf=g.verticalHitFrame(r,4,m.keyHeight,m.rowSpacing);let left=0;
+        const cells=row.map((k,i)=>{
+          const inset=r===1?m.secondRowInset:0;
+          const f=enhanced?g.qwertyHitFrame(r,i,row.length,widths[r][i],5,inset,inset):g.horizontalHitFrame(i,row.length,widths[r][i],5,inset,inset);
+          const cell={k,r,i,l:left,t:top,right:left+f.touchWidth,bottom:top+vf.touchHeight,x:left+f.visualOffsetX,y:top+vf.visualOffsetY,w:widths[r][i]};
+          left+=f.touchWidth;return cell;
+        });top+=vf.touchHeight;return cells;
+      });
+    };
+    const old=layout(false),cur=layout(true),resolve=(rows,x,y,dynamic)=>{
+      const row=rows.find(r=>r[0].t<=y&&r[0].bottom>y);
+      const cell=row?.find(c=>c.l<=x&&c.right>x);if(!cell)return "";
+      if(dynamic&&/^[a-z]$/.test(cell.k)){
+        const alt=g.qwertyGapNeighbor(m,cell.r,cell.i-(cell.r===2?1:0),x-cell.x,y-cell.y);
+        if(alt)return keys[alt.row][alt.column+(alt.row===2?1:0)];
+      }
+      return cell.k;
+    };
+    for(const row of old) for(const c of row)for(let n=0;n<400;n++){
+      // One physical finger spread for all targets (not bigger noise for wider function keys).
+      const x=c.x+c.w/2+normal()*(m.letterWidth+5)*.29;
+      const y=c.y+m.keyHeight/2+normal()*(m.keyHeight+6)*.29;
+      const before=resolve(old,x,y,false),after=resolve(cur,x,y,true);
+      const category=/^[a-z]$/.test(c.k)?"letters":c.k==="Space"?"space":"controls";
+      tally(category,before,after,c.k);tally("all",before,after,c.k);
+      if(["z","m","Shift","Backspace","Space","Mode",","].includes(c.k))tally("key:"+c.k,before,after,c.k);
+      if(x>=c.x&&x<c.x+c.w&&y>=c.y&&y<c.y+m.keyHeight)assert.equal(after,c.k,"visible face misrouted");
+    }
+  }
+  console.log("QWERTY_PAIRED_SYNTHETIC",JSON.stringify(out));
+  assert.equal(out.all.total,105600);
+  assert.ok(out.letters.after>out.letters.before);
+  assert.ok(out.controls.lost>0,"report function-key tradeoff, do not hide it");
+  assert.ok(out.all.after>out.all.before);
+  for(const k of [",","Mode","Space"])assert.equal(out["key:"+k].before,out["key:"+k].after,k);
+
 });

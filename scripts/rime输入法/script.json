@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.114",
+  "version": "0.3.115",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Improve post-commit suggestions with multi-word context and fill short learned menus.",
+  "description": "Refine 26-key touch targets for letter-row gaps, Shift and Backspace, without waiting for lift.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

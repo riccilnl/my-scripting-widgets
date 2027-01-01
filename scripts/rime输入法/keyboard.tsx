@@ -31,7 +31,7 @@ import {
   type KeyboardMetrics,
   type ResolvedKeyboardLayout
 } from "./layout/metrics";
-import { horizontalHitFrame, verticalHitFrame, type HorizontalHitFrame, type VerticalHitFrame } from "./layout/hitGeometry";
+import { horizontalHitFrame, qwertyHitFrame, qwertyGapNeighbor, verticalHitFrame, type HorizontalHitFrame, type VerticalHitFrame } from "./layout/hitGeometry";
 import { InputController } from "./core/input/InputController";
 import { RimeEngine, type RimeSnapshot } from "./core/rime/RimeEngine";
 import { postCommitEntries } from "./core/rime/PostCommitSuggestions";
@@ -945,10 +945,11 @@ function KeyboardRoot(props: {
     definition: KeyDefinition,
     width: number,
     metrics: KeyboardMetrics,
-    hit?: Partial<HorizontalHitFrame & VerticalHitFrame>
+    hit?: Partial<HorizontalHitFrame & VerticalHitFrame>,
+    gapLetterAt?: Parameters<typeof KeyView>[0]["gapLetterAt"]
   ) {
     const keyProps: Parameters<typeof KeyView>[0] = {
-      definition,
+      definition, gapLetterAt,
       preferences: keyFacePreferences,
       actionHints: keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined,
       skin, colors, width, height: metrics.keyHeight,
@@ -970,7 +971,7 @@ function KeyboardRoot(props: {
     return <KeyView key={definition.id} {...keyProps} />;
   }
 
-  function renderPartitionedKey(
+  function renderQwertyKey(
     definition: KeyDefinition,
     width: number,
     index: number,
@@ -980,17 +981,14 @@ function KeyboardRoot(props: {
     leadingInset = 0,
     trailingInset = 0
   ) {
-    return renderKey(definition, width, metrics, {
-      ...horizontalHitFrame(
-        index,
-        count,
-        width,
-        metrics.keySpacing,
-        leadingInset,
-        trailingInset
-      ),
-      ...verticalHitFrame(rowIndex, 4, metrics.keyHeight, metrics.rowSpacing)
-    });
+    const frame = qwertyHitFrame(rowIndex, index, count, width, metrics.keySpacing, leadingInset, trailingInset);
+    const vertical = verticalHitFrame(rowIndex, 4, metrics.keyHeight, metrics.rowSpacing);
+    const column = rowIndex === 2 ? index - 1 : index;
+    return renderKey(definition, width, metrics, { ...frame, ...vertical },
+      definition.semantic.kind !== "letter" ? undefined : (point) => {
+        const target = qwertyGapNeighbor(metrics, rowIndex, column, point.x - frame.visualOffsetX, point.y - vertical.visualOffsetY);
+        return target ? keyCatalog.qwertyRows[target.row]?.[target.column] : undefined;
+      });
   }
 
   function renderQwerty(metrics: KeyboardMetrics) {
@@ -1028,7 +1026,7 @@ function KeyboardRoot(props: {
       <VStack spacing={0} frame={{ width: metrics.width, height: metrics.bodyHeight }}>
         <HStack spacing={0} frame={{ width: metrics.width, height: row0Touch.touchHeight }}>
           {row1.map((definition, index) =>
-            renderPartitionedKey(
+            renderQwertyKey(
               definition,
               metrics.letterWidth,
               index,
@@ -1040,7 +1038,7 @@ function KeyboardRoot(props: {
         </HStack>
         <HStack spacing={0} frame={{ width: metrics.width, height: row1Touch.touchHeight }}>
           {row2.map((definition, index) =>
-            renderPartitionedKey(
+            renderQwertyKey(
               definition,
               metrics.secondRowLetterWidth,
               index,
@@ -1054,7 +1052,7 @@ function KeyboardRoot(props: {
         </HStack>
         <HStack spacing={0} frame={{ width: metrics.width, height: row2Touch.touchHeight }}>
           {thirdRowDefinitions.map((definition, index) =>
-            renderPartitionedKey(
+            renderQwertyKey(
               definition,
               thirdRowWidths[index],
               index,
@@ -1066,7 +1064,7 @@ function KeyboardRoot(props: {
         </HStack>
         <HStack spacing={0} frame={{ width: metrics.width, height: row3Touch.touchHeight }}>
           {bottomDefinitions.map((definition, index) =>
-            renderPartitionedKey(
+            renderQwertyKey(
               definition,
               bottomWidths[index],
               index,
@@ -1133,14 +1131,10 @@ function KeyboardRoot(props: {
           </HStack>
           <HStack spacing={0} frame={{ width: leftCenterWidth, height: rowTouches[3].touchHeight }}>
             {bottomDefinitions.map((definition, index) =>
-              renderPartitionedKey(
-                definition,
-                bottomWidths[index],
-                index,
-                bottomDefinitions.length,
-                3,
-                metrics
-              )
+              renderKey(definition, bottomWidths[index], metrics, {
+                ...horizontalHitFrame(index, bottomDefinitions.length, bottomWidths[index], metrics.keySpacing),
+                ...rowTouches[3]
+              })
             )}
           </HStack>
         </VStack>

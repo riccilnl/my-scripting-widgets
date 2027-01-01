@@ -55,6 +55,7 @@ type Props = {
   touchHeight?: number;
   visualOffsetX?: number;
   visualOffsetY?: number;
+  gapLetterAt?: (point: { x: number; y: number }) => KeyDefinition | undefined;
   shifted?: boolean;
   capsLocked?: boolean;
   asciiMode?: boolean;
@@ -118,6 +119,9 @@ export function KeyView(props: Props) {
   const backspaceRepeatConsumedRef = useRef(false);
   const speculativeTapRef = useRef<object | null>(null);
   const speculativeResolvedRef = useRef(false);
+  const gapLetterAtRef = useRef(props.gapLetterAt);
+  gapLetterAtRef.current = props.gapLetterAt;
+  const popupOverrideRef = useRef<string | undefined>(undefined);
   const backspaceRepeatStartTimerRef = useRef<any>(null);
   const longPressTimerRef = useRef<any>(null);
   const actionsRef = useRef(definition.actions);
@@ -145,13 +149,15 @@ export function KeyView(props: Props) {
     : skin.visuals.keyHintQwertyHorizontalInset;
   const keyHintTrackWidth = Math.max(16, width - keyHintHorizontalInset * 2);
   const keyHintHalfWidth = Math.max(8, keyHintTrackWidth / 2);
-  const popupLabel = definition.semantic.kind === "letter"
+  const basePopupLabel = definition.semantic.kind === "letter"
     || definition.semantic.kind === "t9"
     || (definition.semantic.kind === "text"
       && definition.semantic.textRole === "numeric"
       && /^\d$/.test(definition.semantic.text))
     ? face.centerText
     : undefined;
+  const altLabel = pressed ? popupOverrideRef.current : undefined;
+  const popupLabel = altLabel ? (props.shifted || props.capsLocked ? altLabel.toUpperCase() : altLabel) : basePopupLabel;
   const popupVisible = props.keyPopupEnabled && pressed && !!popupLabel;
   const popupWidth = width + skin.visuals.keyPopupExtraWidth;
   const popupEdge = visualOffsetX <= 0.5
@@ -269,10 +275,16 @@ export function KeyView(props: Props) {
 
         if (machine.begin()) {
           speculativeResolvedRef.current = false;
-          const speculative = speculativeTapCommand(definition);
+          const ordinary = speculativeTapCommand(definition);
           // Each accepted physical down owns exactly one immediate feedback
           // and pressed-state request. Neither waits on the host/Rime bridge.
           onTouchStartRef.current?.();
+          // Decide once from the initial landing, never wait for a move/up to settle a letter.
+          const pointed = ordinary && gapLetterAtRef.current && details?.startLocation
+            ? gapLetterAtRef.current(details.startLocation) : undefined;
+          const alternate = pointed ? speculativeTapCommand(pointed) : null;
+          const speculative = alternate ?? ordinary;
+          popupOverrideRef.current = alternate?.type === "character" ? alternate.text : undefined;
           setPressedVisual(true);
           if (speculative) {
             const token = {};
@@ -402,6 +414,7 @@ export function KeyView(props: Props) {
   }
   const nativeTouchProps: ScriptingNativeTouchViewProps = useMemo(() => ({
     onTouchGesture: {
+      coordinateSpace: "local",
       onEvent: (event: NativeKeyTouchEvent) => {
         const observe = nativeTimingRef.current;
         if (!observe || event.phase === "moved") {
