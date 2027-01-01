@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.112",
+  "version": "0.3.113",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Offer offline next-word candidates from the first Wanxiang Lite commit, preserving native learned results and prediction settings.",
+  "description": "Add Chinese–English mixed composition, guard Shift during pinyin and rank offline suggestions using Wanxiang collocations.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

@@ -1485,7 +1485,7 @@ test("actual keyboard dispatch replays startup letters through Rime, not stale h
     executeHostCommand:cmd=>{host.push(cmd.type)}, executeUnreadyInputFallback,
     editController:{insertTextReplacingSelectAll:s=>host.push(s),consumeSelectionForDeletion:()=>false},
     CustomKeyboard:{deleteBackward:()=>host.push("DELETE")}, shiftedRef:ref(false),capsLockedRef:ref(false),
-    lastShiftTapRef:ref(0),asciiMode:false, surfaceLayer:"main",sync:{idle(){}}
+    lastShiftTapRef:ref(0),compositionActiveRef:ref(false),asciiMode:false, surfaceLayer:"main",sync:{idle(){}}
   });
   const fn=source.slice(source.indexOf("  function dispatch(command:"),source.indexOf("  function moveSpaceDrag("));
   vm.runInContext(stripTypeScriptTypes(fn,{mode:"transform"})+"\nglobalThis.key=dispatch",scope);
@@ -2705,7 +2705,7 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   const ctrl=new InputController(engine);
   const space=ctrl.dispatch({type:"space"},state);
   assert.equal(space.insertText," ");publish(space.snapshot);assert.deepEqual(items(),[]);
-  publish({context:null,commit:"下班"});assert.deepEqual(items(),["了","前","后"]);
+  publish({context:null,commit:"下班"});assert.deepEqual(items(),["后","前","了"]);
   const oldPick=store.getSnapshot().revision;
   const key=ctrl.dispatch({type:"character",text:"t"},state);publish(key.snapshot);
   assert.deepEqual(items(),["天"]);selectCandidate(-1,oldPick);assert.equal(marked,"t");
@@ -2858,5 +2858,47 @@ test("offline lookup prefers contiguous context only when a longer corpus head i
   for(const bucket of NEXT_WORD_BUCKETS)for(const line of bucket.split("\n")){
     const head=line.split(" ")[0];
     for(let i=1;i<head.length;i++)assert.deepEqual(words(head.slice(i),()=>head),words(head),head+"/"+i);
+  }
+});
+
+test("pinyin ignores Shift and double taps, including the key following a queued character",()=>{
+  const {InputController}=load("core/input/InputController.ts",["InputController"]);
+  let keys="",ascii=false;
+  const engine={get asciiMode(){return ascii},peek:()=>({context:null,commit:null}),
+    processKey:k=>{keys+=String.fromCharCode(k);return {context:{preedit:keys},commit:null,consumed:true}}};
+  const c=new InputController(engine);
+  let s={...state};
+  for(const [n,v] of [..."wo^^yong^iphonedazi"].entries()){
+    const t=v==="^"?{type:"toggleShift"}:{type:"character",text:v};
+    s=c.dispatch(t,{...s,composingChinese:!!keys},1000+n*50);
+    assert.equal(s.shifted,false);assert.equal(s.capsLocked,false);
+    if(v==="^")assert.equal(s.lastShiftTapAt,0);
+  }
+  assert.equal(keys,"woyongiphonedazi");
+  const shift={type:"toggleShift"};
+  const next=c.dispatch(shift,{...s,composingChinese:false},1980);
+  assert.equal(next.shifted,true);assert.equal(next.capsLocked,false);
+  ascii=true;
+  const en=c.dispatch(shift,{...state},3000);
+  assert.equal(c.dispatch({type:"character",text:"j"},en).insertText,"J");
+  assert.equal(c.dispatch(shift,en,3200).capsLocked,true);
+  const src=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  assert.match(src,/composingChinese: compositionActiveRef\.current && !hostAsciiRef\.current/);
+});
+
+test("offline collocations are specific to the committed word, with stable split-context ranking",()=>{
+  const {NEXT_WORD_BUCKETS}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const words=(s,before)=>Array.from(postCommitEntries(s,()=>before),x=>x.candidate.text);
+  for(const [head,word] of [["天气","预报"],["苹果","手机"],["价格","便宜"],["信用","卡"],["微信","群"]]){
+    assert.equal(words(head)[0],word);
+    assert.deepEqual(words(head.slice(-1),head),words(head));
+  }
+  for (const bucket of NEXT_WORD_BUCKETS)for (const line of bucket.split("\n")){
+    if(!line)continue;
+    const [head,...items]=line.split(" ");
+    assert.ok(items.length>0&&items.length<=5);
+    assert.equal(new Set(items).size,items.length);
+    assert.ok(!items.includes("汤姆"));
   }
 });

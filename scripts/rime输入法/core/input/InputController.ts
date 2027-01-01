@@ -10,6 +10,7 @@ type InputState = {
   forceAscii?: boolean;
   /** Host and candidate UI already agree that this is idle ASCII input. */
   idleAsciiView?: boolean;
+  composingChinese?: boolean;
 };
 
 type InputEffect = {
@@ -78,12 +79,18 @@ export class InputController {
 
     switch (command.type) {
       case "toggleShift": {
+        // A stray Shift during pinyin must not uppercase the next key or
+        // arm a double tap across the commit boundary.
+        if (state.composingChinese && !state.forceAscii && !this.engine.asciiMode) {
+          return { snapshot: { context: null, commit: null },
+            shifted: false, capsLocked: false, lastShiftTapAt: 0 };
+        }
         let shifted: boolean;
         let capsLocked: boolean;
         if (state.capsLocked) {
           capsLocked = false;
           shifted = false;
-        } else if (nowMs - state.lastShiftTapAt < 430) {
+        } else if (state.lastShiftTapAt > 0 && nowMs - state.lastShiftTapAt < 430) {
           capsLocked = true;
           shifted = true;
         } else {

@@ -638,6 +638,8 @@ function KeyboardRoot(props: {
       capsLocked: capsLockedRef.current,
       lastShiftTapAt: lastShiftTapRef.current,
       forceAscii: hostAsciiRef.current,
+      // Sample at dispatch, including queued startup input. No native read.
+      composingChinese: compositionActiveRef.current && !hostAsciiRef.current,
       idleAsciiView: asciiMode && !markedTextActiveRef.current &&
         !compositionActiveRef.current && !candidateExpanded &&
         !candidateStore.getSnapshot().candidates.length && !t9PinyinStore.getSnapshot().compositionActive

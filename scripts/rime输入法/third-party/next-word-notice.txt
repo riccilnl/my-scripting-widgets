@@ -123,3 +123,12 @@ yly123, Yorwba, youngprocreate, yss123231, ytmssroutlookcom, yue_dongchen, YueBe
 yusukekan, yutaka, yuya, yuzazaza, yw_0611, Zac2333, zaynchen, ZDrakido, zebra, ZeroAurora, zhangsan, zhangtai
 zhangxr91, zhangzhang, Zhanmusi, zhaoxin, zhou24, zhoucantd, zhoudoufu, zhouj1955, Zifre, zineb, ziska, zmoo
 znc, Zoe, ZPVIP, zustiger, zvzuibqx, zweisamkeit, zyfwong, zzztat
+
+Starting in 0.3.113 the script combines the Tatoeba rankings with a
+transformed subset of the Wanxiang Lite base lexicon by amzxyz and the
+Rime Wanxiang contributors, from https://github.com/amzxyz/rime-wanxiang
+(v18.4.3, dicts/jichu.lite.dict.yaml). Wanxiang attribution and license
+https://creativecommons.org/licenses/by/4.0/
+The build tool extracts weighted suffix continuations, downweights
+generic continuations and merges them into the offline table. Personal
+data is not used for this transformation. No endorsement is implied.
