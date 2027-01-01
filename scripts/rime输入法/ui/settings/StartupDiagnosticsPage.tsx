@@ -162,7 +162,7 @@ export function StartupDiagnosticsPage() {
               ) : null}
               {Object.entries(probeReport.stages ?? {}).map(([stage, stat]) => {
                 const names: Record<string,string> = { beganDelivery:"按下事件送达", beganNative:"原生分派（按下）",
-                  beganJS:"JS 按下回调", endedJS:"JS 抬起回调", beganToHostRequest:"JS 按下至宿主请求",
+                  beganJS:"JS 按下回调", endedJS:"JS 抬起回调", spaceEndedJSToHostRequest:"空格抬手 JS 回调至首个宿主写入请求（非屏幕呈现）", beganToHostRequest:"JS 按下至宿主请求",
                   rimeDispatch:"输入控制器（含 Rime）", hostWrite:"宿主写入调用", candidateUI:"候选/UI 更新请求",
                   beganToHapticRequest:"JS 按下至震动请求", hapticCall:"原生震动调用（非实际震感）" };
                 return stat ? <Text key={stage}>{(names[stage] ?? stage) + "：" + stat.count + " 次；P50≤" +

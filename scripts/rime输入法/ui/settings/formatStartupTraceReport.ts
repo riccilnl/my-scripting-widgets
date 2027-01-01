@@ -8,6 +8,13 @@ export function formatStartupTraceReport(report: StartupTraceReport): string {
   const marks = report.marks;
   const total = marks.length ? marks[marks.length - 1].elapsedMs : 0;
   const timeAt = (phase: string): number | null => {
+    // Focus changes cancel buffered keys. Use the start of the batch that actually replayed.
+    if (phase === "input.firstBeforeReady") {
+      for (let i = marks.length - 1; i >= 0; --i) {
+        if (marks[i].phase === phase) return marks[i].elapsedMs;
+      }
+      return null;
+    }
     const mark = marks.find((item) => item.phase === phase);
     return mark ? mark.elapsedMs : null;
   };
@@ -26,6 +33,9 @@ export function formatStartupTraceReport(report: StartupTraceReport): string {
       : timeAt("rime.deployStatus." + stage + ".idle") !== null ? "未部署" : "未知";
   };
   const critical = [
+    interval("首个暂存按键排队", "input.firstBeforeReady", "input.replayBegin"),
+    interval("首个暂存指令回调耗时（非屏幕呈现）", "input.replayBegin", "input.firstReplayReturned"),
+    interval("暂存输入全部回放", "input.replayBegin", "input.replayDrained"),
     interval("Effect 调度等待", "ui.present.return", "ui.effect.begin"),
     interval("Rime.setup", "rime.setup.begin", "rime.setup.end"),
     interval("Schema 提前枚举（与挂载等待可重叠）", "rime.schemas.prefetch.begin", "rime.schemas.prefetch.end"),

@@ -68,7 +68,7 @@ type Props = {
   keyPopupEnabled: boolean;
   onTouchStart?: () => void;
   onNativeTiming?: (timing: NativeTouchTiming) => void;
-  onNativePhase?: (phase: "began" | null) => void;
+  onNativePhase?: (phase: "began" | "spaceEnded" | null) => void;
   onCommand: (command: KeyboardCommand | KeyboardCommand[], options?: { feedback?: boolean; speculation?: TouchSpeculation }) => void;
 };
 
@@ -132,6 +132,7 @@ export function KeyView(props: Props) {
   const onCommandRef = useRef(props.onCommand);
   const onTouchStartRef = useRef(props.onTouchStart);
   const nativeTimingRef = useRef(props.onNativeTiming);
+  const isSpaceKey = definition.semantic.kind === "space";
   const nativePhaseRef = useRef(props.onNativePhase);
   nativePhaseRef.current = props.onNativePhase;
   nativeTimingRef.current = props.onNativeTiming;
@@ -438,11 +439,13 @@ export function KeyView(props: Props) {
           return;
         }
         const started = t9ProbeNow();
-        if (event.phase === "began") nativePhaseRef.current?.("began");
+        const phase = event.phase === "began" ? "began" :
+          event.phase === "ended" && isSpaceKey ? "spaceEnded" : null;
+        if (phase) nativePhaseRef.current?.(phase);
         let disposition: NativeTouchDisposition | undefined;
         try { disposition = nativeTouchAdapterRef.current?.receive(event); }
         finally {
-          if (event.phase === "began") nativePhaseRef.current?.(null);
+          if (phase) nativePhaseRef.current?.(null);
           // Uptime timestamps share a native clock; JS uses only its own elapsed time.
           try { observe({
             phase: event.phase,
@@ -454,7 +457,7 @@ export function KeyView(props: Props) {
         }
       }
     }
-  }), []);
+  }), [isSpaceKey]);
   // Keep DragGesture on iOS 17 only. Never attach both gesture systems.
   const manualGesture = useMemo(() => USE_NATIVE_KEY_TOUCH ? undefined : ({
     gesture: DragGesture({ minDistance: 0, coordinateSpace: "local" })

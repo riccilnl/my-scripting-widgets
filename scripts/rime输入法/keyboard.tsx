@@ -198,6 +198,7 @@ function KeyboardRoot(props: {
     if (startupInput.active) {
       clearKeyboardActionQueue();
       startupInput.cancel();
+      firstInputBeforeReadyRef.current = false;
     }
   }
   const candidateStoreRef = useRef<CandidateViewStore | null>(null);
@@ -236,6 +237,7 @@ function KeyboardRoot(props: {
   const [ready, setReady] = useState(false);
   // Diagnostic-only timestamp for the first Rime-bound tap before setup ends.
   const firstInputBeforeReadyRef = useRef(false);
+  const activeStartupTraceRef = useRef(props.startupTrace);
   const [error, setError] = useState<string | null>(null);
   const [hostTraits, setHostTraits] = useState(props.initialHostTraits);
   const hostTraitsRef = useRef(hostTraits);
@@ -393,6 +395,8 @@ function KeyboardRoot(props: {
     const { chineseLayout, preferredSchemaId } = selection;
     const initialSchemaPrefetch = firstSession.current ? props.initialSchemaPrefetch : undefined;
     const startupTrace = firstSession.current ? props.startupTrace : createStartupTrace();
+    activeStartupTraceRef.current = startupTrace;
+    if (!firstSession.current) firstInputBeforeReadyRef.current = false;
     startupTrace?.setLayout(chineseLayout);
     startupTrace?.mark("ui.effect.begin");
     if (!firstSession.current) {
@@ -447,8 +451,18 @@ function KeyboardRoot(props: {
         startupTrace?.mark("ui.readyRequested");
         publish(engine.peek());
         startupTrace?.mark("ui.firstPublished");
+        // Persist the opt-in trace only AFTER releasing queued input; its one
+        // synchronous write must not sit between session readiness and replay.
+        if (startupTrace && startupInput.active) {
+          startupTrace.mark("input.replayBegin");
+          let first = true;
+          startupInput.drain(cmd => {
+            dispatch(cmd, true);
+            if (first) { first = false; startupTrace.mark("input.firstReplayReturned"); }
+          });
+          startupTrace.mark("input.replayDrained");
+        } else startupInput.drain(cmd => dispatch(cmd, true));
         startupTrace?.finish("ready");
-        startupInput.drain(cmd => dispatch(cmd, true));
       })
       .catch((error) => {
         if (!disposed) {
@@ -807,6 +821,7 @@ function KeyboardRoot(props: {
   function dispatch(command: KeyboardCommand, replaying = false) {
     const recorder = touchDiagnosticsRef.current;
     if (!replaying) {
+      if (command.type === "space") recorder?.markSpaceCommand();
       recorder?.recordActivity("commands");
       if (command.type === "character") recorder?.recordActivity("characterCommands");
     }
@@ -819,7 +834,7 @@ function KeyboardRoot(props: {
         startupInput.offer(command, hostAsciiRef.current)) {
       if (!firstInputBeforeReadyRef.current) {
         firstInputBeforeReadyRef.current = true;
-        props.startupTrace?.mark("input.firstBeforeReady");
+        activeStartupTraceRef.current?.mark("input.firstBeforeReady");
       }
       return;
     }

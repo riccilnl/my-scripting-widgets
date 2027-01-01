@@ -1484,7 +1484,7 @@ test("actual keyboard dispatch replays startup letters through Rime, not stale h
   const mode=ref(false), ctrl=ref(null);
   const scope=vm.createContext({
     touchDiagnosticsRef:ref(null), controllerRef:ctrl, rimeFailedRef:ref(false), hostAsciiRef:mode,
-    startupInput:q, firstInputBeforeReadyRef:ref(false), props:{startupTrace:{mark:s=>marks.push(s)}},
+    startupInput:q, firstInputBeforeReadyRef:ref(false), activeStartupTraceRef:ref({mark:s=>marks.push(s)}), props:{},
     engineRef:ref(null), utilityRef:ref(null), utilityForCommand:()=>undefined, isHostCommand:cmd=>cmd.type==="nextKeyboard", cancelStartupInput:()=>q.cancel(),
     executeHostCommand:cmd=>{host.push(cmd.type)}, executeUnreadyInputFallback,
     editController:{insertTextReplacingSelectAll:s=>host.push(s),consumeSelectionForDeletion:()=>false},
@@ -2299,6 +2299,11 @@ test("26-key opt-in stage histograms separate press delivery, JS, and host write
   assert.equal(r.stages.hostWrite.maxMs,17);
   assert.equal(r.stages.hostWrite.p95UpperMs,1);
   assert.equal(r.stages.beganDelivery.count,40);
+  d.setNativePhase("spaceEnded"); clock+=3; d.markHostRequest();d.setNativePhase(null); // swipe/drag: exclude
+  d.setNativePhase("spaceEnded"); d.markSpaceCommand();clock+=7;d.markHostRequest();d.markHostRequest();d.setNativePhase(null);
+  d.setNativePhase("spaceEnded");d.markSpaceCommand();d.setNativePhase(null);d.markHostRequest(); // not a late outcome
+  d.flush();const sp=readT9ProbeReport().stages.spaceEndedJSToHostRequest;
+  assert.equal(sp.count,1);assert.equal(sp.maxMs,7);
 });
 
 test("input diagnostics saves one native key across cached process Storage and survives missing uptime fields", () => {
@@ -4008,7 +4013,7 @@ test("numeric rail returns to the entry surface only after a committed symbol", 
     const ctx=vm.createContext({history,item:null,ready,controllerRef:ref(ready?controller:null),startupInput,
       numericOriginRef:ref(undefined),surfaceLayer:initial,asciiMode:ascii,engineRef:ref(engine),utilityRef:ref(null),utilityForCommand:()=>undefined,
       feedbackRef:ref({hapticsEnabled:true}),touchDiagnosticsRef:ref(null),rimeFailedRef:ref(false),
-      firstInputBeforeReadyRef:ref(false),props:{},hostAsciiRef:ref(false),shiftedRef:ref(false),
+      firstInputBeforeReadyRef:ref(false),activeStartupTraceRef:ref(null),props:{},hostAsciiRef:ref(false),shiftedRef:ref(false),
       capsLockedRef:ref(false),lastShiftTapRef:ref(0),compositionActiveRef:ref(Boolean(consumed)),
       markedTextActiveRef:ref(false),candidateExpanded:false,candidateStore:{getSnapshot:()=>({candidates:[]})},
       t9PinyinStore:{getSnapshot:()=>({compositionActive:false})},sync:{idle(){}}, isHostCommand:()=>false,
@@ -4257,4 +4262,26 @@ test("a selected document range is not speculatively replaced before a private u
     assert.ok(utilityForCommand(commandForTouchResolution(definition.actions,{type:"gesture",gesture:"swipeDown"})));
     selected="";assert.equal(speculativeTapCommand(definition,()=>selected).text,"a");
   }
+});
+
+test("startup replays acknowledged queued commands before the single trace write", () => {
+  const source = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const start=source.indexOf('        startupTrace?.mark("ui.firstPublished");');
+  const end=source.indexOf('        startupTrace?.finish("ready");',start)+'        startupTrace?.finish("ready");'.length;
+  assert.ok(start>=0 && end>start);
+  const {StartupInputBuffer}=load("keyboard/input/UnreadyInputFallback.ts",["StartupInputBuffer"]);
+  const startupInput=new StartupInputBuffer(), events=[];
+  const startupTrace={mark:s=>events.push(s),finish:s=>events.push("write "+s)};
+  startupInput.offer({type:"character",text:"n"},false);startupInput.offer({type:"space"},false);
+  const scope={startupInput,startupTrace,dispatch:(c,replay)=>{assert.ok(replay);events.push("command "+c.type);}};
+  vm.runInNewContext(source.slice(start,end),scope);
+  assert.deepEqual(events,["ui.firstPublished","input.replayBegin","command character","input.firstReplayReturned","command space","input.replayDrained","write ready"]);
+  events.length=0;vm.runInNewContext(source.slice(start,end),scope);assert.deepEqual(events,["ui.firstPublished","write ready"]);
+});
+
+test("startup report times the replayed input batch after host focus cancels the previous one", () => {
+  const {formatStartupTraceReport}=load("ui/settings/formatStartupTraceReport.ts",["formatStartupTraceReport"]);
+  const events=[["input.firstBeforeReady",5],["input.firstBeforeReady",17],["input.replayBegin",25],["input.firstReplayReturned",31],["input.replayDrained",36]];
+  const rendered=formatStartupTraceReport({recordedAt:0,layout:"qwerty",outcome:"ready",marks:events.map(([phase,elapsedMs])=>({phase,elapsedMs}))});
+  assert.ok(rendered.includes("首个暂存按键排队 8 ms"));assert.ok(rendered.includes("非屏幕呈现） 6 ms"));assert.ok(rendered.includes("暂存输入全部回放 11 ms"));
 });

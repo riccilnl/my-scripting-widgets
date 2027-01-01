@@ -17,7 +17,7 @@ const CHECKPOINT_MAX_DIRTY_MS = 1500;
 const STAGE_BOUNDS_MS = [0.25,0.5,1,2,4,8,12,16,24,32,48,64,96,128,200,500,1000,2000] as const;
 export type InputStage = "beganDelivery" | "beganNative" | "beganJS" | "endedJS" |
   "beganToHostRequest" | "rimeDispatch" | "hostWrite" | "candidateUI" |
-  "beganToHapticRequest" | "hapticCall";
+  "beganToHapticRequest" | "hapticCall" | "spaceEndedJSToHostRequest";
 export type InputStageReport = { count: number; p50UpperMs: number; p95UpperMs: number; maxMs: number };
 type Histogram = { bins: number[]; count: number; maxMs: number };
 
@@ -152,6 +152,8 @@ export class T9ProbeDiagnostics {
   private readonly checkpointCosts = { count: 0, totalMs: 0, maxMs: 0 };
   private rimeVersion: string | undefined;
   private beganAt: number | null = null;
+  private spaceEndedAt: number | null = null;
+  private spaceCommand = false;
   private readonly revision = readControl().revision;
   private stopped = false;
   private dirty = false;
@@ -199,10 +201,17 @@ export class T9ProbeDiagnostics {
     if (this.beganAt !== null) this.recordStage("beganToHapticRequest", t9ProbeNow() - this.beganAt);
   }
 
-  setNativePhase(phase: "began" | null): void {
+  setNativePhase(phase: "began" | "spaceEnded" | null): void {
     this.beganAt = phase === "began" ? t9ProbeNow() : null;
+    this.spaceEndedAt = phase === "spaceEnded" ? t9ProbeNow() : null;
+    this.spaceCommand = false;
   }
+  markSpaceCommand(): void { this.spaceCommand = this.spaceEndedAt !== null; }
   markHostRequest(): void {
+    if (this.spaceCommand && this.spaceEndedAt !== null) {
+      this.recordStage("spaceEndedJSToHostRequest", t9ProbeNow() - this.spaceEndedAt);
+      this.spaceCommand = false;
+    }
     if (this.beganAt === null) return;
     this.recordStage("beganToHostRequest", t9ProbeNow() - this.beganAt);
     this.beganAt = null;
