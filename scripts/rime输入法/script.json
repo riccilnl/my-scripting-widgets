@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.127",
+  "version": "0.3.128",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Use neighboring words to rank mistyped long pinyin, prefetch horizontal candidates, and swipe up on the comma key for a period.",
+  "description": "Compare competing contextual long-sentence corrections, rather than letting the first spelling repair suppress a stronger one.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

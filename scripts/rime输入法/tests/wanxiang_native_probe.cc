@@ -79,8 +79,16 @@ int main(int argc,char**argv){
     auto start=steady_clock::now();
     for(char c:line){
       auto st=steady_clock::now();auto cpu=clock();a->process_key(sid,c,0);auto cpu1=clock();
-      RIME_STRUCT(RimeContext,k);a->get_context(sid,&k);a->free_context(&k);
-      if(string(argv[3])=="bench")cout<<"KEY "<<duration<double,milli>(steady_clock::now()-st).count()<<" "<<(cpu1-cpu)*1000.0/CLOCKS_PER_SEC<<" "<<(clock()-cpu1)*1000.0/CLOCKS_PER_SEC<<'\n';
+      RIME_STRUCT(RimeContext,k);a->get_context(sid,&k);
+      const bool trace = string(argv[3])=="bench-prefix";
+      string prefix;
+      if (trace) for(int n=0;n<k.menu.num_candidates;n++) {
+        if(n) prefix+="|";
+        prefix+=k.menu.candidates[n].text;
+      }
+      a->free_context(&k);
+      if(string(argv[3])=="bench" || trace)cout<<"KEY "<<duration<double,milli>(steady_clock::now()-st).count()<<" "<<(cpu1-cpu)*1000.0/CLOCKS_PER_SEC<<" "<<(clock()-cpu1)*1000.0/CLOCKS_PER_SEC<<'\n';
+      if(trace)cout<<"PREFIX "<<prefix<<'\n';
     }
     double ms=duration<double,milli>(steady_clock::now()-start).count();
     RIME_STRUCT(RimeContext,ctx);a->get_context(sid,&ctx);

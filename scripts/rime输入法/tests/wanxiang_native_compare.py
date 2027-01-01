@@ -42,6 +42,7 @@ def main():
     parser.add_argument("--progress", action="store_true", help="print progress to stderr during a long native run")
     parser.add_argument("--details", action="store_true",
                         help="include menus and per-key [CPU ms, wall ms] for pooled comparisons")
+    parser.add_argument("--prefixes", action="store_true", help="include actual first-page candidate order after every key")
     args = parser.parse_args()
     if not os.environ.get("RIME_LUA_PLUGIN"):
         parser.error("Set RIME_LUA_PLUGIN to the actual librime-lua plugin")
@@ -69,7 +70,7 @@ def main():
                 err = (work / (side + ".err")).open("w+")
                 files.append(err)
                 procs[side] = subprocess.Popen(
-                    [str(args.probe.resolve()), str(args.scheme.resolve()), str(user), "bench"],
+                    [str(args.probe.resolve()), str(args.scheme.resolve()), str(user), "bench-prefix" if args.prefixes else "bench"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1
                 )
 
@@ -77,7 +78,7 @@ def main():
                 process = procs[side]
                 process.stdin.write(raw + "\n")
                 process.stdin.flush()
-                times = []
+                times, prefixes = [], []
                 while True:
                     line = process.stdout.readline()
                     if not line:
@@ -85,11 +86,13 @@ def main():
                     if line.startswith("KEY "):
                         _, wall, process_cpu, context_cpu = line.split()
                         times.append((float(process_cpu) + float(context_cpu), float(wall)))
+                    elif line.startswith("PREFIX ") and args.prefixes:
+                        prefixes.append(line[len("PREFIX "):].rstrip("\n").split("|"))
                     else:
                         result = line.rstrip("\n").split("\t")
-                        if result[0] != raw or len(result) not in (4, 5) or len(times) != len(raw):
+                        if result[0] != raw or len(result) not in (4, 5) or len(times) != len(raw) or (args.prefixes and len(prefixes) != len(raw)):
                             raise RuntimeError("unexpected native probe receipt: " + line)
-                        return times, result[3].split("|"), result[4] if len(result) == 5 else ""
+                        return times, result[3].split("|"), result[4] if len(result) == 5 else "", prefixes
 
             grammar_evidence = {}
             for side in order:
@@ -107,7 +110,7 @@ def main():
                 both = {side: input_raw(side, raw) for side in (order if i % 2 == 0 else order[::-1])}
                 counters[kind, "total"] += 1
                 for side in order:
-                    _, menu, commit = both[side]
+                    _, menu, commit, _ = both[side]
                     counters[kind, side + "_recall"] += expected in menu
                     counters[kind, side + "_top3"] += expected in menu[:3]
                     counters[kind, side + "_first"] += bool(menu and menu[0] == expected)
@@ -123,6 +126,9 @@ def main():
                     for side in order:
                         receipts[-1][side + "_keys_ms"] = both[side][0]
                         receipts[-1][side + "_menu"] = both[side][1]
+                if args.prefixes:
+                    for side in order:
+                        receipts[-1][side + "_prefixes"] = both[side][3]
         finally:
             for process in procs.values():
                 if process.stdin:
