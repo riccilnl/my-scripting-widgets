@@ -292,36 +292,29 @@ export class RimeEngine {
     let scanned = 0;
     const skipCount = Math.max(0, Math.floor(skip));
 
+    let menu: typeof initial | undefined | null = initial;
     try {
-      while (scanned < limit && guard < 256) {
-        const menu = this.session.context?.menu;
-        if (!menu) break;
+      while (menu && scanned < limit && guard < 256) {
         const pageSize = Math.max(1, menu.pageSize ?? 1);
         const pageCandidates = menu.candidates ?? [];
         const base = Math.max(0, menu.pageNo ?? 0) * pageSize;
-        let consumedFromPage = 0;
-        for (let index = 0; index < pageCandidates.length && scanned < limit; index += 1) {
-          if (scanned >= skipCount) {
-            items.push({
-              candidate: pageCandidates[index],
-              originalIndex: base + index
-            });
-          }
-          scanned += 1;
-          consumedFromPage += 1;
+        const take = Math.min(pageCandidates.length, Math.ceil(limit - scanned));
+        // Skip the already-published prefix by range, not candidate by candidate.
+        for (let index = Math.max(0, skipCount - scanned); index < take; index++) {
+          items.push({ candidate: pageCandidates[index], originalIndex: base + index });
         }
-        if (scanned >= limit) {
-          hasMore = consumedFromPage < pageCandidates.length || !menu.isLastPage;
-          break;
-        }
-        if (menu.isLastPage) break;
+        scanned += take;
+        hasMore = take < pageCandidates.length || !menu.isLastPage;
+        if (scanned >= limit || menu.isLastPage) break;
         const pageBefore = menu.pageNo ?? 0;
-        if (!this.mutateKey(KEY_PAGE_DOWN)) break;
-        const pageAfter = this.session.context?.menu?.pageNo ?? pageBefore;
-        if (pageAfter <= pageBefore) break;
-        guard += 1;
+        const moved = this.mutateKey(KEY_PAGE_DOWN);
+        // A context read crosses the native bridge and materializes the menu.
+        // Reuse it through the next iteration; never reuse it across a mutation.
+        menu = this.session.context?.menu;
+        if (!moved || !menu || (menu.pageNo ?? 0) <= pageBefore) break;
+        guard++;
       }
-      if (!hasMore) hasMore = !(this.session.context?.menu?.isLastPage ?? true);
+      if (scanned < limit) hasMore = !(menu?.isLastPage ?? true);
     } finally {
       let menu = this.session.context?.menu;
       let restoreGuard = 0;

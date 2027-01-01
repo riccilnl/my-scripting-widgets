@@ -3185,7 +3185,6 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
   const { createNativeTouchAdapter }=load("keyboard/input/NativeTouchAdapter.ts",["createNativeTouchAdapter"],timerGlobals);
   const touch=load("keyboard/input/TouchIntentMachine.ts",["createTouchIntentMachine","LONG_PRESS_DURATION"]);
   const repeat=load("keyboard/input/BackspaceRepeatController.ts",["createBackspaceRepeatController","shouldCancelBackspaceRepeat","BACKSPACE_LONG_PRESS_DURATION","BACKSPACE_REPEAT_SAFETY_DURATION"],timerGlobals);
-  const { createSpaceDragController }=load("keyboard/input/SpaceDragController.ts",["createSpaceDragController"]);
   const resolver=load("keyboard/input/keyActionResolver.ts",["speculativeTapCommand","commandForTouchResolution","commandsForSpeculativeResolution"]);
   const { resolvedKeyActionMap }=load("keyboard/actions/defaultKeyActions.ts",["resolvedKeyActionMap"]);
   const { backspaceActionMap }=load("keyboard/actions/specialKeyActions.ts",["backspaceActionMap"]);
@@ -3208,7 +3207,7 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
     const scope=vm.createContext({...timerGlobals,...touch,...repeat,...resolver,definition,props:{repeatBackspace:isBackspace},
       actionsRef:ref(definition.actions), correctedActionsRef:ref(undefined),
       gapLetterAtRef:ref(landing), popupOverrideRef:ref(undefined), machineRef:ref(null),
-      spaceDragRef:ref(createSpaceDragController()),backspaceRepeatRef:ref(repeat.createBackspaceRepeatController()),
+      spaceDragRef:ref(null),backspaceRepeatRef:ref(isBackspace ? repeat.createBackspaceRepeatController() : null),
       backspaceRepeatConsumedRef:ref(false),speculativeTapRef:ref(null),speculativeResolvedRef:ref(false),
       backspaceRepeatStartTimerRef:ref(null),longPressTimerRef:ref(null),
       activeHorizontalDragRef:ref(undefined),horizontalDragRef:ref(undefined),
@@ -3766,7 +3765,10 @@ test("ordinary candidate store appends real absolute indices without changing ta
   const rev=store.getSnapshot().revision;
   assert.equal(fixture.counts.pageDown,0);
   for(const [skip,expected] of [[6,18],[18,30],[30,42],[42,43]]){
+    const previous={...fixture.counts};
     const batch=engine.collectCandidateBatch(skip+12,skip);
+    const keyCalls=["pageDown","pageUp","highlight"].reduce((n,k)=>n+fixture.counts[k]-previous[k],0);
+    assert.ok(fixture.counts.context-previous.context<=keyCalls+2,"at most one menu snapshot per navigation plus initial and restore");
     assert.equal(store.appendPage(rev,skip,batch),true);
     assert.equal(store.getSnapshot().candidates.length,expected);
     assert.deepEqual(fixture.state(),{page:0,highlight:2});

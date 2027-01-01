@@ -4,24 +4,12 @@ import type {
   KeyGestureActionOverride,
   KeyGestureOverrides
 } from "../contracts/preferences";
-import {
-  emptyKeyActionPreferencesValue,
-  normalizeKeyActionPreferencesValue
-} from "../contracts/preferences";
 export type {
   ConfigurableKeyGesture,
   KeyActionPreferences,
   KeyGestureActionOverride,
   KeyGestureOverrides
 } from "../contracts/preferences";
-
-export function emptyKeyActionPreferences(): KeyActionPreferences {
-  return emptyKeyActionPreferencesValue();
-}
-
-export function normalizeKeyActionPreferences(value: any): KeyActionPreferences {
-  return normalizeKeyActionPreferencesValue(value);
-}
 
 export function hasKeyGestureOverride(
   preferences: KeyActionPreferences,

@@ -13,7 +13,7 @@ import {
   writeKeyboardSettings,
   type ChineseLayoutId
 } from "../../settings/keyboardSettings";
-import type { T9CustomKeyActionMode } from "../../settings/t9CustomKeyPreferences";
+import type { T9CustomKeyActionMode } from "../../contracts/preferences";
 import {
   FUNCTION_INSTRUCTION_GROUPS,
   functionInstructionForCommand,

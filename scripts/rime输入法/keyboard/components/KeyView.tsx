@@ -142,8 +142,8 @@ export function KeyView(props: Props) {
     adaptiveSwipe: USE_NATIVE_KEY_TOUCH && definition.semantic.kind === "t9",
     supportsSwipe: (gesture) => Boolean((correctedActionsRef.current ?? actionsRef.current)[gesture])
   });
-  if (!spaceDragRef.current) spaceDragRef.current = createSpaceDragController();
-  if (!backspaceRepeatRef.current) backspaceRepeatRef.current = createBackspaceRepeatController();
+  if (props.horizontalDrag && !spaceDragRef.current) spaceDragRef.current = createSpaceDragController();
+  if (props.repeatBackspace && !backspaceRepeatRef.current) backspaceRepeatRef.current = createBackspaceRepeatController();
   const pressVisual = keyPressVisualState(pressed, skin.visuals.keyPressScale);
   const keyHintHorizontalInset = definition.semantic.kind === "t9"
     ? skin.visuals.keyHintT9HorizontalInset
@@ -264,11 +264,11 @@ export function KeyView(props: Props) {
 
         const machine = machineRef.current;
         const spaceDrag = spaceDragRef.current;
-        if (!machine || !spaceDrag) return;
+        if (!machine) return;
         const translation = dragTranslation(details);
         const horizontalDrag = activeHorizontalDragRef.current;
 
-        if (horizontalDrag && spaceDrag.isConsumed()) {
+        if (horizontalDrag && spaceDrag?.isConsumed()) {
           const drag = spaceDrag.update(translation, horizontalDrag.stepSize);
           if (drag.steps !== 0) horizontalDrag.onSteps(drag.steps);
           return;
@@ -302,14 +302,14 @@ export function KeyView(props: Props) {
             onCommandRef.current(speculative, { feedback: false, speculation: { token, phase: "begin" } });
           }
           activeHorizontalDragRef.current = horizontalDragRef.current;
-          spaceDrag.begin();
+          spaceDrag?.begin();
           scheduleLongPress();
           scheduleBackspaceRepeatStart();
           backspaceRepeatConsumedRef.current = false;
         }
 
         const activeDrag = activeHorizontalDragRef.current;
-        if (activeDrag) {
+        if (activeDrag && spaceDrag) {
           const drag = spaceDrag.update(translation, activeDrag.stepSize);
           if (drag.consumed) {
             clearLongPressTimer();
@@ -345,7 +345,7 @@ export function KeyView(props: Props) {
         backspaceRepeatRef.current?.stop();
         const machine = machineRef.current;
         const spaceDrag = spaceDragRef.current;
-        if (!machine || !spaceDrag) return;
+        if (!machine) return;
         const translation = dragTranslation(details);
         const horizontalDrag = activeHorizontalDragRef.current;
         activeHorizontalDragRef.current = undefined;
@@ -354,26 +354,26 @@ export function KeyView(props: Props) {
           backspaceRepeatConsumedRef.current = false;
           setPressedVisual(false);
           machine.cancel();
-          spaceDrag.reset();
+          spaceDrag?.reset();
           correctedActionsRef.current = undefined;
           return;
         }
 
-        if (horizontalDrag) {
+        if (horizontalDrag && spaceDrag) {
           const drag = spaceDrag.update(translation, horizontalDrag.stepSize);
           if (drag.consumed) {
             if (drag.steps !== 0) horizontalDrag.onSteps(drag.steps);
             undoSpeculativeTap();
             setPressedVisual(false);
             machine.cancel();
-            spaceDrag.reset();
+            spaceDrag?.reset();
             correctedActionsRef.current = undefined;
             return;
           }
         }
 
         const resolution = machine.end(translation);
-        spaceDrag.reset();
+        spaceDrag?.reset();
         setPressedVisual(false);
         emitResolution(resolution);
         correctedActionsRef.current = undefined;
