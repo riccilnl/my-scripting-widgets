@@ -7,14 +7,13 @@ export type ToolbarToolDescriptor = {
   title: string;
   systemImage: string;
   command: KeyboardCommand;
-  opticalOffsetY?: number;
 };
 
 export const TOOLBAR_TOOL_CATALOG: readonly ToolbarToolDescriptor[] = [
   { id: "cursor-left", title: "光标左移", systemImage: "arrow.left", command: { type: "moveCursor", offset: -1 } },
   { id: "line-start", title: "行首", systemImage: "text.line.first.and.arrowtriangle.forward", command: { type: "moveLineStart" } },
   { id: "select-all", title: "全选", systemImage: "selection.pin.in.out", command: { type: "toggleSelectAll" } },
-  { id: "cut", title: "剪切", systemImage: "scissors", command: { type: "cut" }, opticalOffsetY: 1 },
+  { id: "cut", title: "剪切", systemImage: "scissors", command: { type: "cut" } },
   { id: "copy", title: "复制", systemImage: "doc.on.doc", command: { type: "copy" } },
   { id: "paste", title: "粘贴", systemImage: "doc.on.clipboard", command: { type: "paste" } },
   { id: "line-end", title: "行尾", systemImage: "text.line.last.and.arrowtriangle.forward", command: { type: "moveLineEnd" } },
@@ -35,8 +34,7 @@ export function toolbarItemsForIds(ids: readonly ToolbarToolId[]): ToolbarItem[]
     result.push({
       id: item.id,
       systemImage: item.systemImage,
-      command: item.command,
-      opticalOffsetY: item.opticalOffsetY
+      command: item.command
     });
   }
   return result;

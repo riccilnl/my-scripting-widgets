@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.124",
+  "version": "0.3.125",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Keep corrected 26-key letter taps, swipes and long presses bound to the same touch.",
+  "description": "Align all idle toolbar icons by their visible strokes and lower the row slightly.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

@@ -10,6 +10,7 @@ import {
   Text,
   useEffect,
   useRef,
+  useState,
   VStack,
   ZStack
 } from "scripting";
@@ -19,6 +20,8 @@ import { firstDisplayLine, type CandidateEntry } from "../../core/rime/Candidate
 import { createCandidateScrollPager } from "../runtime/CandidateScrollPager";
 import { createCandidateAutoScroll } from "../runtime/CandidateAutoScroll";
 import { ToolbarStrip, type ToolbarItem } from "../toolbar/ToolbarStrip";
+import { prepareToolbarGlyphs } from "../toolbar/glyphMetrics";
+import { ToolbarGlyph } from "../toolbar/ToolbarGlyph";
 import { resolveKeyboardHeaderMode } from "../toolbar/headerMode";
 
 type Props = {
@@ -76,6 +79,12 @@ export function CandidateBar(props: Props) {
     candidateCount: props.candidates.length
   });
   const toolbarMode = headerMode === "toolbar" && props.showToolbar;
+  const [, refreshGlyphs] = useState(0);
+  useEffect(() => {
+    if (!toolbarMode) return;
+    const names = ["house", ...props.toolbarItems.map(item => item.systemImage), "keyboard.chevron.compact.down"];
+    return prepareToolbarGlyphs(names, props.skin.visuals.toolbarIconSize, () => refreshGlyphs(n => n + 1));
+  }, [toolbarMode, props.toolbarItems, props.skin.visuals.toolbarIconSize]);
   const rightButtonImage = postCommitMode
     ? "xmark.circle"
     : hasCandidates
@@ -140,12 +149,8 @@ export function CandidateBar(props: Props) {
               contentShape="rect"
               onTapGesture={() => props.onCommand({ type: "keyboardHome" })}
             >
-              <Image
-                systemName="house"
-                font={props.skin.visuals.toolbarIconSize}
-                offset={{ x: props.skin.visuals.toolbarHomeIconOffsetX, y: 0 }}
-                allowsHitTesting={false}
-              />
+              <ToolbarGlyph name="house" size={props.skin.visuals.toolbarIconSize}
+                x={props.skin.visuals.toolbarHomeIconOffsetX} />
             </ZStack>
           )
           : null}
@@ -275,12 +280,11 @@ export function CandidateBar(props: Props) {
           contentShape="rect"
           onTapGesture={() => postCommitMode ? props.onDismissSuggestions(props.revision) : hasCandidates ? props.onToggleExpanded() : props.onDismissKeyboard()}
         >
-          <Image
-            systemName={rightButtonImage}
-            font={props.skin.visuals.toolbarIconSize}
-            offset={{ x: props.skin.visuals.toolbarTrailingIconOffsetX, y: 0 }}
-            allowsHitTesting={false}
-          />
+          {toolbarMode
+            ? <ToolbarGlyph name={rightButtonImage} size={props.skin.visuals.toolbarIconSize}
+                x={props.skin.visuals.toolbarTrailingIconOffsetX} />
+            : <Image systemName={rightButtonImage} font={props.skin.visuals.toolbarIconSize}
+                offset={{ x: props.skin.visuals.toolbarTrailingIconOffsetX, y: 0 }} allowsHitTesting={false} />}
         </ZStack>
       </HStack>
       <VStack frame={{ width: horizontalInset, height: props.height }} />

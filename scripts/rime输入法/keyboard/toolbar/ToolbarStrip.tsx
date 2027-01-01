@@ -1,12 +1,13 @@
-import { HStack, Image, ScrollView, ZStack } from "scripting";
+import { HStack, ScrollView, ZStack } from "scripting";
 import type { KeyboardCommand } from "../../contracts/action";
 import type { KeyboardSkin, SkinColors } from "../../contracts/skin";
+
+import { ToolbarGlyph } from "./ToolbarGlyph";
 
 export type ToolbarItem = {
   id: string;
   systemImage: string;
   command: KeyboardCommand;
-  opticalOffsetY?: number;
 };
 
 export function ToolbarStrip(props: {
@@ -46,12 +47,8 @@ export function ToolbarStrip(props: {
             contentShape="rect"
             onTapGesture={() => props.onCommand(item.command)}
           >
-            <Image
-              systemName={item.systemImage}
-              font={props.skin.visuals.toolbarIconSize}
-              offset={{ x: visualCenterCorrectionX, y: item.opticalOffsetY ?? 0 }}
-              allowsHitTesting={false}
-            />
+            <ToolbarGlyph name={item.systemImage} size={props.skin.visuals.toolbarIconSize}
+              x={visualCenterCorrectionX} />
           </ZStack>
         ))}
       </HStack>

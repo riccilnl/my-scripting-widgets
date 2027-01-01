@@ -3783,3 +3783,81 @@ test("ordinary candidate store appends real absolute indices without changing ta
   assert.equal(store.getSnapshot().candidates.length,6);
   assert.equal(store.appendPage(rev,6,{items:[],hasMore:false}),false,"old composition ignored even with same first page");
 });
+
+test("toolbar optical axis centers the ink, not the symbol canvas, without changing hit frames", () => {
+  const rasters = new Map();
+  const calls = [];
+  const { toolbarGlyph, TOOLBAR_OPTICAL_DROP_PT } = load("keyboard/toolbar/glyphMetrics.ts",
+    ["toolbarGlyph", "TOOLBAR_OPTICAL_DROP_PT"], {
+      UIImage: { fromSFSymbol(name) {
+        calls.push(name);
+        const r = rasters.get(name);
+        if (!r) return null;
+        return { applySymbolConfiguration() {
+          return { width: r.w, height: r.h, renderedIn: () => r.raster };
+        } };
+      }},
+      UIImageSymbolConfiguration: { pointSize: n => n }
+    });
+  // Asymmetric and symmetric masks include transparent padding and antialiasing.
+  for (const [name, width, height, rows] of [
+    ["bubble", 16, 14, [[2,200],[3,255],[9,127]]],
+    ["bottom-heavy", 14, 19, [[8,30],[12,190],[15,255]]],
+    ["centered", 20, 12, [[2,100],[9,100]]],
+    ["tall", 13, 21, [[8,100],[20,200]]]
+  ]) {
+    const bytes = new Uint8Array(width * height * 4);
+    let mass=0, moment=0;
+    for (const [y, a] of rows) { bytes[(y*width+3)*4+3] = a; mass+=a; moment+=(y+.5)*a; }
+    const raster = { getPixelData: () => ({width, height, data:{toUint8Array:()=>bytes}}) };
+    rasters.set(name, {w:width, h:height, raster});
+    const g = toolbarGlyph(name,20);
+    assert.ok(g && g.image === raster);
+    const renderedInk = (moment/mass/height - .5) * g.height;
+    assert.ok(Math.abs(renderedInk + g.offsetY - TOOLBAR_OPTICAL_DROP_PT) < 1e-8);
+    assert.equal(toolbarGlyph(name,20),g);
+    assert.equal(calls.filter(v=>v===name).length,1);
+  }
+  assert.equal(TOOLBAR_OPTICAL_DROP_PT, 2);
+  assert.equal(toolbarGlyph("unavailable",20),null);
+  assert.equal(toolbarGlyph("unavailable",20),null);
+  assert.equal(calls.filter(v=>v==="unavailable").length,1);
+  const sr = p => fs.readFileSync(path.join(root,p),"utf8");
+  assert.doesNotMatch(sr("keyboard/toolbar/toolCatalog.ts"),/opticalOffsetY/);
+  for (const p of ["keyboard/toolbar/ToolbarStrip.tsx","keyboard/components/CandidateBar.tsx"]) {
+    assert.match(sr(p), /<ToolbarGlyph\b/);
+    assert.match(sr(p), /contentShape="rect"/);
+  }
+  assert.match(sr("keyboard/components/CandidateBar.tsx"), /toolbarMode\s*\?\s*<ToolbarGlyph/);
+});
+
+test("idle glyph preparation yields between symbols, cancels for typing and reuses the cache", () => {
+  const queue = new Map(), prepared=[], refresh=[];
+  let id=0;
+  const m=load("keyboard/toolbar/glyphMetrics.ts",
+    ["prepareToolbarGlyphs","cachedToolbarGlyph"], {
+      setTimeout(fn) { queue.set(++id,fn); return id; }, clearTimeout(n){queue.delete(n);},
+      UIImage:{fromSFSymbol(name){prepared.push(name); return null;}},
+      UIImageSymbolConfiguration:{pointSize:n=>n}
+    });
+  function step(){const [k,fn]=queue.entries().next().value;queue.delete(k);fn();}
+  const names=["house","clipboard","text.bubble","scissors","doc.on.doc","doc.on.clipboard","selection.pin.in.out","keyboard.chevron.compact.down"];
+  for (const name of names) m.cachedToolbarGlyph(name,20);
+  assert.equal(prepared.length,0);
+  const stop=m.prepareToolbarGlyphs(names,20,()=>refresh.push("first"));
+  assert.equal(prepared.length,0);
+  step(); step(); stop();
+  assert.equal(queue.size,0);
+  assert.deepEqual(prepared,names.slice(0,2));
+  m.prepareToolbarGlyphs(names,20,()=>refresh.push("complete"));
+  while (queue.size) {const n=prepared.length;step();assert.equal(prepared.length,n+1);}
+  assert.deepEqual(prepared,names);
+  assert.deepEqual(refresh,["complete"]);
+  for(let i=0;i<30;i++) m.prepareToolbarGlyphs(names,20,()=>refresh.push("unnecessary"));
+  assert.equal(queue.size,0);
+  assert.deepEqual(refresh,["complete"]);
+  m.prepareToolbarGlyphs(names,22,()=>refresh.push("resized"));
+  while(queue.size) step();
+  assert.equal(prepared.length,names.length*2);
+  assert.deepEqual(refresh,["complete","resized"]);
+});
