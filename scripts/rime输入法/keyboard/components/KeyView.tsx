@@ -125,6 +125,7 @@ export function KeyView(props: Props) {
   const backspaceRepeatStartTimerRef = useRef<any>(null);
   const longPressTimerRef = useRef<any>(null);
   const actionsRef = useRef(definition.actions);
+  const correctedActionsRef = useRef<KeyDefinition["actions"] | undefined>(undefined);
   const horizontalDragRef = useRef(props.horizontalDrag);
   const activeHorizontalDragRef = useRef<typeof props.horizontalDrag>(undefined);
   const onCommandRef = useRef(props.onCommand);
@@ -139,7 +140,7 @@ export function KeyView(props: Props) {
   onTouchStartRef.current = props.onTouchStart;
   if (!machineRef.current) machineRef.current = createTouchIntentMachine({
     adaptiveSwipe: USE_NATIVE_KEY_TOUCH && definition.semantic.kind === "t9",
-    supportsSwipe: (gesture) => Boolean(actionsRef.current[gesture])
+    supportsSwipe: (gesture) => Boolean((correctedActionsRef.current ?? actionsRef.current)[gesture])
   });
   if (!spaceDragRef.current) spaceDragRef.current = createSpaceDragController();
   if (!backspaceRepeatRef.current) backspaceRepeatRef.current = createBackspaceRepeatController();
@@ -228,11 +229,11 @@ export function KeyView(props: Props) {
     if (speculativeTapRef.current) {
       const token = speculativeTapRef.current;
       speculativeTapRef.current = null;
-      onCommandRef.current(commandsForSpeculativeResolution(actionsRef.current, resolution),
+      onCommandRef.current(commandsForSpeculativeResolution(correctedActionsRef.current ?? actionsRef.current, resolution),
         { feedback: false, speculation: { token, phase: "resolve" } });
       return;
     }
-    const command = commandForTouchResolution(actionsRef.current, resolution);
+    const command = commandForTouchResolution(correctedActionsRef.current ?? actionsRef.current, resolution);
     if (command) onCommandRef.current(command, { feedback: false });
   }
 
@@ -245,7 +246,7 @@ export function KeyView(props: Props) {
 
   function scheduleLongPress() {
     clearLongPressTimer();
-    if (!actionsRef.current.longPress) return;
+    if (!(correctedActionsRef.current ?? actionsRef.current).longPress) return;
     longPressTimerRef.current = setTimeout(() => {
       longPressTimerRef.current = null;
       const machine = machineRef.current;
@@ -283,6 +284,9 @@ export function KeyView(props: Props) {
           const pointed = ordinary && gapLetterAtRef.current && details?.startLocation
             ? gapLetterAtRef.current(details.startLocation) : undefined;
           const alternate = pointed ? speculativeTapCommand(pointed) : null;
+          // Keep the chosen letter's entire gesture map for this touch. The native
+          // adapter still owns the physical surface and touchId, independently.
+          correctedActionsRef.current = alternate && pointed ? pointed.actions : undefined;
           const speculative = alternate ?? ordinary;
           popupOverrideRef.current = alternate?.type === "character" ? alternate.text : undefined;
           setPressedVisual(true);
@@ -345,6 +349,7 @@ export function KeyView(props: Props) {
           setPressedVisual(false);
           machine.cancel();
           spaceDrag.reset();
+          correctedActionsRef.current = undefined;
           return;
         }
 
@@ -356,6 +361,7 @@ export function KeyView(props: Props) {
             setPressedVisual(false);
             machine.cancel();
             spaceDrag.reset();
+            correctedActionsRef.current = undefined;
             return;
           }
         }
@@ -364,6 +370,7 @@ export function KeyView(props: Props) {
         spaceDrag.reset();
         setPressedVisual(false);
         emitResolution(resolution);
+        correctedActionsRef.current = undefined;
   }
 
   function cancelTouchWithoutCommit() {
@@ -375,6 +382,7 @@ export function KeyView(props: Props) {
     machineRef.current?.cancel();
     spaceDragRef.current?.reset();
     activeHorizontalDragRef.current = undefined;
+    correctedActionsRef.current = undefined;
     setPressedVisual(false);
   }
 
@@ -392,6 +400,7 @@ export function KeyView(props: Props) {
     machineRef.current?.cancel();
     spaceDragRef.current?.reset();
     activeHorizontalDragRef.current = undefined;
+    correctedActionsRef.current = undefined;
     setPressedVisual(false);
   }
 

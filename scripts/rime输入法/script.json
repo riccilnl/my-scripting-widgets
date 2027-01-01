@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.115",
+  "version": "0.3.116",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Refine 26-key touch targets for letter-row gaps, Shift and Backspace, without waiting for lift.",
+  "description": "Keep corrected 26-key letter taps, swipes and long presses bound to the same touch.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

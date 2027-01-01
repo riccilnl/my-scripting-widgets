@@ -2236,7 +2236,7 @@ test("every accepted touch-down requests feedback and visual before synchronous 
     const scope = vm.createContext({
       machine:{begin:()=>true},
       speculativeResolvedRef:{current:false}, speculativeTapRef:{current:false},
-      definition:{}, props:{asciiMode:ascii}, details:{}, gapLetterAtRef:{current:null}, popupOverrideRef:{current:null},
+      definition:{}, props:{asciiMode:ascii}, details:{}, correctedActionsRef:{current:undefined}, gapLetterAtRef:{current:null}, popupOverrideRef:{current:null},
       speculativeTapCommand:()=>speculative ? {type:"character", text:"q"} : null,
       onTouchStartRef:{current:()=>trace.push("feedback")},
       onCommandRef:{current:(_cmd, options)=>{assert.equal(options.feedback,false); assert.equal(options.speculation.phase,"begin"); assert.ok(options.speculation.token); trace.push("output")}},
@@ -2412,7 +2412,24 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       "interface StartupTrace {mark(name:string):void}",
       coordinator.slice(coordinator.indexOf("type RuntimeSchemas"),coordinator.indexOf("export type RimeRuntimeRequest"))
     ].join("\n"));
-    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early, path.join(root,"layout/hitGeometry.ts")];
+    const touchSource=fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
+    const binding=path.join(dir,"touch-binding.ts");
+    const bindingStart=touchSource.indexOf("          const ordinary = speculativeTapCommand(definition);");
+    const bindingEnd=touchSource.indexOf("          setPressedVisual(true);",bindingStart);
+    assert.ok(bindingStart>=0&&bindingEnd>bindingStart);
+    fs.writeFileSync(binding,[
+      `import type {KeyDefinition} from ${mod("contracts/key")};`,
+      `import type {TouchIntentResolution,SwipeGesture} from ${mod("keyboard/input/TouchIntentMachine")};`,
+      `import {speculativeTapCommand,commandsForSpeculativeResolution,commandForTouchResolution} from ${mod("keyboard/input/keyActionResolver")};`,
+      "declare const definition:KeyDefinition, actionsRef:{current:KeyDefinition['actions']},correctedActionsRef:{current:KeyDefinition['actions']|undefined};",
+      "declare const details:{startLocation?:{x:number;y:number}}, gapLetterAtRef:{current?: (point:{x:number;y:number})=>KeyDefinition|undefined},onTouchStartRef:{current?:()=>void},popupOverrideRef:{current:string|undefined};",
+      touchSource.slice(bindingStart,bindingEnd),
+      "declare const resolution:TouchIntentResolution;",
+      touchSource.split("\n").find(line=>line.includes("supportsSwipe: (gesture)")).replace("supportsSwipe: (gesture)", "const supportsSwipe = (gesture:SwipeGesture)"),
+      "commandsForSpeculativeResolution(correctedActionsRef.current ?? actionsRef.current, resolution);",
+      "commandForTouchResolution(correctedActionsRef.current ?? actionsRef.current, resolution);"
+    ].join("\n"));
+    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early, binding, path.join(root,"layout/hitGeometry.ts")];
     let result = spawnSync("tsc", flags, {encoding:"utf8"});
     if (result.error?.code === "ENOENT") {
       result = spawnSync("npx", ["--yes", "--package=typescript@5.9.3", "tsc", ...flags], {encoding:"utf8", timeout:90000});
@@ -2480,7 +2497,7 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
   vm.runInContext(dispatchCode+"\nglobalThis.run=executeKeyCommand;",rootScope);
   function key(label, landing){
     const definition={semantic:{kind:"letter"},actions:{tap:{type:"character",text:label},swipeUp:{type:"rimeText",text:"1"}}};
-    const scope=vm.createContext({...resolver,definition,props:{repeatBackspace:false},gapLetterAtRef:{current:landing},popupOverrideRef:{current:undefined},
+    const scope=vm.createContext({...resolver,definition,props:{repeatBackspace:false},correctedActionsRef:{current:undefined},gapLetterAtRef:{current:landing},popupOverrideRef:{current:undefined},
       machineRef:{current:createTouchIntentMachine()},spaceDragRef:{current:createSpaceDragController()},
       backspaceRepeatRef:{current:{stop(){}}},backspaceRepeatConsumedRef:{current:false},
       actionsRef:{current:definition.actions},speculativeTapRef:{current:null},speculativeResolvedRef:{current:false},
@@ -2502,13 +2519,13 @@ test("actual KeyView callbacks and queue preserve rapid alternating, overlapping
   a.receive("swipe","began");a.receive("swipe","moved",-60);a.receive("swipe","ended",-60);
   assert.equal(text,"abaa".repeat(100)+"1");assert.equal(feedback,401);
   let looks=0; text=""; feedback=0;
-  const c=key("c",point=>{looks++;return point.y<0?{semantic:{kind:"letter"},actions:{tap:{type:"character",text:"d"}}}:undefined;});
+  const c=key("c",point=>{looks++;return point.y<0?{semantic:{kind:"letter"},actions:{tap:{type:"character",text:"d"},swipeUp:{type:"rimeText",text:"2"}}}:undefined;});
   c.receive("land","began",0,{x:4,y:-1}); assert.equal(text,"d"); assert.equal(feedback,1);
   c.receive("land","moved",2,{x:4,y:4});c.receive("land","ended",2);
   assert.equal(looks,1);assert.equal(text,"d");assert.equal(feedback,1);
   c.receive("missing","began");c.receive("missing","ended");assert.equal(text,"dc");
   c.receive("s","began",0,{x:4,y:-1});c.receive("s","moved",-60);c.receive("s","ended",-60);
-  assert.equal(text,"dc1");assert.equal(looks,2);assert.equal(feedback,3);
+  assert.equal(text,"dc2");assert.equal(looks,2);assert.equal(feedback,3);
   c.dispose();a.dispose();b.dispose();
 });
 
@@ -3050,4 +3067,115 @@ test("paired synthetic 26-key landing replay reports corrected and newly lost ta
   assert.ok(out.all.after>out.all.before);
   for(const k of [",","Mode","Space"])assert.equal(out["key:"+k].before,out["key:"+k].after,k);
 
+});
+
+test("QWERTY gap owns the selected letter gestures until its physical touch ends", () => {
+  const source=fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
+  const logic=stripTypeScriptTypes(source.slice(source.indexOf("  function clearLongPressTimer("),
+    source.indexOf("  // Callback indirection")),{mode:"transform"});
+  const keyboard=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const dispatchCode=stripTypeScriptTypes(keyboard.slice(keyboard.indexOf("  function executeKeyCommand("),
+    keyboard.indexOf("\n  function pressT9Pinyin(")),{mode:"transform"});
+  const { dispatchKeyboardAction }=load("keyboard/input/actionQueue.ts",["dispatchKeyboardAction"]);
+  let now=0, token=0, text="", feedback=0;
+  const commands=[], timers=new Map();
+  const setTimeout=(fn,ms)=>{const id=++token;timers.set(id,{at:now+ms,fn});return id};
+  const clearTimeout=id=>timers.delete(id);
+  function tick(ms){
+    const end=now+ms;
+    while(true){
+      const entry=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+      if(!entry) break;
+      const [id,t]=entry;timers.delete(id);now=t.at;t.fn();
+    }
+    now=end;
+  }
+  const timerGlobals={setTimeout,clearTimeout};
+  const { createNativeTouchAdapter }=load("keyboard/input/NativeTouchAdapter.ts",["createNativeTouchAdapter"],timerGlobals);
+  const touch=load("keyboard/input/TouchIntentMachine.ts",["createTouchIntentMachine","LONG_PRESS_DURATION"]);
+  const repeat=load("keyboard/input/BackspaceRepeatController.ts",["createBackspaceRepeatController","shouldCancelBackspaceRepeat","BACKSPACE_LONG_PRESS_DURATION","BACKSPACE_REPEAT_SAFETY_DURATION"],timerGlobals);
+  const { createSpaceDragController }=load("keyboard/input/SpaceDragController.ts",["createSpaceDragController"]);
+  const resolver=load("keyboard/input/keyActionResolver.ts",["speculativeTapCommand","commandForTouchResolution","commandsForSpeculativeResolution"]);
+  const { resolvedKeyActionMap }=load("keyboard/actions/defaultKeyActions.ts",["resolvedKeyActionMap"]);
+  const { backspaceActionMap }=load("keyboard/actions/specialKeyActions.ts",["backspaceActionMap"]);
+  const {resolveKeyboardMetrics}=load("layout/metrics.ts",["resolveKeyboardMetrics"]);
+  const {qwertyGapNeighbor}=load("layout/hitGeometry.ts",["qwertyGapNeighbor"]);
+  const rule={min:25,max:60,fraction:.15};
+  const m=resolveKeyboardMetrics(430,{keyboardBodyHeight:258,topSurfaceHeight:56},{t9LeftColumn:rule,t9RightColumn:rule,numericLeftColumn:rule,numericRightColumn:rule});
+  const letters=["qwertyuiop","asdfghjkl","zxcvbnm"];
+  const support=source.match(/supportsSwipe: (.*)\n/)[1];
+  const makeLetter=(k,overrides={})=>({semantic:{kind:"letter",text:k},actions:resolvedKeyActionMap({type:"character",text:k},{qwerty:{["letter-"+k]:overrides}},"qwerty","letter-"+k)});
+  const rootScope=vm.createContext({dispatchKeyboardAction,dispatch(c){
+      commands.push(c.type);
+      if(c.type==="backspace")text=text.slice(0,-1);
+      else if(c.text!=null)text+=c.text;
+    },feedbackRef:{current:{hapticsEnabled:true}},playKeyboardHaptic(){feedback++}});
+  vm.runInContext(dispatchCode+"\nglobalThis.run=executeKeyCommand;",rootScope);
+  const ref=current=>({current});
+  function create(definition,landing){
+    const isBackspace=definition.actions.tap.type==="backspace";
+    const scope=vm.createContext({...timerGlobals,...touch,...repeat,...resolver,definition,props:{repeatBackspace:isBackspace},
+      actionsRef:ref(definition.actions), correctedActionsRef:ref(undefined),
+      gapLetterAtRef:ref(landing), popupOverrideRef:ref(undefined), machineRef:ref(null),
+      spaceDragRef:ref(createSpaceDragController()),backspaceRepeatRef:ref(repeat.createBackspaceRepeatController()),
+      backspaceRepeatConsumedRef:ref(false),speculativeTapRef:ref(null),speculativeResolvedRef:ref(false),
+      backspaceRepeatStartTimerRef:ref(null),longPressTimerRef:ref(null),
+      activeHorizontalDragRef:ref(undefined),horizontalDragRef:ref(undefined),
+      onCommandRef:ref(rootScope.run),onTouchStartRef:ref(()=>feedback++),
+      dragTranslation:e=>({dx:e?.translation?.width||0,dy:e?.translation?.height||0}),
+      setPressedVisual(){}});
+    vm.runInContext("machineRef.current=createTouchIntentMachine({supportsSwipe:"+support+"});"+logic+
+      "\nglobalThis.callbacks={began:handleTouchChanged,moved:handleTouchChanged,ended:handleTouchEnded,cancelled:cancelTouchWithoutCommit,settled:settleAcceptedTouch};",scope);
+    const adapter=createNativeTouchAdapter({...scope.callbacks,settled:resolver.speculativeTapCommand(definition)?scope.callbacks.settled:undefined},
+      isBackspace?repeat.BACKSPACE_LONG_PRESS_DURATION+repeat.BACKSPACE_REPEAT_SAFETY_DURATION+100:undefined);
+    return {scope, send:(touchId,phase,dy=0,startLocation,dx=0)=>adapter.receive({touchId,phase,startLocation,translation:{width:dx,height:dy}}),dispose:adapter.dispose};
+  }
+  const gap=(fromRow,column,overrides={})=>point=>{const target=qwertyGapNeighbor(m,fromRow,column,point.x,point.y);return target?makeLetter(letters[target.row][target.column],overrides):undefined};
+  const p={x:m.letterWidth,y:m.keyHeight+2.9};
+  const q=create(makeLetter("q"),gap(0,0,{longPress:{type:"insertDirect",text:"LONG_A"},swipeLeft:{type:"insertDirect",text:"LEFT_A"}}));
+  q.send("a","began",0,p);assert.equal(text,"a");assert.equal(q.scope.popupOverrideRef.current,"a");
+  q.send("a","moved",-60);assert.equal(text,"、");q.send("a","ended",-60);
+  q.send("down","began",0,p);q.send("down","ended",60);assert.equal(text,"、"+String.fromCharCode(96));
+  // Simulate a rerender while the corrected target is held.
+  q.send("long","began",0,p);q.scope.actionsRef.current=makeLetter("q").actions;
+  q.scope.gapLetterAtRef.current=()=>undefined;
+  tick(519);assert.equal(text,"、"+String.fromCharCode(96)+"a");tick(1);q.send("long","ended");
+  assert.equal(text,"、"+String.fromCharCode(96)+"LONG_A");
+  q.scope.gapLetterAtRef.current=gap(0,0,{swipeLeft:{type:"insertDirect",text:"LEFT_A"}});
+  q.send("left","began",0,p);q.send("left","moved",0,undefined,-60);q.send("left","ended",0,undefined,-60);
+  assert.equal(text,"、"+String.fromCharCode(96)+"LONG_ALEFT_A");
+  text="";q.send("cancel","began",0,p);q.send("cancel","cancelled");assert.equal(text,"");
+  q.send("normal","began");q.send("normal","ended",-60);assert.equal(text,"1");
+  text="";q.scope.gapLetterAtRef.current=gap(0,0,{swipeUp:null});
+  q.send("unbound","began",0,p);q.send("unbound","moved",-60);q.send("unbound","ended",-60);assert.equal(text,"");
+  const pointFor=(r,c,targetRow,targetCol)=>{
+    const width=[m.letterWidth,m.secondRowLetterWidth,m.thirdRowLetterWidth][r];
+    const ys=targetRow<r?-2.99:m.keyHeight+2.99;
+    for(let x=0;x<=width;x+=.2){const target=qwertyGapNeighbor(m,r,c,x,ys);
+      if(target?.row===targetRow&&target?.column===targetCol)return {x,y:ys};}
+    assert.fail("expected reachable neighboring letter");
+  };
+  // Reverse direction A->Q and a different adjacent target G->Y.
+  const a=create(makeLetter("a"),gap(1,0));
+  const aq=pointFor(1,0,0,0);
+  a.send("aq","began",0,aq);a.send("aq","moved",-60);a.send("aq","ended",-60);assert.equal(text,"1");
+  const g=create(makeLetter("g"),gap(1,4));
+  const gy=pointFor(1,4,0,5);
+  g.send("gy","began",0,gy);g.send("gy","ended",-60);assert.equal(text,"16");
+  text="";q.scope.gapLetterAtRef.current=gap(0,0);
+  q.send("overlapA","began",0,p);a.send("overlapQ","began",0,aq);q.send("overlapA","cancelled");a.send("overlapQ","ended");
+  assert.equal(text,"aq");
+  q.send("same1","began",0,p);q.send("same2","began");q.send("same1","ended",-60);q.send("same2","ended",-60);
+  assert.equal(text,"aqa1");
+  const t9=create({semantic:{kind:"t9"},actions:{tap:{type:"character",text:"2"},swipeUp:{type:"insertDirect",text:"2"}}});
+  t9.send("digit","began");t9.send("digit","ended");assert.equal(text,"aqa12");
+  const shift=create({semantic:{kind:"shift"},actions:{tap:{type:"toggleShift"}}});
+  const count=commands.length;shift.send("shift","began");tick(610);shift.send("shift","ended");
+  assert.equal(commands.length,count+1);assert.equal(commands.at(-1),"toggleShift");
+  const bs=create({semantic:{kind:"icon"},actions:backspaceActionMap()});
+  text="123456";bs.send("repeat","began");tick(519);assert.equal(text,"123456");tick(165);assert.equal(text,"123");
+  bs.send("repeat","moved",9);tick(1000);bs.send("repeat","ended",9);assert.equal(text,"123");
+  const before=feedback;q.send("last","began",0,p);assert.equal(text,"123a");q.send("last","ended");
+  assert.equal(feedback,before+1);q.dispose();a.dispose();g.dispose();t9.dispose();shift.dispose();bs.dispose();
+  assert.equal(timers.size,0);
 });
