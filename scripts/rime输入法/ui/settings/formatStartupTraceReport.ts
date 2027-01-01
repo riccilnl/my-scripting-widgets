@@ -28,7 +28,9 @@ export function formatStartupTraceReport(report: StartupTraceReport): string {
   const critical = [
     interval("Effect 调度等待", "ui.present.return", "ui.effect.begin"),
     interval("Rime.setup", "rime.setup.begin", "rime.setup.end"),
-    interval("Schema 枚举", "rime.schemas.begin", "rime.schemas.end"),
+    interval("Schema 提前枚举（与挂载等待可重叠）", "rime.schemas.prefetch.begin", "rime.schemas.prefetch.end"),
+    interval(timeAt("rime.schemas.prefetch.begin") === null ? "Schema 枚举" : "Effect 后剩余枚举等待",
+      "rime.schemas.begin", "rime.schemas.end"),
     interval("Session 构造调用（含 JS/原生桥接）",
       "rime.session.native.begin", "rime.session.native.end"),
     interval("Session JS 包装", "rime.session.wrap.begin", "rime.session.wrap.end")

@@ -11,7 +11,53 @@ import { prepareT9BridgeRuntime } from "../../core/rime/T9BridgeRuntime";
 import { prepareCorrectionRuntime } from "../../core/rime/CorrectionRuntime";
 import type { StartupTrace } from "./StartupTrace";
 
+type RuntimeSchemas = Awaited<ReturnType<typeof Rime.listSchemas>>;
+
+export type InitialSchemaPrefetch = {
+  start(): void;
+  take(): Promise<RuntimeSchemas | null> | null;
+};
+
+/** Only overlap the documented asynchronous, read-only schema list request.
+ * Keep native Session construction, repair/deploy and publication in the
+ * mounted effect. This is per-presentation, never persisted or reused on a
+ * subsequent schema/layout selection.
+ */
+export function createInitialSchemaPrefetch(trace?: StartupTrace | null): InitialSchemaPrefetch {
+  let pending: Promise<RuntimeSchemas | null> | null = null;
+  let taken = false;
+  return {
+    start() {
+      if (taken || pending) return;
+      pending = Promise.resolve().then(async () => {
+        try {
+          if (!Rime.isSetUp || Rime.isDeploying) return null;
+          trace?.mark("rime.schemas.prefetch.begin");
+          const schemas = await Rime.listSchemas();
+          trace?.mark("rime.schemas.prefetch.end");
+          return schemas;
+        } catch {
+          // An opportunistic read is optional. The mounted path owns error
+          // reporting (and normal initialization if setup wasn't ready).
+          trace?.mark("rime.schemas.prefetch.failed");
+          return null;
+        }
+      });
+    },
+    take() {
+      if (taken) return null;
+      taken = true;
+      const request = pending;
+      pending = null;
+      return request?.then(schemas =>
+        Rime.isSetUp && !Rime.isDeploying ? schemas : null) ?? null;
+    }
+  };
+}
+
 export type RimeRuntimeRequest = {
+  /** The first effect can adopt a single warm list request started after present. */
+  initialSchemaPrefetch?: InitialSchemaPrefetch;
   chineseLayout: ChineseLayoutId;
   preferredSchemaId: string;
   /** True after the requesting keyboard view has been torn down. */
@@ -49,7 +95,13 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     }
   }
   trace?.mark("rime.schemas.begin");
-  let runtimeSchemas = await Rime.listSchemas();
+  // If present() synchronously runs the effect, take() returns null and the
+  // normal path runs exactly once. If the warm read failed, use the normal
+  // path rather than poisoning initialization with a speculative failure.
+  const earlyRequest = request.initialSchemaPrefetch?.take();
+  const earlySchemas = earlyRequest ? await earlyRequest : null;
+  requireActive();
+  let runtimeSchemas = earlySchemas ?? await Rime.listSchemas();
   trace?.mark("rime.schemas.end");
   requireActive();
   const { chineseLayout, preferredSchemaId } = request;

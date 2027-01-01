@@ -2403,7 +2403,16 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       "declare function playKeyboardHaptic(enabled: boolean): void;",
       source.slice(start, end)
     ].join("\n"));
-    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture];
+    // Same strict compiler across the new startup helper. These signatures
+    // are the documented Scripting Rime API, not an assumed boolean/void.
+    const coordinator=fs.readFileSync(path.join(root,"keyboard/runtime/RimeRuntimeCoordinator.ts"),"utf8");
+    const early=path.join(dir,"early.ts");
+    fs.writeFileSync(early,[
+      "declare namespace Rime { const isSetUp: boolean; const isDeploying: boolean; function listSchemas(): Promise<{id:string;name:string}[]>; }",
+      "interface StartupTrace {mark(name:string):void}",
+      coordinator.slice(coordinator.indexOf("type RuntimeSchemas"),coordinator.indexOf("export type RimeRuntimeRequest"))
+    ].join("\n"));
+    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early];
     let result = spawnSync("tsc", flags, {encoding:"utf8"});
     if (result.error?.code === "ENOENT") {
       result = spawnSync("npx", ["--yes", "--package=typescript@5.9.3", "tsc", ...flags], {encoding:"utf8", timeout:90000});
@@ -2742,4 +2751,76 @@ test("installing the vendor predictor after an old correction fast-path marker w
   for(const part of ["*P","*T","*F"])assert.equal(paths.get(custom).split("wanxiang.user_predict"+part).length,2);
   assert.equal(marker.litePredictorInstalled,true);assert.equal(deploys,1);
   assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,false);assert.equal(deploys,1);
+});
+
+test("initial warm enumeration overlaps mount delay and is consumed once without pre-mount Session construction",async () => {
+  const src=fs.readFileSync(path.join(root,"keyboard/runtime/RimeRuntimeCoordinator.ts"),"utf8");
+  const events=[]; let schemasResolve;
+  const Rime={ isSetUp:true,isDeploying:false,Session:class{constructor(){events.push("session");}close(){}},
+    listSchemas(){events.push("enumerate"); return new Promise(resolve=>schemasResolve=resolve);} };
+  const {createInitialSchemaPrefetch,prepareKeyboardRimeRuntime}=load("keyboard/runtime/RimeRuntimeCoordinator.ts",
+    ["createInitialSchemaPrefetch","prepareKeyboardRimeRuntime"],{
+      Rime,RimeEngine:class{constructor(s){this.s=s} get currentSchemaId(){return "wanxiang"}close(){this.s.close()}},
+      listRuntimeSupportedRimeSchemes:items=>items,resolveSchemaForChineseLayout:()=>({id:"wanxiang"}),
+      prepareCorrectionRuntime:async()=>({ready:true,changed:false})
+    });
+  const prefetch=createInitialSchemaPrefetch();
+  prefetch.start(); await Promise.resolve();assert.deepEqual(events,["enumerate"]);
+  schemasResolve([{id:"wanxiang"}]);await Promise.resolve();
+  assert.deepEqual(events,["enumerate"],"do not construct a synchronous native session until the UI effect adopts preparation");
+  const engine=await prepareKeyboardRimeRuntime({chineseLayout:"qwerty",preferredSchemaId:"wanxiang",initialSchemaPrefetch:prefetch});
+  engine.close();
+  assert.deepEqual(events,["enumerate","session"]);
+  const keyboard=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  assert.ok(keyboard.indexOf("CustomKeyboard.present(<KeyboardRoot")<keyboard.indexOf("initialSchemaPrefetch.start()"));
+});
+
+test("one-shot prefetch yields to synchronous mount, cold setup, deployment and read errors", async () => {
+  for (const mode of ["syncMount","cold","deploy","reject","cancel","secondLayout"]) {
+    let list=0, sessions=0,closed=0,cancelled=false;
+    const Rime={isSetUp:mode!=="cold",isDeploying:false,
+      async setup(){this.isSetUp=true},
+      Session:class{constructor(){sessions++}close(){closed++}},
+      async listSchemas(){
+        list++;
+        if(mode==="reject"&&list===1)throw Error("failed speculative read");
+        return [{id:"wanxiang"}]
+      }};
+    const {createInitialSchemaPrefetch,prepareKeyboardRimeRuntime,RimeRuntimeCancelled}=
+      load("keyboard/runtime/RimeRuntimeCoordinator.ts",["createInitialSchemaPrefetch","prepareKeyboardRimeRuntime","RimeRuntimeCancelled"],{
+      Rime,RimeEngine:class{constructor(s){this.s=s}get currentSchemaId(){return "wanxiang"}close(){this.s.close()}},
+      listRuntimeSupportedRimeSchemes:items=>items,resolveSchemaForChineseLayout:()=>({id:"wanxiang"}),
+      prepareCorrectionRuntime:async()=>({ready:true,changed:false})
+    });
+    const initialSchemaPrefetch=createInitialSchemaPrefetch();
+    const request={chineseLayout:"qwerty",preferredSchemaId:"wanxiang",isCancelled:()=>cancelled,initialSchemaPrefetch};
+    if(mode==="syncMount"){
+      const pending=prepareKeyboardRimeRuntime(request);initialSchemaPrefetch.start();(await pending).close();
+      assert.equal(list,1);assert.equal(sessions,1);continue;
+    }
+    initialSchemaPrefetch.start();
+    await new Promise(resolve=>setImmediate(resolve));
+    if(mode==="deploy") Rime.isDeploying=true;
+    if(mode==="cancel"){
+      cancelled=true;
+      await assert.rejects(prepareKeyboardRimeRuntime(request),e=>e instanceof RimeRuntimeCancelled);
+      assert.equal(sessions,0);continue;
+    }
+    (await prepareKeyboardRimeRuntime(request)).close();
+    if(mode==="secondLayout"){(await prepareKeyboardRimeRuntime(request)).close();assert.equal(sessions,2);assert.equal(list,2);assert.equal(closed,2);}
+    else assert.equal(list,["deploy","reject"].includes(mode)?2:1,mode);
+  }
+});
+
+test("dismissal while the first speculative enumerate is pending does not allocate a native session", async()=>{
+  let resolve;let sessions=0;let cancelled=false;
+  const Rime={isSetUp:true,isDeploying:false,listSchemas:()=>new Promise(r=>{resolve=r}),
+    Session:class{constructor(){sessions++}}};
+  const {createInitialSchemaPrefetch,prepareKeyboardRimeRuntime,RimeRuntimeCancelled}=
+    load("keyboard/runtime/RimeRuntimeCoordinator.ts",["createInitialSchemaPrefetch","prepareKeyboardRimeRuntime","RimeRuntimeCancelled"],{Rime});
+  const initialSchemaPrefetch=createInitialSchemaPrefetch();
+  initialSchemaPrefetch.start();await Promise.resolve();
+  const pending=prepareKeyboardRimeRuntime({chineseLayout:"qwerty",preferredSchemaId:"wanxiang",initialSchemaPrefetch,isCancelled:()=>cancelled});
+  cancelled=true;resolve([{id:"wanxiang"}]);
+  await assert.rejects(pending,e=>e instanceof RimeRuntimeCancelled);assert.equal(sessions,0);
 });

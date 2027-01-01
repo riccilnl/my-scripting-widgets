@@ -46,7 +46,7 @@ import { T9PinyinViewStore } from "./keyboard/runtime/T9PinyinViewStore";
 import { displayedPreeditCursor } from "./keyboard/preedit/displayedPreeditCursor";
 import { t9DisplayedPreedit } from "./keyboard/preedit/t9DisplayedPreedit";
 import { disposeKeyboardHaptics, playKeyboardHaptic } from "./keyboard/feedback/haptics";
-import { prepareKeyboardRimeRuntime } from "./keyboard/runtime/RimeRuntimeCoordinator";
+import { createInitialSchemaPrefetch, prepareKeyboardRimeRuntime, type InitialSchemaPrefetch } from "./keyboard/runtime/RimeRuntimeCoordinator";
 import { createStartupTrace, type StartupTrace } from "./keyboard/runtime/StartupTrace";
 import { clearKeyboardActionQueue, dispatchKeyboardAction, type TouchSpeculation } from "./keyboard/input/actionQueue";
 import { executeUnreadyInputFallback, StartupInputBuffer } from "./keyboard/input/UnreadyInputFallback";
@@ -152,6 +152,7 @@ function KeyboardRoot(props: {
   layout: ResolvedKeyboardLayout;
   skin: KeyboardSkin;
   startupTrace: StartupTrace | null;
+  initialSchemaPrefetch: InitialSchemaPrefetch;
 }) {
   const startupRenderMarked = useRef<"new" | "started" | "done">("new");
   if (startupRenderMarked.current === "new") {
@@ -337,6 +338,7 @@ function KeyboardRoot(props: {
   useEffect(() => {
     let disposed = false;
     const { chineseLayout, preferredSchemaId } = selection;
+    const initialSchemaPrefetch = firstSession.current ? props.initialSchemaPrefetch : undefined;
     const startupTrace = firstSession.current ? props.startupTrace : createStartupTrace();
     startupTrace?.setLayout(chineseLayout);
     startupTrace?.mark("ui.effect.begin");
@@ -369,6 +371,7 @@ function KeyboardRoot(props: {
       chineseLayout,
       preferredSchemaId,
       isCancelled: () => disposed,
+      initialSchemaPrefetch,
       startupTrace
     })
       .then((engine) => {
@@ -1437,8 +1440,10 @@ function main() {
     } catch {}
     try { CustomKeyboard.requestHeight(layout.requestedHeight); } catch {}
     startupTrace?.mark("ui.present.begin");
-    CustomKeyboard.present(<KeyboardRoot initialSettings={initialSettings} layout={layout} skin={skin} startupTrace={startupTrace} />);
+    const initialSchemaPrefetch = createInitialSchemaPrefetch(startupTrace);
+    CustomKeyboard.present(<KeyboardRoot initialSettings={initialSettings} layout={layout} skin={skin} startupTrace={startupTrace} initialSchemaPrefetch={initialSchemaPrefetch} />);
     startupTrace?.mark("ui.present.return");
+    initialSchemaPrefetch.start();
   } catch (error) {
     startupTrace?.finish("error");
     throw error;
