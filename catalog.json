@@ -309,6 +309,23 @@
       }
     },
     {
+      "id": "多账号登录",
+      "file": "多账号登录.scripting",
+      "sha": "07c202a9379cccc31de15dba9cde1c73e83204fc",
+      "size": 11456,
+      "meta": {
+        "name": "多账号登录",
+        "title": "多账号登录",
+        "description": "同软件多个账号独立登录，互不串号，关闭后保留身份、再打开免登录恢复。",
+        "version": "0.1.0",
+        "icon": "person.2.circle",
+        "changelog": "",
+        "aliases": [
+          "多账号登录"
+        ]
+      }
+    },
+    {
       "id": "快乐谱",
       "file": "快乐谱.scripting",
       "sha": "94c1951aa05ae3ead6ce6c2bd52ec3592e26e392",

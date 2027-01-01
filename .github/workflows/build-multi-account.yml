@@ -1,0 +1,80 @@
+name: Build Multi Account Scripting
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/多账号登录/**'
+      - '.github/workflows/build-multi-account.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scripting-multi-account-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate packager
+        run: node --test scripts/update_links.test.js
+      - name: Validate core logic
+        run: node scripts/多账号登录/tests/core.test.mjs
+      - name: Validate TypeScript/TSX syntax
+        run: npx --yes esbuild@0.28.2 "scripts/多账号登录/index.tsx" --bundle --platform=neutral --external:scripting --jsx=transform --jsx-factory=createElement --jsx-fragment=Fragment --outfile=/tmp/multi-account-check.js
+      - name: Build installer
+        run: node scripts/update_links.js --project "多账号登录"
+      - name: Verify archive
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import zipfile
+          root = pathlib.Path('scripts/多账号登录')
+          with zipfile.ZipFile('多账号登录.scripting') as archive:
+              assert archive.testzip() is None
+              names = archive.namelist()
+              for path in root.rglob('*'):
+                  if path.is_file() and 'tests' not in path.parts:
+                      assert archive.read('多账号登录/' + str(path.relative_to(root))) == path.read_bytes(), path
+              assert not any('/tests/' in name for name in names), names
+              manifest = json.loads(archive.read('多账号登录/script.json'))
+              assert manifest['version'] == json.loads((root / 'script.json').read_text())['version']
+              assert manifest['author']['name'] == 'Ricci'
+              assert manifest['remoteResource']['autoUpdateInterval'] == 3600
+              assert '多账号登录/' + manifest['entry'] in names
+          print('MULTI_ACCOUNT_PACKAGE_PASS')
+          PY
+      - name: Publish verified installer
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          cp '多账号登录.scripting' "${RUNNER_TEMP}/multi-account.scripting"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if ! git diff --quiet "${GITHUB_SHA}" origin/main -- 'scripts/多账号登录' '.github/workflows/build-multi-account.yml'; then
+              echo 'Newer source exists; skipping stale build'
+              exit 0
+            fi
+            git reset --hard origin/main
+            cp "${RUNNER_TEMP}/multi-account.scripting" '多账号登录.scripting'
+            node scripts/update_links.js --project "多账号登录"
+            python3 scripts/catalog.py
+            python3 scripts/catalog.py --check
+            git add -- '多账号登录.scripting' README.md catalog.json
+            if git diff --cached --quiet; then exit 0; fi
+            version=$(node -p "require('./scripts/多账号登录/script.json').version")
+            git commit -m "build(multi-account): publish Scripting v${version}"
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1
