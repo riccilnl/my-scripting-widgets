@@ -27,10 +27,12 @@ import { resolveSkin } from "./skin/registry";
 import { resolveEffectiveColorScheme } from "./skin/appearance";
 import {
   resolveKeyboardLayout,
+  keyboardLayoutForSurface,
+  KEYBOARD_METRICS,
   fitKeyboardLayoutToViewport,
   createKeyboardMetricsResolver,
   type KeyboardMetrics,
-  type ResolvedKeyboardLayout
+  type KeyboardSurfaceLayouts
 } from "./layout/metrics";
 import { horizontalHitFrame, qwertyHitFrame, qwertyGapNeighbor, verticalHitFrame, type HorizontalHitFrame, type VerticalHitFrame } from "./layout/hitGeometry";
 import { InputController } from "./core/input/InputController";
@@ -150,7 +152,9 @@ function CompositionKey({ store, returnKeyType, nineKey, onSpaceDrag, ...props }
 
 function KeyboardRoot(props: {
   initialSettings: ReturnType<typeof readKeyboardRuntimeSettings>;
-  layout: ResolvedKeyboardLayout;
+  layouts: KeyboardSurfaceLayouts;
+  initialRequestedHeight: number;
+  initialHostTraits: HostTraits;
   skin: KeyboardSkin;
   startupTrace: StartupTrace | null;
   initialSchemaPrefetch: InitialSchemaPrefetch;
@@ -217,7 +221,7 @@ function KeyboardRoot(props: {
   // Diagnostic-only timestamp for the first Rime-bound tap before setup ends.
   const firstInputBeforeReadyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const [hostTraits, setHostTraits] = useState(() => projectHostTraits(CustomKeyboard.traits));
+  const [hostTraits, setHostTraits] = useState(props.initialHostTraits);
   const hostTraitsRef = useRef(hostTraits);
   function syncHostTraits(next: HostTraits) {
     if (sameHostTraits(hostTraitsRef.current, next)) return;
@@ -244,6 +248,14 @@ function KeyboardRoot(props: {
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
   const effectiveLayout = asciiMode ? "qwerty" : selection.chineseLayout;
+  const surfaceLayout = keyboardLayoutForSurface(props.layouts, effectiveLayout, surfaceLayer);
+  const requestedHeightRef = useRef(props.initialRequestedHeight);
+  useEffect(() => {
+    // Layout/mode changes only, never per character/candidate or scroll.
+    if (requestedHeightRef.current === surfaceLayout.requestedHeight) return;
+    requestedHeightRef.current = surfaceLayout.requestedHeight;
+    try { CustomKeyboard.requestHeight(surfaceLayout.requestedHeight); } catch {}
+  }, [surfaceLayout.requestedHeight]);
   const [symbolCategory, setSymbolCategory] = useState("recent");
   const [recentSymbols, setRecentSymbols] = useState<string[]>([]);
   const [auxiliarySurface, setAuxiliarySurface] = useState<AuxiliarySurfaceId | null>(null);
@@ -1400,7 +1412,7 @@ function KeyboardRoot(props: {
         // The host may grant less height than requested on newer iOS versions.
         // Fit the keys to the real viewport and anchor the header at the top.
         const measuredHeight = Number(proxy.size?.height ?? 0);
-        const layout = fitKeyboardLayoutToViewport(props.layout, measuredHeight);
+        const layout = fitKeyboardLayoutToViewport(surfaceLayout, measuredHeight);
         const metrics = metricsResolverRef.current!(width, layout, skin.geometry);
         const totalHeight = layout.requestedHeight;
         return (
@@ -1430,7 +1442,7 @@ function KeyboardRoot(props: {
                 />
               )
               : (
-            <VStack spacing={metrics.rowSpacing} frame={{ width: metrics.width }}>
+            <VStack spacing={KEYBOARD_METRICS.rowSpacing} frame={{ width: metrics.width }}>
               <CandidateBarSubscriber
                   store={candidateStore}
                   showToolbar={showToolbar}
@@ -1489,7 +1501,14 @@ function main() {
     startupTrace?.setLayout(initialSettings.chineseLayout);
     startupTrace?.mark("ui.settings.end");
     const skin = resolveSkin(initialSettings.skinId);
-    const layout = resolveKeyboardLayout(initialSettings.layoutPreferences, skin.layoutDefaults);
+    const initialHostTraits = projectHostTraits(CustomKeyboard.traits);
+    const layouts = {
+      standard: resolveKeyboardLayout(initialSettings.layoutPreferences, skin.layoutDefaults),
+      qwerty: resolveKeyboardLayout(initialSettings.layoutPreferences, skin.layoutDefaults, true)
+    };
+    const layout = keyboardLayoutForSurface(layouts,
+      initialHostTraits.kind === "ascii" ? "qwerty" : initialSettings.chineseLayout,
+      initialHostTraits.kind === "numeric" ? "numeric" : "main");
     startupTrace?.mark("ui.layoutReady");
     try { CustomKeyboard.setToolbarVisible(false); } catch {}
     try {
@@ -1500,7 +1519,7 @@ function main() {
     try { CustomKeyboard.requestHeight(layout.requestedHeight); } catch {}
     startupTrace?.mark("ui.present.begin");
     const initialSchemaPrefetch = createInitialSchemaPrefetch(startupTrace);
-    CustomKeyboard.present(<KeyboardRoot initialSettings={initialSettings} layout={layout} skin={skin} startupTrace={startupTrace} initialSchemaPrefetch={initialSchemaPrefetch} />);
+    CustomKeyboard.present(<KeyboardRoot initialSettings={initialSettings} layouts={layouts} initialRequestedHeight={layout.requestedHeight} initialHostTraits={initialHostTraits} skin={skin} startupTrace={startupTrace} initialSchemaPrefetch={initialSchemaPrefetch} />);
     startupTrace?.mark("ui.present.return");
     initialSchemaPrefetch.start();
   } catch (error) {

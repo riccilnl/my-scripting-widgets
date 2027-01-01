@@ -1,5 +1,6 @@
 import {
   DEFAULT_KEYBOARD_LAYOUT,
+  QWERTY_BODY_HEIGHT_DEFAULT,
   KEYBOARD_BODY_HEIGHT_MAX,
   KEYBOARD_BODY_HEIGHT_MIN,
   TOP_SURFACE_HEIGHT_MAX,
@@ -8,6 +9,8 @@ import {
   type KeyboardLayoutPreferences
 } from "../contracts/layout";
 import type { SkinColumnRule, SkinGeometry } from "../contracts/skin";
+import type { SurfaceLayerId } from "../contracts/action";
+import type { ChineseLayoutId } from "../contracts/preferences";
 
 export const KEYBOARD_METRICS = {
   sidePadding: 4,
@@ -16,11 +19,28 @@ export const KEYBOARD_METRICS = {
   bottomPadding: 6
 } as const;
 
+// Only the QWERTY main surface has the more open spacing. Keep the
+// header/body gap at KEYBOARD_METRICS.rowSpacing for all surfaces.
+const QWERTY_KEY_SPACING = 6;
+const QWERTY_ROW_SPACING = 12;
+const MIN_KEY_HEIGHT = 26;
+
 export type ResolvedKeyboardLayout = {
   keyboardBodyHeight: number;
   topSurfaceHeight: number;
   requestedHeight: number;
+  qwerty?: true;
 };
+
+export type KeyboardSurfaceLayouts = {
+  qwerty: ResolvedKeyboardLayout;
+  standard: ResolvedKeyboardLayout;
+};
+
+export function keyboardLayoutForSurface(layouts: KeyboardSurfaceLayouts,
+  effectiveLayout: ChineseLayoutId, layer: SurfaceLayerId): ResolvedKeyboardLayout {
+  return layer === "main" && effectiveLayout === "qwerty" ? layouts.qwerty : layouts.standard;
+}
 
 export type KeyboardMetrics = {
   width: number;
@@ -79,10 +99,11 @@ function resolveColumnWidth(width: number, rule: SkinColumnRule): number {
 
 export function resolveKeyboardLayout(
   preferences: KeyboardLayoutPreferences,
-  skinDefaults: KeyboardLayoutDefaults
+  skinDefaults: KeyboardLayoutDefaults,
+  qwerty = false
 ): ResolvedKeyboardLayout {
   const defaultBodyHeight = clamp(
-    finiteOr(skinDefaults.keyboardBodyHeight, DEFAULT_KEYBOARD_LAYOUT.keyboardBodyHeight),
+    qwerty ? QWERTY_BODY_HEIGHT_DEFAULT : finiteOr(skinDefaults.keyboardBodyHeight, DEFAULT_KEYBOARD_LAYOUT.keyboardBodyHeight),
     KEYBOARD_BODY_HEIGHT_MIN,
     KEYBOARD_BODY_HEIGHT_MAX
   );
@@ -102,6 +123,7 @@ export function resolveKeyboardLayout(
     TOP_SURFACE_HEIGHT_MAX
   );
   return {
+    ...(qwerty ? { qwerty: true as const } : {}),
     keyboardBodyHeight,
     topSurfaceHeight,
     requestedHeight:
@@ -127,6 +149,7 @@ export function fitKeyboardLayoutToViewport(
     Math.max(TOP_SURFACE_HEIGHT_MIN, budget - 150 - fixedGap));
   const keyboardBodyHeight = Math.max(124, budget - topSurfaceHeight - fixedGap);
   return {
+    ...layout,
     keyboardBodyHeight,
     topSurfaceHeight,
     requestedHeight: keyboardBodyHeight + topSurfaceHeight + fixedGap
@@ -139,13 +162,19 @@ export function resolveKeyboardMetrics(
   geometry: SkinGeometry
 ): KeyboardMetrics {
   const sidePadding = KEYBOARD_METRICS.sidePadding;
-  const keySpacing = KEYBOARD_METRICS.keySpacing;
-  const rowSpacing = KEYBOARD_METRICS.rowSpacing;
   const width = Math.max(240, availableWidth - sidePadding * 2);
+  // Short/narrow host viewports must still fit their physical key frames.
+  // On ordinary phone widths/heights these limits leave 6pt / 12pt intact.
+  const keySpacing = layout.qwerty
+    ? Math.min(QWERTY_KEY_SPACING, (width - 200) / 9)
+    : KEYBOARD_METRICS.keySpacing;
+  const rowSpacing = layout.qwerty
+    ? Math.min(QWERTY_ROW_SPACING, Math.max(0, (layout.keyboardBodyHeight - MIN_KEY_HEIGHT * 4) / 3))
+    : KEYBOARD_METRICS.rowSpacing;
 
   const keyHeight = clamp(
     (layout.keyboardBodyHeight - rowSpacing * 3) / 4,
-    26,
+    MIN_KEY_HEIGHT,
     66
   );
   const candidateHeight = layout.topSurfaceHeight;

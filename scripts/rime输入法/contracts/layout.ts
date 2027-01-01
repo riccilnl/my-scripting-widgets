@@ -11,6 +11,7 @@ export type KeyboardLayoutPreferences = {
 // These are structural safety bounds, not skin values. A skin may choose any
 // default inside the range; user overrides are clamped here before runtime.
 export const KEYBOARD_BODY_HEIGHT_MIN = 240;
+export const QWERTY_BODY_HEIGHT_DEFAULT = 240;
 export const KEYBOARD_BODY_HEIGHT_MAX = 282;
 export const TOP_SURFACE_HEIGHT_MIN = 34;
 export const TOP_SURFACE_HEIGHT_MAX = 64;

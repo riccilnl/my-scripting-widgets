@@ -1,6 +1,7 @@
 import { HStack, List, NavigationLink, Section, Slider, Text, TextField, Toggle, useState, VStack } from "scripting";
 import {
   KEYBOARD_BODY_HEIGHT_MAX,
+  QWERTY_BODY_HEIGHT_DEFAULT,
   KEYBOARD_BODY_HEIGHT_MIN,
   TOP_SURFACE_HEIGHT_MAX,
   TOP_SURFACE_HEIGHT_MIN
@@ -25,7 +26,8 @@ export function KeyboardSettingsPage() {
   const [keyPopupEnabled, setKeyPopupEnabled] = useState(initial.feedbackPreferences.keyPopupEnabled);
   const [customKeyboardHeight, setCustomKeyboardHeight] = useState(initial.layoutPreferences.keyboardBodyHeightOverride != null);
   const [keyboardHeight, setKeyboardHeight] = useState(
-    initial.layoutPreferences.keyboardBodyHeightOverride ?? skin.layoutDefaults.keyboardBodyHeight
+    initial.layoutPreferences.keyboardBodyHeightOverride ??
+      (initial.chineseLayout === "qwerty" ? QWERTY_BODY_HEIGHT_DEFAULT : skin.layoutDefaults.keyboardBodyHeight)
   );
   const [customToolbarHeight, setCustomToolbarHeight] = useState(initial.layoutPreferences.topSurfaceHeightOverride != null);
   const [toolbarHeight, setToolbarHeight] = useState(
@@ -171,7 +173,7 @@ export function KeyboardSettingsPage() {
 
       <Section
         header={<Text>布局尺寸</Text>}
-        footer={<Text>未自定义时跟随当前皮肤默认值。键盘高度只调整按键区；工具栏与候选栏共用同一顶部高度，重新唤起键盘后生效。</Text>}
+        footer={<Text>未自定义时26键按键区默认240pt，九键跟随皮肤。自定义高度优先，且只调整按键区；工具栏与候选栏共用同一顶部高度，重新唤起键盘后生效。</Text>}
       >
         <Toggle
           title="自定义键盘高度"
