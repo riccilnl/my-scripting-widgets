@@ -3861,3 +3861,62 @@ test("idle glyph preparation yields between symbols, cancels for typing and reus
   assert.equal(prepared.length,names.length*2);
   assert.deepEqual(refresh,["complete","resized"]);
 });
+
+test("numeric rail returns to the entry surface only after a committed symbol", () => {
+  const source = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const dispatchBody = source.slice(source.indexOf("  function dispatch(command:"),source.indexOf("  function moveSpaceDrag("));
+  const rail = source.slice(source.indexOf("key={`numeric-symbol-"),source.indexOf("</Text>",source.indexOf("key={`numeric-symbol-")));
+  const tap = rail.match(/onTapGesture=\{\(\) => \{([\s\S]*?)\n\s*\}\}/)[1];
+  const { InputController } = load("core/input/InputController.ts",["InputController"],{KEY_BACKSPACE:8,KEY_RETURN:13,KEY_SPACE:32});
+  const { StartupInputBuffer, executeUnreadyInputFallback } = load("keyboard/input/UnreadyInputFallback.ts",["StartupInputBuffer","executeUnreadyInputFallback"]);
+  const { FROZEN_NUMERIC_SYMBOLS: symbols, FROZEN_NUMERIC_DIGIT_ROWS }=load("layout/numeric.ts",["FROZEN_NUMERIC_SYMBOLS","FROZEN_NUMERIC_DIGIT_ROWS"]);
+  const {resolvedKeyActionMap}=load("keyboard/actions/defaultKeyActions.ts",["resolvedKeyActionMap"]);
+  const qwerty=load("layout/qwerty.ts",["qwertyLetter","FROZEN_QWERTY_ROWS"],{resolvedKeyActionMap});
+  const t9=load("layout/t9.ts",["t9Digit","FROZEN_T9_ROWS"],{resolvedKeyActionMap});
+  const special=load("keyboard/actions/specialKeyActions.ts",["backspaceActionMap","spaceActionMap"]);
+  const {createKeyboardKeyCatalog}=load("keyboard/layout/KeyCatalog.ts",["createKeyboardKeyCatalog"],{...qwerty,...t9,...special,FROZEN_NUMERIC_DIGIT_ROWS});
+  const catalog=createKeyboardKeyCatalog({qwerty:{},t9:{}},{label:"清",command:{type:"clearComposition"}});
+  const ref=current=>({current});
+  function view(initial, ascii=false, ready=true, consumed=null) {
+    const history=[], startupInput=new StartupInputBuffer();
+    const engine={asciiMode:ascii,peek:()=>({context:consumed?{preedit:"ni"}:null,commit:null}),processKey:()=>consumed};
+    const controller=new InputController(engine);
+    const ctx=vm.createContext({history,item:null,ready,controllerRef:ref(ready?controller:null),startupInput,
+      numericOriginRef:ref(undefined),surfaceLayer:initial,asciiMode:ascii,engineRef:ref(engine),
+      feedbackRef:ref({hapticsEnabled:true}),touchDiagnosticsRef:ref(null),rimeFailedRef:ref(false),
+      firstInputBeforeReadyRef:ref(false),props:{},hostAsciiRef:ref(false),shiftedRef:ref(false),
+      capsLockedRef:ref(false),lastShiftTapRef:ref(0),compositionActiveRef:ref(Boolean(consumed)),
+      markedTextActiveRef:ref(false),candidateExpanded:false,candidateStore:{getSnapshot:()=>({candidates:[]})},
+      t9PinyinStore:{getSnapshot:()=>({compositionActive:false})},sync:{idle(){}}, isHostCommand:()=>false,
+      setAuxiliarySurface(){},setSymbolCategory(){},playKeyboardHaptic(){},dispatchKeyboardAction:fn=>fn(),
+      setSurfaceLayer:next=>{ctx.surfaceLayer=typeof next==="function"?next(ctx.surfaceLayer):next;},
+      executeUnreadyInputFallback,editController:{insertTextReplacingSelectAll:x=>history.push(x)},
+      insertHostText:x=>history.push(x),publish:s=>{if(s.commit)history.push(s.commit)}});
+    // Execute the actual wired onTap handler, same dispatcher and real input controller.
+    vm.runInContext(stripTypeScriptTypes(dispatchBody+"\nfunction railTap(){"+tap+"\n}",{mode:"transform"}),ctx);
+    return {ctx,history,press:item=>{ctx.item=item;ctx.railTap()}, enter:(key=catalog.qwerty.numbers)=>ctx.dispatch(key.actions.tap)};
+  }
+  for(const [layout,origin,key] of [["九键","main",catalog.t9.numeric],["26键","main",catalog.qwerty.numbers],["英文","main",catalog.qwerty.numbers],["符号","symbols",catalog.symbols.numbers]]) for(const item of symbols) {
+    const k=view(origin,layout==="英文");k.enter(key);k.press(item);
+    assert.deepEqual(k.history,[item.value],layout+" commits exactly once");
+    assert.equal(k.ctx.surfaceLayer,origin,layout+" restores its entry surface");
+  }
+  const numeric=view("numeric");numeric.press(symbols[0]);assert.equal(numeric.ctx.surfaceLayer,"numeric");
+  const ordinary=view("main");ordinary.enter();
+  for(const key of [catalog.numericRows[0][0],catalog.numericRows[0][1],catalog.numeric.dot,catalog.numeric.equal])ordinary.ctx.dispatch(key.actions.tap);
+  assert.equal(ordinary.ctx.surfaceLayer,"numeric");assert.deepEqual(ordinary.history,["1","2",".","="]);
+  const unready=view("symbols",false,false);unready.enter();unready.press(symbols[0]);
+  assert.deepEqual(unready.history,["+"]);assert.equal(unready.ctx.surfaceLayer,"symbols");
+  const queued=view("main",false,false);queued.enter();queued.ctx.startupInput.offer({type:"character",text:"n"},false);
+  queued.press(symbols[0]);assert.equal(queued.ctx.surfaceLayer,"numeric");
+  queued.ctx.controllerRef.current={dispatch:(cmd)=>({snapshot:{context:null,commit:null},skipPublish:true,
+    shifted:false,capsLocked:false,lastShiftTapAt:0,...(cmd.type==="insertLiteral"?{insertText:cmd.text}:{})})};
+  queued.ctx.startupInput.drain(cmd=>queued.ctx.dispatch(cmd,true));
+  assert.deepEqual(queued.history,["+"]);assert.equal(queued.ctx.surfaceLayer,"main");
+  const composing=view("main",false,true,{consumed:true,context:{preedit:"ni+"},commit:null});
+  composing.enter();composing.press(symbols[0]);assert.deepEqual(composing.history,[]);assert.equal(composing.ctx.surfaceLayer,"numeric");
+  const commit=view("main",false,true,{consumed:true,context:null,commit:"你。"});
+  commit.enter();commit.press(symbols[6]);assert.deepEqual(commit.history,["你。"]);assert.equal(commit.ctx.surfaceLayer,"main");
+  const failed=view("main");failed.enter();failed.ctx.insertHostText=()=>{throw Error("host write rejected")};
+  assert.throws(()=>failed.press(symbols[0]),/host write/);assert.equal(failed.ctx.surfaceLayer,"numeric");
+});

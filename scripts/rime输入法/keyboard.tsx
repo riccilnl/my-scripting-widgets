@@ -247,6 +247,8 @@ function KeyboardRoot(props: {
   const capsLockedRef = useRef(false);
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
+  // A host-selected numeric field has no prior keyboard to return to.
+  const numericOriginRef = useRef<"main" | "symbols" | undefined>(undefined);
   const effectiveLayout = asciiMode ? "qwerty" : selection.chineseLayout;
   const [layouts, setLayouts] = useState(props.layouts);
   const geometryRevisionRef = useRef(initialSettings.geometryRevision);
@@ -280,6 +282,7 @@ function KeyboardRoot(props: {
     const nextAscii = kind === "ascii";
     hostAsciiRef.current = nextAscii;
     setHostAscii(nextAscii);
+    numericOriginRef.current = undefined;
     setSurfaceLayer(kind === "numeric" ? "numeric" : "main");
     setAuxiliarySurface(null);
     resetExpandedCandidates();
@@ -375,6 +378,7 @@ function KeyboardRoot(props: {
       setError(null);
       setReady(false);
       syncAsciiMode(false);
+      numericOriginRef.current = undefined;
       setSurfaceLayer(appliedHostKindRef.current === "numeric" ? "numeric" : "main");
       setAuxiliarySurface(null);
       resetExpandedCandidates();
@@ -625,6 +629,7 @@ function KeyboardRoot(props: {
     if (command.type === "setSurface") {
       setAuxiliarySurface(null);
       if (command.surface === "symbols") setSymbolCategory("recent");
+      if (command.surface === "numeric" && surfaceLayer !== "numeric") numericOriginRef.current = surfaceLayer;
       setSurfaceLayer(command.surface);
       return;
     }
@@ -664,12 +669,13 @@ function KeyboardRoot(props: {
     }
     const controller = controllerRef.current;
     if (!controller) {
-      executeUnreadyInputFallback(command, rimeFailedRef.current || hostAsciiRef.current, {
+      const handled = executeUnreadyInputFallback(command, rimeFailedRef.current || hostAsciiRef.current, {
         insertText: (text) => editController.insertTextReplacingSelectAll(text),
         deleteBackward: () => {
           if (!editController.consumeSelectionForDeletion()) CustomKeyboard.deleteBackward();
         }
       });
+      if (handled && command.type === "insertLiteral" && command.returnTo) finishNumericShortcut(command.returnTo);
       return;
     }
     const diagnostics = touchDiagnosticsRef.current;
@@ -722,6 +728,14 @@ function KeyboardRoot(props: {
     // native marked-text write on every Shift tap.
     if (effect.skipPublish) sync.idle();
     else if (!effect.steps && command.type !== "toggleShift") publish(effect.snapshot);
+    if (command.type === "insertLiteral" && command.returnTo && (effect.insertText || effect.snapshot.commit)) {
+      finishNumericShortcut(command.returnTo);
+    }
+  }
+
+  function finishNumericShortcut(origin: "main" | "symbols") {
+    if (numericOriginRef.current !== origin) return;
+    setSurfaceLayer(current => current === "numeric" ? origin : current);
   }
 
   function moveSpaceDrag(steps: number, mode: "candidate" | "cursor") {
@@ -799,10 +813,6 @@ function KeyboardRoot(props: {
   function pressRimeText(text: string) {
     playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
     dispatchKeyboardAction(() => insertRimeText(text));
-  }
-
-  function insertLiteral(text: string) {
-    dispatch({ type: "insertLiteral", text });
   }
 
   function insertRimeText(text: string) {
@@ -1261,7 +1271,8 @@ function KeyboardRoot(props: {
                     contentShape="rect"
                     onTapGesture={() => {
                       playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
-                      dispatchKeyboardAction(() => insertLiteral(item.value));
+                      const returnTo = numericOriginRef.current;
+                      dispatchKeyboardAction(() => dispatch({ type: "insertLiteral", text: item.value, returnTo }));
                     }}
                   >
                     {item.label}

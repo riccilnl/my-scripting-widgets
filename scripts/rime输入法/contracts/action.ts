@@ -11,7 +11,7 @@ export type KeyGesture =
 export type InputCommand =
   | { type: "character"; text: string }
   | { type: "insertDirect"; text: string }
-  | { type: "insertLiteral"; text: string }
+  | { type: "insertLiteral"; text: string; returnTo?: "main" | "symbols" }
   | { type: "rimeText"; text: string }
   | { type: "backspace" }
   | { type: "space" }
