@@ -21,6 +21,7 @@ export function CandidateBarSubscriber({ store, ...props }: Props) {
     <CandidateBar
       {...props}
       compositionActive={snapshot.compositionActive}
+      utilityText={snapshot.utilityText}
       candidates={snapshot.candidates}
       highlightedIndex={snapshot.highlightedIndex}
       revision={snapshot.revision}

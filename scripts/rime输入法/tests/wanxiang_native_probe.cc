@@ -8,6 +8,8 @@
 #include <ctime>
 #include <iostream>
 #include <string>
+#include <vector>
+#include <utility>
 #include <dlfcn.h>
 using namespace std;
 using namespace chrono;
@@ -44,6 +46,63 @@ int main(int argc,char**argv){
   if (getenv("RIME_DEFAULT_LITE_PREDICTION") && !a->get_option(sid,"user_predict_off") &&
       !a->get_option(sid,"user_predict_reorder") && !a->get_option(sid,"user_predict_post"))
     a->set_option(sid,"user_predict_post",True);
+  if (string(argv[3])=="utilities") {
+    const auto raw = [&](RimeSessionId session) {
+      const char* value = a->get_input(session);
+      return string(value ? value : "");
+    };
+    const auto type = [&](RimeSessionId session, const string& input) {
+      for (unsigned char ch : input) {
+        if (!a->process_key(session,ch,0)) return false;
+        RIME_STRUCT(RimeCommit,k);
+        if (a->get_commit(session,&k)) { a->free_commit(&k); return false; }
+      }
+      return true;
+    };
+    const auto commit = [&](RimeSessionId session) {
+      RIME_STRUCT(RimeCommit,k); string result;
+      if (a->get_commit(session,&k)) { result=k.text; a->free_commit(&k); }
+      return result;
+    };
+    const auto find = [&](RimeSessionId session,const string& wanted) {
+      int index=0; RimeCandidateListIterator it={};
+      if (!a->candidate_list_begin(session,&it)) return -1;
+      while(a->candidate_list_next(&it)) {
+        if (it.candidate.text && wanted==it.candidate.text) { a->candidate_list_end(&it); return index; }
+        if (++index==100) break;
+      }
+      a->candidate_list_end(&it);
+      return -1;
+    };
+    if (!type(sid,"nihao")) return 5;
+    const string parked=raw(sid);
+    int count=0;
+    for (const auto& pair : vector<pair<string,string>>{
+      {"`riyue","明"},{"`hspn","木"},{"V1+2","3"},{"V1-2","-1"},{"V3*4","12"},
+      {"V6/2","3"},{"V(2+3)*4","20"},{"V1.5+2","3.5"},{"Vg","1000000000"},
+      {"Vpi","3.14159265359"},{"V2==2","true"},{"Vbase255,16","FF"},{"R123.45","壹佰贰拾叁元肆角伍分"},
+      {"N20270102","2027-01-02"},{"U4E2D","中"}}) {
+      for (int action=0; action<2; ++action) {
+        RimeSessionId tool=a->create_session();
+        if (!tool || tool==sid || !a->select_schema(tool,"wanxiang_lite")) return 6;
+        a->set_option(tool,"ascii_mode",False);
+        if (!type(tool,pair.first)) return 7;
+        int index=find(tool,pair.second);
+        if(index<0) { cerr<<"UTILITY_CANDIDATE_MISSING "<<pair.first<<" "<<pair.second<<endl; return 8; }
+        // Test explicit candidate selection and cancellation separately while
+        // the ordinary native session remains open throughout.
+        if (action==0 && (!a->select_candidate(tool,index) || commit(tool)!=pair.second)) return 9;
+        if (action==1) { a->clear_composition(tool); if (!commit(tool).empty()) return 10; }
+        a->destroy_session(tool);
+        if (raw(sid)!=parked || !commit(sid).empty()) return 11;
+        ++count;
+        cout<<"UTILITY_NATIVE_PASS "<<pair.first<<" "<<(action==0?"select":"cancel")<<" "<<pair.second<<"\n";
+      }
+    }
+    if(!a->process_key(sid,32,0)||commit(sid)!="你好") return 12;
+    cout<<"UTILITY_SEPARATE_SESSIONS_PASS "<<count<<" parked="<<parked<<" result=你好\n";
+    a->destroy_session(sid);a->finalize();return 0;
+  }
   if (string(argv[3])=="interact") {
     string token;
     while (getline(cin,token)) {

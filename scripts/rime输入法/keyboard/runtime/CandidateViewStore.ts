@@ -7,6 +7,7 @@ export type CandidateViewSnapshot = {
   revision: number;
   hasMore: boolean;
   nativeCount: number;
+  utilityText?: string;
 };
 
 export function highlightedOriginalIndex(view: CandidateViewSnapshot): number {
@@ -54,7 +55,7 @@ export class CandidateViewStore {
   }
 
   publish(candidates: CandidateEntry[], highlightedIndex: number,
-    compositionActive = candidates.length > 0, freshCommit = false, inputKey = "", hasMore = false): boolean {
+    compositionActive = candidates.length > 0, freshCommit = false, inputKey = "", hasMore = false, utilityText?: string): boolean {
     if (this.disposed) return false;
     if (compositionActive || freshCommit) this.dismissedIdleSuggestions = false;
     else if (this.dismissedIdleSuggestions) {
@@ -71,12 +72,13 @@ export class CandidateViewStore {
     // an older queued close/tap must not act on this later commit.
     if (!(freshCommit && !compositionActive && candidates.length > 0) &&
         sameCandidates && inputKey === this.inputKey && hasMore === this.nativeHasMore && index === previous.highlightedIndex &&
-        compositionActive === previous.compositionActive) return false;
+        compositionActive === previous.compositionActive && utilityText === previous.utilityText) return false;
     this.nativeAnchor = sameCandidates ? this.nativeAnchor : candidates;
     this.inputKey = inputKey;
     this.nativeHasMore = hasMore;
     const snapshot = {
       compositionActive, hasMore, nativeCount: this.nativeAnchor.length,
+      ...(utilityText ? { utilityText } : {}),
       candidates: this.nativeAnchor,
       highlightedIndex: index,
       revision: previous.revision + 1
@@ -96,6 +98,22 @@ export class CandidateViewStore {
       hasMore: valid && batch.hasMore };
     for (const listener of this.listeners) listener(this.current);
     return true;
+  }
+
+  extendUtilityPage(revision: number, count: number, items: CandidateEntry[], hasMore: boolean): boolean {
+    const old = this.current;
+    if (this.disposed || !old.utilityText || !old.hasMore || old.revision !== revision ||
+        count !== old.candidates.length) return false;
+    // Native result filtering can create gaps in absolute indices. Verify
+    // the entire previously shown prefix and ordered original identities;
+    // do not renumber them or change the active gesture's revision.
+    const valid = items.length > count &&
+      sameDisplayedCandidates(old.candidates, items.slice(0, count)) &&
+      items.every((item, index) => index === 0 || item.originalIndex > items[index - 1].originalIndex);
+    this.current = { ...old, candidates: valid ? items : old.candidates,
+      hasMore: valid && hasMore };
+    for (const listener of this.listeners) listener(this.current);
+    return valid;
   }
 
   subscribe(listener: (snapshot: CandidateViewSnapshot) => void): () => void {

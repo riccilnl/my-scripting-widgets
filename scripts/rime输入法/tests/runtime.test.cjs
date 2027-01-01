@@ -7,6 +7,10 @@ const { stripTypeScriptTypes } = require("node:module");
 
 const root = path.join(__dirname, "..");
 function load(relative, exportsList, overrides = {}) {
+  if (relative === "keyboard/input/keyActionResolver.ts") {
+    const {utilityForCommand}=load("keyboard/actions/utilityActions.ts",["utilityForCommand"]);
+    overrides={utilityForCommand,...overrides};
+  }
   let code = fs.readFileSync(path.join(root, relative), "utf8");
   code = code.replace(/^import\b[\s\S]*?;\s*/gm, "");
   code = stripTypeScriptTypes(code, { mode: "transform" });
@@ -1466,7 +1470,7 @@ test("startup composition keeps the first key, subsequent space/delete and nativ
   assert.deepEqual(replay, ["b"]);
   const src = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
   for (const name of ["textDidChange","selectionDidChange"]) assert.ok(src.includes('addListener("'+name+'", onHostChange)'));
-  assert.match(src, /onDisappear=\{cancelStartupInput\}/);
+  assert.match(src, /onDisappear=\{\(\) => \{\s*cancelStartupInput\(\);\s*if \(utilityRef.current\) closeUtility\(undefined, false\)/);
   assert.ok(src.indexOf("controllerRef.current = new InputController") < src.indexOf("startupInput.drain("));
   assert.match(src, /input\.firstBeforeReady/);
 });
@@ -1481,7 +1485,7 @@ test("actual keyboard dispatch replays startup letters through Rime, not stale h
   const scope=vm.createContext({
     touchDiagnosticsRef:ref(null), controllerRef:ctrl, rimeFailedRef:ref(false), hostAsciiRef:mode,
     startupInput:q, firstInputBeforeReadyRef:ref(false), props:{startupTrace:{mark:s=>marks.push(s)}},
-    engineRef:ref(null), isHostCommand:cmd=>cmd.type==="nextKeyboard", cancelStartupInput:()=>q.cancel(),
+    engineRef:ref(null), utilityRef:ref(null), utilityForCommand:()=>undefined, isHostCommand:cmd=>cmd.type==="nextKeyboard", cancelStartupInput:()=>q.cancel(),
     executeHostCommand:cmd=>{host.push(cmd.type)}, executeUnreadyInputFallback,
     editController:{insertTextReplacingSelectAll:s=>host.push(s),consumeSelectionForDeletion:()=>false},
     CustomKeyboard:{deleteBackward:()=>host.push("DELETE")}, shiftedRef:ref(false),capsLockedRef:ref(false),
@@ -2423,7 +2427,7 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       `import type {KeyDefinition} from ${mod("contracts/key")};`,
       `import type {TouchIntentResolution,SwipeGesture} from ${mod("keyboard/input/TouchIntentMachine")};`,
       `import {speculativeTapCommand,commandsForSpeculativeResolution,commandForTouchResolution} from ${mod("keyboard/input/keyActionResolver")};`,
-      "declare const CustomKeyboard:{readonly selectedText:string|null};",
+      "declare const CustomKeyboard:{readonly selectedText:string|null}; declare const props:{deferCharacterTap?:boolean};",
       "declare const definition:KeyDefinition, actionsRef:{current:KeyDefinition['actions']},correctedActionsRef:{current:KeyDefinition['actions']|undefined};",
       "declare const details:{startLocation?:{x:number;y:number}}, gapLetterAtRef:{current?: (point:{x:number;y:number})=>KeyDefinition|undefined},onTouchStartRef:{current?:()=>void},popupOverrideRef:{current:string|undefined};",
       touchSource.slice(bindingStart,bindingEnd),
@@ -2730,7 +2734,7 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
     peek:()=>blank, selectCandidate:()=>assert.fail("offline index passed to native"),
     processKey:code=>({consumed:true,commit:null,context:{preedit:String.fromCharCode(code),menu:{candidates:[{text:"天"}]}}})};
   const edit=[], ui={};let text="",marked="";
-  const scope=vm.createContext({engineRef:{current:engine},selection:{chineseLayout:"qwerty"},
+  const scope=vm.createContext({engineRef:{current:engine},utilityRef:{current:null},selection:{chineseLayout:"qwerty"},
     lastT9ActiveRef:{current:false},markedTextActiveRef:{current:false},compositionActiveRef:{current:false},
     hostAsciiRef:{current:false},candidateExpanded:false,candidateStore:store,
     currentPageEntries,postCommitEntries,applyRimeHostText,touchDiagnosticsRef:{current:null},
@@ -3204,7 +3208,7 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
   const ref=current=>({current});
   function create(definition,landing){
     const isBackspace=definition.actions.tap.type==="backspace";
-    const scope=vm.createContext({...timerGlobals,...touch,...repeat,...resolver,definition,props:{repeatBackspace:isBackspace},
+    const scope=vm.createContext({...timerGlobals,...touch,...repeat,...resolver,definition,CustomKeyboard:{selectedText:null},props:{repeatBackspace:isBackspace},
       actionsRef:ref(definition.actions), correctedActionsRef:ref(undefined),
       gapLetterAtRef:ref(landing), popupOverrideRef:ref(undefined), machineRef:ref(null),
       spaceDragRef:ref(null),backspaceRepeatRef:ref(isBackspace ? repeat.createBackspaceRepeatController() : null),
@@ -3481,7 +3485,7 @@ test("26-key idle suggestions use one horizontal strip with fixed X, not the exp
     const calls=[];
     const props={allowPostCommitClose,compositionActive,expanded:false,candidates:Array.from({length:candidateCount},(_,i)=>i),revision:42,
       onToggleExpanded:()=>calls.push("expand"),onDismissSuggestions:r=>calls.push("close:"+r),onDismissKeyboard:()=>calls.push("keyboard")};
-    const out=vm.runInNewContext([decl("hasCandidates"),decl("postCommitMode"),decl("visibleCandidates"),decl("rightButtonImage"),
+    const out=vm.runInNewContext([decl("hasCandidates"),decl("utilityMode"),decl("postCommitMode"),decl("visibleCandidates"),decl("rightButtonImage"),
       action+";", "("+action+")();", "[rightButtonImage,typeof visibleCandidates==='undefined'?12:visibleCandidates.length]"].join("\n"),{props});
     return {icon:out[0],count:out[1],action:calls[0]};
   };
@@ -3494,7 +3498,7 @@ test("26-key idle suggestions use one horizontal strip with fixed X, not the exp
   assert.match(strip,/visibleCandidates\.map/);
   assert.match(strip,/buttonStyle="plain"/);
   assert.doesNotMatch(strip,/onTapGesture=/);
-  assert.match(strip,/scrollDismissesKeyboard=\{postCommitMode \? "never" : undefined\}/);
+  assert.match(strip,/scrollDismissesKeyboard=\{postCommitMode \|\| utilityMode \? "never" : undefined\}/);
   assert.match(bar,/frame=\{\{ width: edgeButtonWidth, height: props.height \}\}[\s\S]*?onDismissSuggestions/);
   for(const skin of ["defaultSkin","ios26Skin","wechatSkin","appleClassicSkin"]){
     const data=fs.readFileSync(path.join(root,"skin/"+skin+".ts"),"utf8");
@@ -3833,7 +3837,7 @@ test("real strip effect and keyboard loader prefetch one page without changing c
   const execute=stripTypeScriptTypes(effects,{mode:"transform"});
   for(const [total,compositionActive] of [[43,true],[8,true],[18,false],[4,true]]){
     const fixture=createPagedRimeSession(total,6), engine=new RimeEngine(fixture.session), store=new CandidateViewStore();
-    const scope=vm.createContext({engineRef:{current:engine},candidateStore:store,
+    const scope=vm.createContext({engineRef:{current:engine},utilityRef:{current:null},candidateStore:store,
       expandedDirtyRef:{current:false},candidateExpanded:false,currentPageEntries,publish:()=>assert.fail("native anchor moved")});
     vm.runInContext(stripTypeScriptTypes(part(src,"  function candidateMenuStillMatches(","  function openExpandedCandidates()"),{mode:"transform"})+
       "\n globalThis.loadMore = loadMoreStripCandidates;",scope);
@@ -4000,7 +4004,7 @@ test("numeric rail returns to the entry surface only after a committed symbol", 
     const engine={asciiMode:ascii,peek:()=>({context:consumed?{preedit:"ni"}:null,commit:null}),processKey:()=>consumed};
     const controller=new InputController(engine);
     const ctx=vm.createContext({history,item:null,ready,controllerRef:ref(ready?controller:null),startupInput,
-      numericOriginRef:ref(undefined),surfaceLayer:initial,asciiMode:ascii,engineRef:ref(engine),
+      numericOriginRef:ref(undefined),surfaceLayer:initial,asciiMode:ascii,engineRef:ref(engine),utilityRef:ref(null),utilityForCommand:()=>undefined,
       feedbackRef:ref({hapticsEnabled:true}),touchDiagnosticsRef:ref(null),rimeFailedRef:ref(false),
       firstInputBeforeReadyRef:ref(false),props:{},hostAsciiRef:ref(false),shiftedRef:ref(false),
       capsLockedRef:ref(false),lastShiftTapRef:ref(0),compositionActiveRef:ref(Boolean(consumed)),
@@ -4037,4 +4041,218 @@ test("numeric rail returns to the entry surface only after a committed symbol", 
   commit.enter();commit.press(symbols[6]);assert.deepEqual(commit.history,["你。"]);assert.equal(commit.ctx.surfaceLayer,"main");
   const failed=view("main");failed.enter();failed.ctx.insertHostText=()=>{throw Error("host write rejected")};
   assert.throws(()=>failed.press(symbols[0]),/host write/);assert.equal(failed.ctx.surfaceLayer,"numeric");
+});
+
+test("isolated Wanxiang utilities never write prefixes, expressions or prompts; selecting restores the parked native input", () => {
+  const {WanxiangUtilitySession}=load("keyboard/runtime/WanxiangUtilitySession.ts",["WanxiangUtilitySession"],{KEY_BACKSPACE:0xff08});
+  const {utilityForCommand}=load("keyboard/actions/utilityActions.ts",["utilityForCommand"]);
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{
+    KEY_PAGE_DOWN:0xff56,KEY_PAGE_UP:0xff55,KEY_DOWN:0xff54,KEY_UP:0xff52,KEY_ESCAPE:0xff1b,T9_SCHEMA_ID:"wanxiang_t9"});
+  const {InputController}=load("core/input/InputController.ts",["InputController"],{KEY_BACKSPACE:0xff08,KEY_RETURN:0xff0d,KEY_SPACE:32});
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const {applyRimeHostText}=load("keyboard/input/RimeHostTextBridge.ts",["applyRimeHostText"]);
+  const {currentPageEntries}=load("core/rime/CandidateView.ts",["currentPageEntries"]);
+  const source=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const take=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)));
+  const ref=current=>({current});
+  const mode=t=>({type:"rimeText",text:t});
+  const literal=t=>({type:"insertLiteral",text:t,returnTo:"main"});
+  const character=text=>({type:"character",text});
+  const key=type=>({type});
+  // These are actual native Rime 1.16.1/Wanxiang snapshots measured in the
+  // isolated probe (only the dynamic dates are fixed to the recorded day).
+  const candidate=(text,comment="")=>({text,comment});
+  const nativeMenus={
+    "`":[candidate("`"),candidate("```")],"`riyue":[candidate("冐","〔音chang,mao・基本〕"),candidate("明","〔音ming・基本〕"),candidate("昌")],
+    V:[candidate("V"),candidate("v"),candidate("VA")],"V1+":[candidate("1+","解析失败")],
+    "V1+2":[candidate("3"),candidate("1+2=3")],
+    "V3*4":[candidate("12"),candidate("3*4=12")],"V6/2":[candidate("3"),candidate("6/2=3")],
+    "V1.5+2":[candidate("3.5"),candidate("1.5+2=3.5")],
+    "Vfoo":[candidate("nil"),candidate("foo=nil")],
+    "Va":[candidate("VA"),candidate("van"),candidate("vat"),candidate("VAX"),candidate("var")],
+    "Vg":[candidate("VGA"),candidate("V怪客"),candidate("g:十亿"),candidate("1000000000","十亿"),candidate("g = 1000000000","十亿")],
+    "V2==2":[candidate("true"),candidate("2==2=true")],
+    "Vbase255,16":[candidate("FF"),candidate("base(255, 16) = FF")],
+    "Vsin":[candidate("sin:正弦"),candidate("错误: 参数无效")],
+    R:[candidate("R"),candidate("r")],"R123.45":[candidate("一百二十三点四五","〔小写〕"),candidate("壹佰贰拾叁元肆角伍分","〔大写〕")],
+    N:[candidate("N")],"N20270102":[candidate("2027年01月02日"),candidate("2027-01-02")],
+    U:[candidate("U")],"U4e2d":[candidate("中","〔字符〕"),candidate("U+4E2D","〔码点〕")],
+    onl:[candidate("丙午年(马)冬月廿五"),candidate("only")],
+    orc:[candidate("2027年01月02日"),candidate("2027-01-02"),candidate("27年1月2日"),candidate("1月2日"),candidate("二〇二七年一月二日"),candidate("丙午年庚子月辛巳日己丑时"),candidate("ordinary")],
+    osj:[candidate("01:33"),candidate("01点33分"),candidate("丑时(鸡鸣｜四更)"),candidate("哦时间")],
+    nihao:[candidate("你好")]
+  };
+  let opened=0,closed=0,doc="明",marked="",hostEdits=[],mainCommands=[],utilityActive=false;
+  class Session {
+    constructor(){opened++;this.id="wanxiang_lite";this.input="";this.pending=null;this.options={};}
+    get currentSchema(){return {id:this.id}}
+    selectSchema(id){this.id=id;return true}
+    getOption(k){return this.options[k]??false}
+    setOption(k,v){this.options[k]=v}
+    get context(){
+      if(!this.input)return null;
+      const preedit=this.input==="`"?"`〔反查：拆分|笔画〕":this.input.startsWith("V")?this.input+"〔计算器〕"
+        :this.input.startsWith("`")?this.input.slice(1):this.input;
+      return {preedit,cursorPos:this.input.length,commitTextPreview:nativeMenus[this.input]?.[0]?.text??this.input,
+        menu:{pageNo:0,pageSize:6,highlightedIndex:0,isLastPage:true,candidates:nativeMenus[this.input]??[]}};
+    }
+    get commit(){const c=this.pending;this.pending=null;return c}
+    processKey(k){
+      if(k===0xff1b){this.clearComposition();return true}
+      if(k===0xff08){this.input=this.input.slice(0,-1);return true}
+      if(k===32||k===0xff0d){this.pending=this.context?.commitTextPreview??null;this.input="";return true}
+      // A native translator can consume a punctuation key as an unexpected
+      // internal commit. It is never an explicit result selection.
+      if(k===33 && this.input.startsWith("V")){this.pending="Vraw";this.input="";return true}
+      this.input+=String.fromCodePoint(k);return true;
+    }
+    selectCandidate(index){const c=this.context?.menu.candidates[index];if(!c)return false;this.pending=c.text;this.input="";return true}
+    clearComposition(){this.input=""}
+    close(){closed++}
+  }
+  const mainNative=new Session(),main=new RimeEngine(mainNative),store=new CandidateViewStore();
+  const scope=vm.createContext({engineRef:ref(main),utilityRef:ref(null),Rime:{Session},RimeEngine,WanxiangUtilitySession,utilityForCommand,
+    selection:{chineseLayout:"qwerty"},hostAsciiRef:ref(false),surfaceLayer:"main",numericOriginRef:ref(undefined),
+    markedTextActiveRef:ref(false),compositionActiveRef:ref(false),candidateStore:store,shiftedRef:ref(false),capsLockedRef:ref(false),
+    lastShiftTapRef:ref(0),controllerRef:ref(new InputController(main)),touchDiagnosticsRef:ref(null),rimeFailedRef:ref(false),
+    startupInput:{offer:()=>false},asciiMode:false,candidateExpanded:false,feedbackRef:ref({}),
+    t9PinyinStore:{getSnapshot:()=>({compositionActive:false})},sync:{noteLocalEdit(){},idle(){}},isHostCommand:c=>["copy","cut","nextKeyboard"].includes(c.type),
+    executeHostCommand:c=>{mainCommands.push(c.type)},setUtilityOpen:v=>{utilityActive=v},
+    setSurfaceLayer:v=>{scope.surfaceLayer=typeof v==="function"?v(scope.surfaceLayer):v},setShifted(){},setCapsLocked(){},setAuxiliarySurface(){},setSymbolCategory(){},
+    clearKeyboardActionQueue(){},cancelStartupInput(){},resetExpandedCandidates(){},dispatchKeyboardAction:fn=>fn(),playKeyboardHaptic(){},
+    executeUnreadyInputFallback(){return false},openAuxiliarySurface(){},applyRimeHostText,rememberRecentSymbol:h=>h,setRecentSymbols(){},
+    CustomKeyboard:{get textBeforeCursor(){return doc},textAfterCursor:"",setMarkedText(t){marked=t;hostEdits.push(["mark",t])},
+      unmarkText(){doc+=marked;marked="";hostEdits.push(["unmark"])},deleteBackward(){doc=doc.slice(0,-1)}},
+    editController:{consumeSelectionForDeletion:()=>false,insertTextReplacingSelectAll(t){doc+=t;hostEdits.push(["insert",t])}},
+    insertHostText(t){doc+=t;hostEdits.push(["insert",t])},
+    publish(snapshot){
+      scope.markedTextActiveRef.current=applyRimeHostText({snapshot,visiblePreedit:snapshot.context?.preedit??"",
+        cursor:snapshot.context?.cursorPos??0,markedTextActive:scope.markedTextActiveRef.current,
+        insertCommittedText:scope.insertHostText,host:scope.CustomKeyboard});
+      scope.compositionActiveRef.current=Boolean(snapshot.context?.preedit);
+      store.publish(currentPageEntries(snapshot.context),0,scope.compositionActiveRef.current,true);
+    }});
+  vm.runInContext(stripTypeScriptTypes(take("  function publishUtility(","  function publish(snapshot:")+
+    take("  function dispatch(command:","  function moveSpaceDrag(")+
+    take("  function selectCandidate(index:","  function selectT9Pinyin("),{mode:"transform"}),scope);
+  const dispatch=scope.dispatch, entries=()=>Array.from(store.getSnapshot().candidates,e=>e.candidate.text);
+  const pick=index=>scope.selectCandidate(index,store.getSnapshot().revision);
+  const mutations=()=>hostEdits.map(x=>x[1]).filter(Boolean);
+  // The actual repeating-backspace controller fires beyond the empty
+  // lookup buffer. All subsequent repeats must still belong to the tool.
+  dispatch(mode(String.fromCharCode(96)));
+  dispatch(character("r"));
+  let timerId=0;const timers=new Map();
+  const {createBackspaceRepeatController}=load("keyboard/input/BackspaceRepeatController.ts",["createBackspaceRepeatController"],{
+    setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id)});
+  const repeat=createBackspaceRepeatController();
+  repeat.start(()=>dispatch(key("backspace")));
+  for(let n=0;n<5;n++){const [id,t]=Array.from(timers).find(([,entry])=>entry.ms===82);timers.delete(id);t.fn();}
+  repeat.stop();
+  assert.equal(doc,"明");assert.equal(utilityActive,true);
+  dispatch(key("clearComposition"));assert.equal(utilityActive,false);assert.equal(doc,"明");
+  hostEdits=[];
+  // Opening a tool does not send either its prefix or its prompt as marked
+  // text, even when the main Rime session already has a pending composition.
+  for(const c of "nihao")dispatch(character(c));
+  assert.equal(opened,2); assert.equal(doc,"明");assert.equal(marked,"nihao");
+  dispatch(mode("V")); assert.equal(opened,3);assert.equal(doc,"明");assert.equal(marked,"");assert.equal(mainNative.input,"nihao");
+  assert.equal(utilityActive,true);assert.equal(scope.surfaceLayer,"numeric");assert.deepEqual(entries(),[]);
+  dispatch(key("space"));dispatch(key("return"));assert.equal(doc,"明");
+  dispatch(literal("1"));dispatch(literal("+"));assert.equal(scope.surfaceLayer,"numeric");assert.deepEqual(entries(),[]);
+  dispatch(key("return"));assert.equal(doc,"明");
+  dispatch(literal("!"));assert.equal(doc,"明");assert.equal(utilityActive,true);
+  dispatch(literal("2"));assert.deepEqual(entries(),["3","1+2=3"]);
+  const selectedRevision=store.getSnapshot().revision;
+  pick(0);scope.selectCandidate(0,selectedRevision);
+  assert.equal(doc,"明3");assert.equal(marked,"nihao");assert.equal(mainNative.input,"nihao");assert.equal(closed,2);assert.equal(scope.surfaceLayer,"main");
+  dispatch(key("space"));assert.equal(doc,"明3你好");assert.equal(marked,"");
+  // Reverse lookup produces a native character on tap; escape or bare
+  // prefix/empty result never writes the display-only bracketed hint.
+  dispatch(mode("`"));assert.deepEqual(entries(),[]);dispatch(key("space"));
+  for(const char of "riyue")dispatch(character(char));
+  assert.ok(entries().includes("明"));pick(1);assert.equal(doc,"明3你好明");
+  dispatch(mode("`"));for(const char of "riyue")dispatch(character(char));dispatch(key("space"));assert.equal(doc,"明3你好明冐");
+  for(const input of ["V","R","N","U","`","onl","orc","osj"]){
+    dispatch(mode(input));const before=doc;
+    const revision=store.getSnapshot().revision;
+    scope.dismissPostCommitSuggestions(revision);assert.equal(doc,before);assert.equal(utilityActive,false);
+    scope.dismissPostCommitSuggestions(revision);assert.equal(doc,before);
+  }
+  // Test explicit feature switches, calculator decimal and the native
+  // calculator's result/format choices, with no rail auto-return.
+  dispatch(mode("V"));for(const t of ["1",".","5","+","2"])dispatch(literal(t));
+  assert.deepEqual(entries(),["3.5","1.5+2=3.5"]);assert.equal(scope.surfaceLayer,"numeric");
+  dispatch(literal("="));assert.ok(doc.endsWith("3.5"));
+  dispatch(mode("V"));dispatch(mode("R"));for(const t of ["1","2","3",".","4","5"])dispatch(literal(t));
+  assert.ok(entries().includes("壹佰贰拾叁元肆角伍分"));pick(1);assert.ok(doc.endsWith("壹佰贰拾叁元肆角伍分"));
+  dispatch(mode("N"));for(const t of "20270102")dispatch(literal(t));pick(1);assert.ok(doc.endsWith("2027-01-02"));
+  dispatch(mode("U"));for(const t of "4e2d")dispatch(character(t));pick(0);assert.ok(doc.endsWith("中"));
+  dispatch(mode("orc"));assert.deepEqual(entries(),["2027年01月02日","2027-01-02","27年1月2日","1月2日","二〇二七年一月二日","丙午年庚子月辛巳日己丑时"]);
+  pick(4);assert.ok(doc.endsWith("二〇二七年一月二日"));
+  dispatch(mode("osj"));assert.deepEqual(entries(),["01:33","01点33分","丑时(鸡鸣｜四更)"]);pick(2);assert.ok(doc.endsWith("丑时(鸡鸣｜四更)"));
+  dispatch(mode("V"));for(const t of "sin")dispatch(character(t));assert.deepEqual(entries(),[]);dispatch(key("space"));
+  dispatch(key("clearComposition"));assert.equal(utilityActive,false);
+  dispatch(mode("V"));dispatch(character("a"));assert.deepEqual(entries(),[]);dispatch(key("return"));dispatch(key("clearComposition"));
+  dispatch(mode("V"));dispatch(character("g"));assert.deepEqual(entries(),["1000000000","g = 1000000000"]);dispatch(literal("="));assert.ok(doc.endsWith("1000000000"));
+  dispatch(mode("V"));for(const t of "2==2")dispatch(mode(t));assert.deepEqual(entries(),["true","2==2=true"]);dispatch(key("space"));assert.ok(doc.endsWith("true"));
+  dispatch(mode("V"));for(const t of "base255,16")dispatch(character(t));assert.deepEqual(entries(),["FF","base(255, 16) = FF"]);dispatch(key("space"));assert.ok(doc.endsWith("FF"));
+
+  // Host edit commands and ASCII mode are still their ordinary operations,
+  // and a user-configured clipboard gesture was never remapped.
+  dispatch(mode("V"));dispatch(key("cut"));assert.equal(mainCommands.at(-1),"cut");assert.equal(utilityActive,false);
+  dispatch(mode("V"));dispatch(key("nextKeyboard"));assert.equal(mainCommands.at(-1),"nextKeyboard");assert.equal(utilityActive,false);
+  assert.equal(utilityForCommand(key("cut")),undefined);
+  assert.equal(utilityForCommand({type:"insertDirect",text:"V"}),undefined);
+  assert.equal(utilityForCommand(character("a")),undefined);
+  assert.equal(opened,closed+1,"all temporary native sessions released; main remains open");
+  assert.ok(mutations().every(s=>!s.includes("〔反查")&&!s.includes("〔计算器〕")&&!s.includes("Vraw")));
+});
+
+test("utility scrolling retains its gesture and original native selection identities across filtered pages", () => {
+  const {WanxiangUtilitySession}=load("keyboard/runtime/WanxiangUtilitySession.ts",["WanxiangUtilitySession"],{KEY_BACKSPACE:0xff08});
+  const {utilityForCommand}=load("keyboard/actions/utilityActions.ts",["utilityForCommand"]);
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const {createCandidateScrollPager}=load("keyboard/runtime/CandidateScrollPager.ts",["createCandidateScrollPager"]);
+  let input="",calls=0;
+  const entries=Array.from({length:60},(_,i)=>({candidate:{text:i%7===6?"not-a-lookup-result":String.fromCodePoint(0x4e00+i)},originalIndex:i}));
+  const snap=()=>({context:{preedit:input,menu:{candidates:[entries[0].candidate]}},commit:null});
+  const tool=new WanxiangUtilitySession(utilityForCommand({type:"rimeText",text:"`"}),{
+    peek:snap,processKey:code=>{input+=String.fromCharCode(code);return {...snap(),consumed:true}},
+    collectCandidateBatch:n=>({items:entries.slice(0,n),hasMore:n<entries.length}),
+    selectCandidate:i=>({commit:entries[i].candidate.text,context:null}),close(){}});
+  tool.type("riyue");const store=new CandidateViewStore();
+  const first=tool.view();store.publish(first.candidates,0,true,false,first.inputKey,first.hasMore,first.label);
+  const initial=store.getSnapshot(),rev=initial.revision;
+  const list=()=>{const view=store.getSnapshot();return {revision:view.revision,count:view.candidates.length,hasMore:view.hasMore,request:()=>{
+    calls++;const more=tool.view(true);store.extendUtilityPage(view.revision,view.candidates.length,more.candidates,more.hasMore);
+  }}};
+  const pager=createCandidateScrollPager();
+  pager.phase(list(),"interacting");
+  for(let i=0;i<4;i++){
+    let current=list(),width=current.count*40;
+    pager.geometry(current,width-100,100,width);
+    assert.equal(store.getSnapshot().revision,rev);
+  }
+  assert.equal(calls,3);assert.equal(store.getSnapshot().hasMore,false);
+  const all=store.getSnapshot().candidates;
+  assert.deepEqual(Array.from(all,x=>x.originalIndex),entries.filter(e=>e.originalIndex%7!==6).map(e=>e.originalIndex));
+  assert.equal(tool.choose(all[20]),all[20].candidate.text);
+  assert.equal(store.extendUtilityPage(rev,all.length,all,false),false);
+  assert.equal(store.extendUtilityPage(rev-1,initial.candidates.length,all,true),false);
+});
+
+test("a selected document range is not speculatively replaced before a private utility gesture",()=>{
+  const {speculativeTapCommand,commandForTouchResolution}=load("keyboard/input/keyActionResolver.ts",
+    ["speculativeTapCommand","commandForTouchResolution"]);
+  const {utilityForCommand}=load("keyboard/actions/utilityActions.ts",["utilityForCommand"]);
+  for(const text of [String.fromCharCode(96),"V","R","N","U","onl","orc","osj"]){
+    const definition={semantic:{kind:"letter"},actions:{tap:{type:"character",text:"a"},swipeDown:{type:"rimeText",text}}};
+    let document="保留原文", selected=document,reads=0;
+    const speculative=speculativeTapCommand(definition,()=>{reads++;return selected});
+    if(speculative)document=speculative.text;
+    assert.equal(document,"保留原文");assert.equal(speculative,null);assert.equal(reads,1);
+    assert.ok(utilityForCommand(commandForTouchResolution(definition.actions,{type:"gesture",gesture:"swipeDown"})));
+    selected="";assert.equal(speculativeTapCommand(definition,()=>selected).text,"a");
+  }
 });

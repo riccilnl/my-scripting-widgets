@@ -45,6 +45,7 @@ const USE_NATIVE_KEY_TOUCH = Number(String(Device.systemVersion ?? "").match(/\d
 
 type Props = {
   definition: KeyDefinition;
+  deferCharacterTap?: boolean;
   preferences: KeyFacePreferences;
   actionHints?: KeyActionHints;
   skin: KeyboardSkin;
@@ -292,7 +293,7 @@ export function KeyView(props: Props) {
           // Keep the chosen letter's entire gesture map for this touch. The native
           // adapter still owns the physical surface and touchId, independently.
           correctedActionsRef.current = alternate && pointed ? pointed.actions : definition.actions;
-          const speculative = ordinary && speculativeTapCommand(
+          const speculative = !props.deferCharacterTap && ordinary && speculativeTapCommand(
             alternate && pointed ? pointed : definition, () => CustomKeyboard.selectedText);
           popupOverrideRef.current = alternate?.type === "character" ? alternate.text : undefined;
           setPressedVisual(true);

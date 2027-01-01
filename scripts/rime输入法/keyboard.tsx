@@ -55,6 +55,8 @@ import { clearKeyboardActionQueue, dispatchKeyboardAction, type TouchSpeculation
 import { executeUnreadyInputFallback, StartupInputBuffer } from "./keyboard/input/UnreadyInputFallback";
 import { createT9ProbeDiagnostics, t9ProbeNow, type T9ProbeDiagnostics } from "./keyboard/runtime/T9ProbeDiagnostics";
 import { applyRimeHostText } from "./keyboard/input/RimeHostTextBridge";
+import { WanxiangUtilitySession } from "./keyboard/runtime/WanxiangUtilitySession";
+import { utilityForCommand, type UtilityMode } from "./keyboard/actions/utilityActions";
 import { executeHostCommand, isHostCommand } from "./keyboard/toolbar/hostCommand";
 import { KeyboardEditController } from "./keyboard/edit/EditController";
 import { toolbarItemsForIds } from "./keyboard/toolbar/toolCatalog";
@@ -171,6 +173,20 @@ function KeyboardRoot(props: {
   const metricsResolverRef = useRef<ReturnType<typeof createKeyboardMetricsResolver> | null>(null);
   if (!metricsResolverRef.current) metricsResolverRef.current = createKeyboardMetricsResolver();
   const engineRef = useRef<RimeEngine | null>(null);
+  // Tool sessions are created only by explicit feature gestures. The main
+  // session and its pending composition are parked, not used as tool state.
+  const utilityRef = useRef<{
+    session: WanxiangUtilitySession;
+    origin: SurfaceLayerId;
+    numericOrigin?: "main" | "symbols";
+    before: string | null;
+    after: string | null;
+    selected: string | null;
+    shifted: boolean;
+    capsLocked: boolean;
+    lastShiftTapAt: number;
+  } | null>(null);
+  const [utilityOpen, setUtilityOpen] = useState(false);
   const touchDiagnosticsRef = useRef<T9ProbeDiagnostics | null>(null);
   const [inputDiagnosticsEnabled, setInputDiagnosticsEnabled] = useState(false);
   const controllerRef = useRef<InputController | null>(null);
@@ -328,6 +344,14 @@ function KeyboardRoot(props: {
     const onHostWillChange = () => { if (!controllerRef.current) cancelStartupInput(); };
     const onHostChange = () => {
       onHostWillChange();
+      const tool = utilityRef.current;
+      if (tool && ((CustomKeyboard.textBeforeCursor ?? null) !== tool.before ||
+          (CustomKeyboard.textAfterCursor ?? null) !== tool.after ||
+          (CustomKeyboard.selectedText ?? null) !== tool.selected)) {
+        // Never restore pending composition or utility output in another
+        // document/selection after the application changes the caret.
+        closeUtility(undefined, false);
+      }
       const view = candidateStore.getSnapshot();
       const anchor = view.candidates[view.candidates.length - 1]?.continuationAfter;
       if (anchor) {
@@ -372,6 +396,7 @@ function KeyboardRoot(props: {
     startupTrace?.setLayout(chineseLayout);
     startupTrace?.mark("ui.effect.begin");
     if (!firstSession.current) {
+      setUtilityOpen(false);
       clearKeyboardActionQueue();
       rimeFailedRef.current = false;
       lastT9ActiveRef.current = false;
@@ -442,6 +467,8 @@ function KeyboardRoot(props: {
       controllerRef.current = null;
       touchDiagnosticsRef.current?.dispose();
       touchDiagnosticsRef.current = null;
+      try { utilityRef.current?.session.close(); } catch {}
+      utilityRef.current = null;
       try { engineRef.current?.close(); } catch {}
       engineRef.current = null;
       if (markedTextActiveRef.current) {
@@ -472,6 +499,184 @@ function KeyboardRoot(props: {
     }
     expandedLoadLimitRef.current = EXPANDED_CANDIDATE_BATCH;
     expandedLoadTriggerCountRef.current = -1;
+  }
+
+  function publishUtility(more = false) {
+    const tool = utilityRef.current;
+    if (!tool) return;
+    const view = tool.session.view(more);
+    compositionActiveRef.current = true;
+    if (more) {
+      const previous = candidateStore.getSnapshot();
+      candidateStore.extendUtilityPage(previous.revision, previous.candidates.length, view.candidates, view.hasMore);
+    } else {
+      candidateStore.publish(view.candidates, 0, true, false, view.inputKey, view.hasMore, view.label);
+    }
+  }
+
+  function closeUtility(result?: string, restore = true) {
+    const tool = utilityRef.current;
+    if (!tool) return;
+    utilityRef.current = null;
+    setUtilityOpen(false);
+    tool.session.close();
+    numericOriginRef.current = tool.numericOrigin;
+    shiftedRef.current = tool.shifted;
+    capsLockedRef.current = tool.capsLocked;
+    lastShiftTapRef.current = tool.lastShiftTapAt;
+    setShifted(tool.shifted);
+    setCapsLocked(tool.capsLocked);
+    setSurfaceLayer(tool.origin);
+    resetExpandedCandidates();
+    const engine = engineRef.current;
+    if (!engine) {
+      candidateStore.publish([], 0, false);
+      compositionActiveRef.current = false;
+      return;
+    }
+    if (!restore) {
+      // Dismissing/switching away from the keyboard must not restore a
+      // parked main preedit as committed host text.
+      engine.clearComposition();
+      compositionActiveRef.current = false;
+      candidateStore.publish([], 0, false);
+      return;
+    }
+    if (result) insertHostText(result);
+    // Resume the unchanged normal session after the explicitly inserted
+    // result (or with no document edit on cancellation).
+    publish(engine.peek());
+  }
+
+  function openUtility(mode: UtilityMode): boolean {
+    const engine = engineRef.current;
+    if (!engine || hostAsciiRef.current || engine.asciiMode || selection.chineseLayout !== "qwerty") return false;
+    const schema = engine.currentSchemaId;
+    // The shortcut/prefix and native result contracts were verified against
+    // the shipped Lite schema. Leave unrelated installed schemas untouched.
+    if (schema !== "wanxiang_lite") return false;
+    const parked = utilityRef.current;
+    let isolated: RimeEngine | undefined;
+    let session: WanxiangUtilitySession;
+    try {
+      const native = new Rime.Session();
+      isolated = new RimeEngine(native);
+      if (!isolated.selectSchema(schema)) throw new Error("Utility schema unavailable");
+      native.setOption("ascii_mode", false);
+      session = new WanxiangUtilitySession(mode, isolated);
+    } catch {
+      isolated?.close();
+      return true; // A failed tool activation is not literal input.
+    }
+    if (parked) {
+      parked.session.close();
+      utilityRef.current = { ...parked, session };
+      setSurfaceLayer(mode.numeric ? "numeric" : "main");
+      resetExpandedCandidates();
+      publishUtility();
+      return true;
+    }
+    if (markedTextActiveRef.current) {
+      sync.noteLocalEdit();
+      // Suspend visible normal composition without committing it. The
+      // normal Rime session retains the original input, menu and cursor.
+      markedTextActiveRef.current = applyRimeHostText({
+        snapshot: { context: null, commit: null }, visiblePreedit: "", cursor: 0,
+        markedTextActive: true, insertCommittedText: insertHostText, host: CustomKeyboard
+      });
+    }
+    utilityRef.current = { session, origin: surfaceLayer, numericOrigin: numericOriginRef.current,
+      before: CustomKeyboard.textBeforeCursor ?? null, after: CustomKeyboard.textAfterCursor ?? null,
+      selected: CustomKeyboard.selectedText ?? null, shifted: shiftedRef.current,
+      capsLocked: capsLockedRef.current, lastShiftTapAt: lastShiftTapRef.current };
+    numericOriginRef.current = undefined;
+    shiftedRef.current = false;
+    capsLockedRef.current = false;
+    lastShiftTapRef.current = 0;
+    setShifted(false);
+    setCapsLocked(false);
+    setUtilityOpen(true);
+    setSurfaceLayer(mode.numeric ? "numeric" : "main");
+    resetExpandedCandidates();
+    publishUtility();
+    return true;
+  }
+
+  function chooseUtilityCandidate(index: number) {
+    const tool = utilityRef.current;
+    const entry = candidateStore.getSnapshot().candidates.find(item => item.originalIndex === index);
+    if (!tool || !entry) return;
+    const result = tool.session.choose(entry);
+    if (result !== null) closeUtility(result);
+    else closeUtility();
+  }
+
+  function dispatchUtility(command: KeyboardCommand): boolean {
+    const tool = utilityRef.current;
+    if (!tool) return false;
+    switch (command.type) {
+      case "character":
+      case "insertDirect":
+      case "insertLiteral":
+      case "rimeText": {
+        if (command.type === "insertLiteral" && command.text === "=" &&
+            tool.session.mode.kind === "calculator") {
+          const highlighted = candidateStore.getSnapshot().candidates[0];
+          if (highlighted) chooseUtilityCandidate(highlighted.originalIndex);
+          return true;
+        }
+        let text = command.type === "character" && (shiftedRef.current || capsLockedRef.current)
+          ? command.text.toUpperCase() : command.text;
+        if (tool.session.mode.kind === "calculator") text = text.replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+        if (tool.session.type(text)) publishUtility();
+        else closeUtility();
+        if (command.type === "character" && shiftedRef.current && !capsLockedRef.current) {
+          shiftedRef.current = false;
+          setShifted(false);
+        }
+        return true;
+      }
+      case "space":
+      case "return": {
+        const highlighted = candidateStore.getSnapshot().candidates[0];
+        // Do not ask Rime to commit raw input or select the bare prefix.
+        if (highlighted) chooseUtilityCandidate(highlighted.originalIndex);
+        return true;
+      }
+      case "selectCandidateOnPage": {
+        const entry = candidateStore.getSnapshot().candidates[command.index];
+        if (entry) chooseUtilityCandidate(entry.originalIndex);
+        return true;
+      }
+      case "backspace":
+        // Reaching an empty utility is not an implicit exit. A held
+        // backspace repeats; closing here would let its next repeat erase
+        // the parked ordinary composition or previously committed text.
+        if (tool.session.backspace()) publishUtility();
+        return true;
+      case "backspaceSwipeUp":
+      case "clearComposition":
+        closeUtility();
+        return true;
+      case "setSurface":
+        return false;
+      case "toggleShift":
+        // The isolated tool, not the suspended normal preedit, owns this key.
+        shiftedRef.current = !shiftedRef.current;
+        capsLockedRef.current = false;
+        setShifted(shiftedRef.current);
+        setCapsLocked(false);
+        return true;
+      case "toggleAscii":
+      case "nextKeyboard":
+      case "keyboardHome":
+        closeUtility(undefined, false);
+        return false;
+      default:
+        // An explicit host action leaves the utility before touching the app.
+        closeUtility(undefined, false);
+        return false;
+    }
   }
 
   function publish(snapshot: RimeSnapshot, finalStep = true, continuedText = "") {
@@ -618,6 +823,9 @@ function KeyboardRoot(props: {
       }
       return;
     }
+    const utility = utilityForCommand(command);
+    if (utility && openUtility(utility)) return;
+    if (utilityRef.current && dispatchUtility(command)) return;
     if (command.type === "openClipboardHistory") {
       openAuxiliarySurface("clipboard");
       return;
@@ -739,6 +947,7 @@ function KeyboardRoot(props: {
   }
 
   function moveSpaceDrag(steps: number, mode: "candidate" | "cursor") {
+    if (utilityRef.current) return;
     const requested = Math.trunc(steps);
     if (requested === 0) return;
 
@@ -824,6 +1033,11 @@ function KeyboardRoot(props: {
       const engine = engineRef.current;
       const view = candidateStore.getSnapshot();
       if (!engine || revision !== view.revision) return;
+      if (utilityRef.current) {
+        playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
+        chooseUtilityCandidate(index);
+        return;
+      }
       if (index < 0) {
         const entry = view.candidates.find((item) => item.originalIndex === index);
         if (!entry?.continuationAfter) return;
@@ -867,6 +1081,13 @@ function KeyboardRoot(props: {
     dispatchKeyboardAction(() => {
       const engine = engineRef.current;
       const view = candidateStore.getSnapshot();
+      if (utilityRef.current) {
+        if (view.revision === revision) {
+          closeUtility();
+          playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
+        }
+        return;
+      }
       if (selection.chineseLayout !== "qwerty" || hostAsciiRef.current ||
           view.revision !== revision || view.compositionActive || !view.candidates.length ||
           !engine || engine.asciiMode || engine.hasComposition()) return;
@@ -903,12 +1124,17 @@ function KeyboardRoot(props: {
     const view = candidateStore.getSnapshot();
     if (!engine || candidateExpanded || expandedDirtyRef.current || !view.hasMore ||
         view.revision !== revision || view.candidates.length !== count) return;
+    if (utilityRef.current) {
+      publishUtility(true);
+      return;
+    }
     const batch = engine.collectCandidateBatch(count + size, count);
     if (!candidateMenuStillMatches(engine)) { publish(engine.peek()); return; }
     candidateStore.appendPage(revision, count, batch);
   }
 
   function openExpandedCandidates() {
+    if (utilityRef.current) return false;
     const engine = engineRef.current;
     if (!engine) return false;
     const view = candidateStore.getSnapshot();
@@ -990,6 +1216,7 @@ function KeyboardRoot(props: {
 
   function dismissKeyboard() {
     cancelStartupInput();
+    if (utilityRef.current) closeUtility(undefined, false);
     const view = candidateStore.getSnapshot();
     if (view.candidates[view.candidates.length - 1]?.continuationAfter) {
       candidateStore.publish([], 0, false);
@@ -1013,6 +1240,7 @@ function KeyboardRoot(props: {
   ) {
     const keyProps: Parameters<typeof KeyView>[0] = {
       definition, gapLetterAt,
+      deferCharacterTap: utilityOpen,
       preferences: keyFacePreferences,
       actionHints: keyFacePreferences.showActionHints ? keyCatalog.actionHintsByKeyId[definition.id] : undefined,
       skin, colors, width, height: metrics.keyHeight,
@@ -1440,7 +1668,10 @@ function KeyboardRoot(props: {
         return (
           <ZStack
             onAppear={() => { sync.appear(); refreshInputDiagnostics(); }}
-            onDisappear={cancelStartupInput}
+            onDisappear={() => {
+              cancelStartupInput();
+              if (utilityRef.current) closeUtility(undefined, false);
+            }}
             frame={{ width, height: totalHeight, alignment: "topLeading" as any }}
           >
             <HostTraitsObserver onChange={syncHostTraits} />

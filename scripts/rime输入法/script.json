@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.128",
+  "version": "0.3.129",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Compare competing contextual long-sentence corrections, rather than letting the first spelling repair suppress a stronger one.",
+  "description": "Keep Wanxiang Lite reverse lookup and calculator/number/date utilities in separate native sessions; insert only chosen results.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

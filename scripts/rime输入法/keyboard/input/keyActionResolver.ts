@@ -1,5 +1,6 @@
 import type { KeyActionMap, KeyboardCommand, KeyGesture } from "../../contracts/action";
 import type { TouchIntentResolution } from "./TouchIntentMachine";
+import { utilityForCommand } from "../actions/utilityActions";
 
 export function commandForKeyGesture(
   actions: KeyActionMap,
@@ -25,7 +26,7 @@ export function commandForTouchResolution(
  * it still owns the latest editable action. The queue seals older accepted
  * presses when a newer input is dispatched, without backspacing newer text.
  */
-const hasClipboardBinding = new WeakMap<KeyActionMap, boolean>();
+const hasSelectionSensitiveBinding = new WeakMap<KeyActionMap, boolean>();
 
 export function speculativeTapCommand(definition: {
   semantic: { kind: string };
@@ -35,15 +36,16 @@ export function speculativeTapCommand(definition: {
   const tap = definition.actions.tap;
   if (tap.type !== "character" || tap.text.length !== 1) return null;
   if (readSelection) {
-    let bound = hasClipboardBinding.get(definition.actions);
+    let bound = hasSelectionSensitiveBinding.get(definition.actions);
     if (bound === undefined) {
       bound = Object.values(definition.actions).some(action =>
-        action?.type === "cut" || action?.type === "copy" || action?.type === "paste");
-      hasClipboardBinding.set(definition.actions, bound);
+        action && (action.type === "cut" || action.type === "copy" || action.type === "paste" || Boolean(utilityForCommand(action))));
+      hasSelectionSensitiveBinding.set(definition.actions, bound);
     }
     if (bound) {
       // A speculative letter replaces the host selection, and a later
-      // backspace cannot restore it. Only mapped keys need this native read.
+      // backspace cannot restore it. Clipboard actions and private utilities
+      // need the original document selection; ordinary input doesn't read it.
       try { if (readSelection()) return null; } catch { return null; }
     }
   }
