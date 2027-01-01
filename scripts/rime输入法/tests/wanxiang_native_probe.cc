@@ -48,6 +48,8 @@ int main(int argc,char**argv){
     string token;
     while (getline(cin,token)) {
       if (token=="@pick") a->select_candidate(sid,0);
+      else if(token.size()==7 && token.compare(0,6,"@pick ")==0 && token[6]>='1' && token[6]<='9')
+        a->select_candidate(sid,static_cast<size_t>(token[6]-'0'));
       else if (token=="@space") a->process_key(sid,32,0);
       else if (token=="@escape") a->process_key(sid,65307,0);
       else for (char k:token) a->process_key(sid,k,0);

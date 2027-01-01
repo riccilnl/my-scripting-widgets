@@ -109,6 +109,7 @@ def main():
                 for side in order:
                     _, menu, commit = both[side]
                     counters[kind, side + "_recall"] += expected in menu
+                    counters[kind, side + "_top3"] += expected in menu[:3]
                     counters[kind, side + "_first"] += bool(menu and menu[0] == expected)
                     counters[kind, side + "_commit"] += commit == expected
                 if both["before"][2] == expected and both["after"][2] != expected:
@@ -142,7 +143,7 @@ def main():
             perf[label] = {"before": summary([r[1] for r in data]), "after": summary([r[2] for r in data]),
                            "paired_median_delta_ms": round(statistics.median(r[2]-r[1] for r in data), 3)}
     print(json.dumps({"comparison": {kind: {key: counters[kind, key] for key in
-        ("total", "before_recall", "before_first", "before_commit", "after_recall", "after_first", "after_commit")}
+        ("total", "before_recall", "before_top3", "before_first", "before_commit", "after_recall", "after_top3", "after_first", "after_commit")}
         for kind in sorted(set(r[2] for r in rows))}, "regressions": regressions, "cpu": perf, "grammar_context_scores": grammar_evidence, "receipts": receipts},
         ensure_ascii=False, indent=2))
 

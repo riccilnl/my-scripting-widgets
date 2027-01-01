@@ -51,7 +51,6 @@ function commandHint(command: KeyboardCommand | undefined): KeyActionHint | unde
 
 
 function actionHints(definition: KeyDefinition): KeyActionHints {
-  if (definition.semantic.kind !== "letter" && definition.semantic.kind !== "t9") return {};
   return {
     topLeft: commandHint(definition.actions.swipeUp),
     topRight: commandHint(definition.actions.swipeDown)
@@ -199,8 +198,10 @@ export function createKeyboardKeyCatalog(
   const t9Rows = FROZEN_T9_ROWS.map((row) =>
     row.map((item) => t9Digit(item.digit, item.letters, actionPreferences))
   );
+  const comma = characterKey("comma", ",");
+  comma.actions.swipeUp = { type: "character", text: "." };
   const actionHintsByKeyId: Record<string, KeyActionHints> = {};
-  for (const definition of [...qwertyRows.flat(), ...t9Rows.flat()]) {
+  for (const definition of [...qwertyRows.flat(), ...t9Rows.flat(), comma]) {
     actionHintsByKeyId[definition.id] = actionHints(definition);
   }
 
@@ -211,7 +212,7 @@ export function createKeyboardKeyCatalog(
       shift: shiftKey(),
       backspace: backspaceKey("backspace"),
       numbers: actionKey("numbers", "123", { type: "setSurface", surface: "numeric" }),
-      comma: characterKey("comma", ","),
+      comma,
       mode: modeKey("mode"),
       enter: actionKey("enter", undefined, { type: "return" }, "system", "paperplane.fill")
     },

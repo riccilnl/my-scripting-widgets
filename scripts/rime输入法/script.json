@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.126",
+  "version": "0.3.127",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Return to the previous keyboard after committing a symbol from the numeric left column.",
+  "description": "Use neighboring words to rank mistyped long pinyin, prefetch horizontal candidates, and swipe up on the comma key for a period.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

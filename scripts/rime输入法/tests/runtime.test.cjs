@@ -3283,6 +3283,17 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
   }
   const make=cfg=>build.createKeyboardKeyCatalog(normal.normalizeKeyActionPreferencesValue(JSON.parse(JSON.stringify(cfg))),{label:"清",command:{type:"clearComposition"}});
   const full=make(configs);
+  // QWERTY bottom comma is not speculative: up and tap each send exactly
+  // one punctuation key. The real InputController handles ASCII/Rime mode.
+  const comma=create(full.qwerty.comma), beforeComma=commands.length;
+  text="";
+  comma.send("up","began");assert.equal(text,"");
+  comma.send("up","moved",-65);comma.send("up","ended",-65);assert.equal(text,".");
+  comma.send("tap","began");comma.send("tap","ended");assert.equal(text,".,");
+  comma.send("cancel","began");comma.send("cancel","cancelled");
+  assert.deepEqual(commands.slice(beforeComma),["character","character"]);
+  assert.equal(full.actionHintsByKeyId.comma?.topLeft?.text,".");
+  comma.dispose();
   for(const key of full.qwertyRows.flat()){
     const sender=create(key);
     for(const [dir,[dx,dy]] of Object.entries(directions)){
@@ -3755,6 +3766,113 @@ test("candidate scrolling loads the next batch only on user demand, once per cou
   legacy.phase(a,"interacting"); legacy.visibleTail(a,true); legacy.visibleTail(b,true);
   assert.deepEqual(calls.slice(2),[[1,6],[1,18]]);
 });
+test("settled short first candidate page fills without a pan; later batches still need a pan", () => {
+  const scheduled = new Map(); let seq=0;
+  const { createCandidateScrollPager } = load("keyboard/runtime/CandidateScrollPager.ts", ["createCandidateScrollPager"], {
+    setTimeout: fn => (scheduled.set(++seq, fn), seq), clearTimeout: id => scheduled.delete(id)
+  });
+  const tick = () => { const pending=Array.from(scheduled.values()); scheduled.clear(); for(const fn of pending) fn(); };
+  const pager=createCandidateScrollPager(), calls=[];
+  const list=(revision,count,hasMore=true)=>({revision,count,hasMore,request: size => calls.push([revision,count,size])});
+  const initial=list(1,6);
+  pager.geometry(initial,0,340,342);
+  const cleanup=pager.scheduleInitial?.(initial);
+  assert.deepEqual(calls,[],"first page is immediate with no additional engine work");
+  tick();
+  assert.deepEqual(calls,[[1,6,6]],"one extra native page fills the strip before any gesture");
+  const filled=list(1,12); pager.scheduleInitial?.(filled); tick();
+  assert.equal(calls.length,1,"never load more just because the newly appended items fit");
+  pager.geometry(filled,310,340,650);pager.phase(filled,"interacting");
+  assert.deepEqual(calls,[[1,6,6],[1,12,undefined]],"ordinary scrolling continues to load the next batch");
+  cleanup?.();
+  // New composition, rapid edits and backspace are new revisions; cancel old effects.
+  pager.phase(initial,"idle");
+  let cancel;
+  for(let rev=2;rev<82;rev++){
+    cancel?.(); cancel=pager.scheduleInitial?.(list(rev,6));
+  }
+  assert.equal(calls.length,2);
+  tick(); assert.deepEqual(calls.at(-1),[81,6,6]);
+  // Long candidates already fill the viewport, so don't spend a page on them.
+  const full=list(82,6);pager.geometry(full,0,330,850);pager.scheduleInitial?.(full);tick();
+  assert.equal(calls.length,3);
+  // User-supplied schemes may have 5, 8 or 9 entries. One page, with 12 as cap.
+  for (const [revision,count,size] of [[83,5,5],[84,8,4],[85,9,3]]){
+    pager.geometry(list(revision,count),0,380,382);pager.scheduleInitial?.(list(revision,count));tick();
+    assert.deepEqual(calls.at(-1),[revision,count,size]);
+  }
+  const oldHost=list(86,6);
+  pager.visibleTail(oldHost,true);pager.scheduleInitial?.(oldHost);tick();
+  assert.deepEqual(calls.at(-1),[86,6,6]);
+  const end=list(87,4,false);pager.scheduleInitial?.(end);tick();
+  const expanded=list(88,6,false);pager.scheduleInitial?.(expanded);tick();
+  const enough=list(89,10);pager.scheduleInitial?.(enough);tick();
+  assert.equal(calls.length,7,"terminal, expanded or already sufficient menus must not prefetch");
+  const interrupted=list(90,6);pager.geometry(interrupted,0,340,342);
+  cancel=pager.scheduleInitial?.(interrupted);pager.phase(interrupted,"interacting");tick();
+  assert.deepEqual(calls.at(-1),[90,6,undefined]);assert.equal(calls.length,8,"pan and prefetch must not request the same page");
+  cancel?.();
+});
+
+test("real strip effect and keyboard loader prefetch one page without changing candidates' selection anchors", () => {
+  const scheduled=new Map();let seq=0;
+  const {createCandidateScrollPager}=load("keyboard/runtime/CandidateScrollPager.ts",["createCandidateScrollPager"], {
+    setTimeout:fn=>(scheduled.set(++seq,fn),seq),clearTimeout:id=>scheduled.delete(id)
+  });
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{
+    KEY_PAGE_DOWN:0xff56, KEY_PAGE_UP:0xff55, KEY_UP:0xff52, KEY_DOWN:0xff54,T9_SCHEMA_ID:"wanxiang_t9"
+  });
+  const {currentPageEntries}=load("core/rime/CandidateView.ts",["currentPageEntries"]);
+  const read=p=>fs.readFileSync(path.join(root,p),"utf8");
+  const src=read("keyboard.tsx"), bar=read("keyboard/components/CandidateBar.tsx");
+  const part=(s,start,end)=>s.slice(s.indexOf(start),s.indexOf(end,s.indexOf(start)));
+  const effects=part(bar,"  const list = ","  const headerMode")+
+    part(bar,"  useEffect(() => {\n    // The first page is already visible.","  useEffect(() => {\n    if (candidateScrollTimerRef.current")+
+    "\n globalThis.list = list;";
+  const execute=stripTypeScriptTypes(effects,{mode:"transform"});
+  for(const [total,compositionActive] of [[43,true],[8,true],[18,false],[4,true]]){
+    const fixture=createPagedRimeSession(total,6), engine=new RimeEngine(fixture.session), store=new CandidateViewStore();
+    const scope=vm.createContext({engineRef:{current:engine},candidateStore:store,
+      expandedDirtyRef:{current:false},candidateExpanded:false,currentPageEntries,publish:()=>assert.fail("native anchor moved")});
+    vm.runInContext(stripTypeScriptTypes(part(src,"  function candidateMenuStillMatches(","  function openExpandedCandidates()"),{mode:"transform"})+
+      "\n globalThis.loadMore = loadMoreStripCandidates;",scope);
+    const publish=(key)=>{const ctx=fixture.session.context;
+      store.publish(currentPageEntries(ctx),0,compositionActive,!compositionActive,key,!ctx.menu.isLastPage)};
+    const pager=createCandidateScrollPager();let cleanup;
+    const render=(overrides={})=>{
+      const view=store.getSnapshot();
+      cleanup?.();
+      const ui=vm.createContext({props:{...view,ready:true,error:null,expanded:false,onLoadMore:scope.loadMore,...overrides},
+        visibleCandidates:view.candidates,paging:{current:pager},centerWidth:340,useEffect(fn){cleanup=fn()}});
+      vm.runInContext(execute,ui);pager.geometry(ui.list,0,340,342);return ui.list;
+    };
+    const tick=()=>{const pending=Array.from(scheduled.values());scheduled.clear();for(const fn of pending)fn()};
+    publish("ni");const revision=store.getSnapshot().revision;
+    const before={...fixture.counts};
+    render(); assert.deepEqual(fixture.counts,before,"no paging on first render");
+    assert.equal(store.getSnapshot().candidates.length,Math.min(total,6));
+    tick();
+    const expected=Math.min(total,12);
+    assert.equal(store.getSnapshot().candidates.length,expected);
+    assert.equal(store.getSnapshot().revision,revision);
+    assert.equal(fixture.counts.pageDown-before.pageDown,total>6?1:0);
+    assert.equal(fixture.counts.pageUp-before.pageUp,total>6?1:0);
+    assert.equal(fixture.counts.context-before.context,total>6?5:0,"four collector reads plus one anchor check");
+    assert.deepEqual(fixture.state(),{page:0,highlight:0});
+    assert.deepEqual(Array.from(store.getSnapshot().candidates,c=>c.originalIndex),Array.from({length:expected},(_,i)=>i));
+    const picked=[];fixture.session.selectCandidate=i=>(picked.push(i),true);
+    engine.selectCandidate(store.getSnapshot().candidates[expected-1].originalIndex);assert.deepEqual(picked,[expected-1]);
+    // The native store changes before the UI effect gets a chance to clean up.
+    publish("nin");render();publish("ni");const moved={...fixture.counts};tick();
+    assert.deepEqual(fixture.counts,moved,"stale timer cannot touch native state");
+    render({expanded:true});tick();assert.deepEqual(fixture.counts,moved);
+    render({ready:false});tick();assert.deepEqual(fixture.counts,moved);
+    render();scope.expandedDirtyRef.current=true;tick();assert.deepEqual(fixture.counts,moved);
+    cleanup?.();
+  }
+});
+
 test("ordinary candidate store appends real absolute indices without changing tap generation or keyboard text",()=>{
   const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
   const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{KEY_PAGE_DOWN:0xff56,KEY_PAGE_UP:0xff55,KEY_UP:0xff52,KEY_DOWN:0xff54,T9_SCHEMA_ID:"wanxiang_t9"});

@@ -898,12 +898,12 @@ function KeyboardRoot(props: {
         entry.candidate.text === published.candidates[index].candidate.text);
   }
 
-  function loadMoreStripCandidates(revision: number, count: number) {
+  function loadMoreStripCandidates(revision: number, count: number, size = 12) {
     const engine = engineRef.current;
     const view = candidateStore.getSnapshot();
-    if (!engine || candidateExpanded || !view.hasMore ||
+    if (!engine || candidateExpanded || expandedDirtyRef.current || !view.hasMore ||
         view.revision !== revision || view.candidates.length !== count) return;
-    const batch = engine.collectCandidateBatch(count + 12, count);
+    const batch = engine.collectCandidateBatch(count + size, count);
     if (!candidateMenuStillMatches(engine)) { publish(engine.peek()); return; }
     candidateStore.appendPage(revision, count, batch);
   }

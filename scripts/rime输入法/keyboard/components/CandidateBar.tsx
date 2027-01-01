@@ -41,7 +41,7 @@ type Props = {
   allowPostCommitClose: boolean;
   onDismissSuggestions: (revision: number) => void;
   hasMore: boolean;
-  onLoadMore: (revision: number, count: number) => void;
+  onLoadMore: (revision: number, count: number, size?: number) => void;
   onToggleExpanded: () => void;
   onDismissKeyboard: () => void;
   onCommand: (command: KeyboardCommand) => void;
@@ -70,8 +70,8 @@ export function CandidateBar(props: Props) {
   if (!paging.current) paging.current = createCandidateScrollPager();
   const legacyScroll = Number(String(Device.systemVersion ?? "").match(/\d+/)?.[0] ?? 0) < 18;
   const list = { revision: props.revision, count: visibleCandidates.length,
-    hasMore: props.hasMore && !props.expanded,
-    request: () => props.onLoadMore(props.revision, visibleCandidates.length) };
+    hasMore: props.ready && !props.error && props.hasMore && !props.expanded,
+    request: (size?: number) => props.onLoadMore(props.revision, visibleCandidates.length, size) };
   const headerMode = resolveKeyboardHeaderMode({
     ready: props.ready,
     error: props.error,
@@ -109,6 +109,11 @@ export function CandidateBar(props: Props) {
   const highlightedKey = highlightedEntry
     ? `candidate-${highlightedEntry.originalIndex}-${highlightedEntry.candidate.text}`
     : null;
+
+  useEffect(() => {
+    // The first page is already visible. Any new menu cancels its pending fill.
+    return paging.current?.scheduleInitial(list);
+  }, [list.revision, list.count, list.hasMore, centerWidth]);
 
   useEffect(() => {
     if (candidateScrollTimerRef.current != null) {
