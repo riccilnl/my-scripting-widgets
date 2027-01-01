@@ -17,7 +17,7 @@ function load(relative, exportsList, overrides = {}) {
   code = code.replace(/\bexport\s+(?=(?:async\s+)?(?:class|function|const|let|var)\b)/g, "");
   const scope = vm.createContext({
     console, Promise, Intl, Date, Math, Set, Map, Uint8Array,
-    setTimeout, clearTimeout, ...overrides
+    setTimeout, clearTimeout, TYPO_CORRECTOR_FINGERPRINT: "5:abcd", ...overrides
   });
   const statement = "\nglobalThis.__exports = {" + exportsList.join(",") + "};";
   vm.runInContext(code + statement, scope, { filename: relative, timeout: 1000 });
@@ -60,22 +60,27 @@ test("correction registration patches custom.yaml once and preserves existing pa
 
   const empty = ensureCorrectionRegistration("");
   assert.equal(empty.changed, true);
-  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n/);
-  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector\*preferred_filter\n/);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector_v5_abcd\n/);
+  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector_v5_abcd\*preferred_filter\n/);
 
   const old = ensureCorrectionRegistration('patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector\n  "engine/filters/@before 0": lua_filter@*existing\n');
   assert.equal(old.changed,true);
-  assert.equal(old.text.match(/lua_translator@\*typo_corrector/g).length,1);
-  assert.match(old.text, /"engine\/filters\/@before 1": lua_filter@\*typo_corrector\*preferred_filter/);
+  assert.equal(old.text.match(/lua_translator@\*typo_corrector_v5_abcd/g).length,1);
+  assert.match(old.text, /"engine\/filters\/@before 1": lua_filter@\*typo_corrector_v5_abcd\*preferred_filter/);
   const again = ensureCorrectionRegistration(empty.text);
   assert.equal(again.changed, false);
   assert.equal(again.text, empty.text);
+  const previous = empty.text.replaceAll("typo_corrector_v5_abcd", "typo_corrector_v10_1234") + "  # typo_corrector_v10_1234 stays in comments\n";
+  const migrated = ensureCorrectionRegistration(previous);
+  assert.equal(migrated.text, empty.text + "  # typo_corrector_v10_1234 stays in comments\n");
+  assert.equal(ensureCorrectionRegistration(migrated.text).changed, false);
+
 
   const existing = ensureCorrectionRegistration(
     "patch:\n  \"engine/translators/@before 0\": lua_translator@*other\n  translator/enable_correction: true\n"
   );
   assert.equal(existing.changed, true);
-  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector/);
+  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector_v5_abcd/);
   assert.match(existing.text, /translator\/enable_correction: true/);
 
   assert.throws(

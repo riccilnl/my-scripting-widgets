@@ -6,16 +6,25 @@ import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 // qwerty schema. Unlike the T9 bridge this is an enhancement only: every
 // failure path returns ready=false and the keyboard keeps working without it.
 
-const CORRECTOR_FILENAME = "typo_corrector.lua";
-const TRANSLATOR_COMPONENT = "lua_translator@*typo_corrector";
-const FILTER_COMPONENT = "lua_filter@*typo_corrector*preferred_filter";
+// librime-lua requires modules by name in its process-global interpreter.
+// Rewriting an already required module (even followed by deploy()) does not
+// reload its source. The content identity is the native registration identity.
+const CORRECTOR_MODULE = "typo_corrector_v" + TYPO_CORRECTOR_FINGERPRINT.replace(":", "_");
+const CORRECTOR_FILENAME = CORRECTOR_MODULE + ".lua";
+const TRANSLATOR_COMPONENT = "lua_translator@*" + CORRECTOR_MODULE;
+const FILTER_COMPONENT = "lua_filter@*" + CORRECTOR_MODULE + "*preferred_filter";
+const TRANSLATOR_PROPERTY = "rime_typo_translator";
+const FILTER_PROPERTY = "rime_typo_filter";
+const PROBE_PROPERTY = "rime_typo_probe";
 const RUNTIME_MARKER_KEY = "rime_input_method_typo_corrector_runtime_v1";
-const RUNTIME_MARKER_VERSION = 2;
+const RUNTIME_MARKER_VERSION = 3;
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
 export type CorrectionRuntimeResult = {
   ready: boolean;
   changed: boolean;
+  // Marker success is committed only after the selected native Session confirms its component identities.
+  confirm?: (session: Pick<Rime.Session, "getProperty">) => Promise<boolean>;
 };
 
 type FileStamp = { size: number; modificationDate: number };
@@ -49,8 +58,8 @@ function readRuntimeMarker(): RuntimeMarker | null {
       ? storage.getString(RUNTIME_MARKER_KEY, SHARED_STORAGE_OPTIONS)
       : null;
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== "object" || value.version !== RUNTIME_MARKER_VERSION) return null;
-    if (value.asset !== TYPO_CORRECTOR_FINGERPRINT) return null;
+    if (!value || typeof value !== "object" || ![2, RUNTIME_MARKER_VERSION].includes(value.version)) return null;
+    if (typeof value.asset !== "string" || !/^\d+:[a-f0-9]+$/.test(value.asset)) return null;
     const lua = validStamp(value.lua);
     if (!lua || !value.customs || typeof value.customs !== "object") return null;
     const customs: Record<string, FileStamp> = {};
@@ -59,13 +68,13 @@ function readRuntimeMarker(): RuntimeMarker | null {
       if (!valid) return null;
       customs[id] = valid;
     }
-    return { version: RUNTIME_MARKER_VERSION, asset: value.asset, lua, customs, litePredictorInstalled: value.litePredictorInstalled === true };
+    return { version: value.version, asset: value.asset, lua, customs, litePredictorInstalled: value.litePredictorInstalled === true };
   } catch {
     return null;
   }
 }
 
-function writeRuntimeMarker(marker: RuntimeMarker): void {
+function writeRuntimeMarker(marker: RuntimeMarker | null): void {
   const storage = storageApi();
   if (!storage) return;
   try {
@@ -173,8 +182,20 @@ async function writeText(fm: any, path: string, value: string): Promise<boolean>
   return false;
 }
 
+// Replace only the script's registration tokens, including old content
+// identities, in place. Existing @before positions and other user patches
+// remain untouched; do not accumulate another filter/translator per upgrade.
+const MANAGED_TRANSLATOR = /lua_translator@\*typo_corrector(?:_v\d+_[a-f0-9]+)?(?=[\s"'#,\]}]|$)/g;
+const MANAGED_FILTER = /lua_filter@\*typo_corrector(?:_v\d+_[a-f0-9]+)?\*preferred_filter(?=[\s"'#,\]}]|$)/g;
+
 export function ensureCorrectionRegistration(customText: string, predictionSchema = ""): { changed: boolean; text: string } {
-  const normalized = String(customText ?? "").replace(/\r\n?/g, "\n");
+  const original = String(customText ?? "").replace(/\r\n?/g, "\n");
+  const normalized = original.split("\n").map(line => {
+    const comment = line.match(/(?:^|\s)#.*$/);
+    const at = comment?.index ?? line.length;
+    return line.slice(0, at).replace(MANAGED_TRANSLATOR, TRANSLATOR_COMPONENT)
+      .replace(MANAGED_FILTER, FILTER_COMPONENT) + line.slice(at);
+  }).join("\n");
   const custom = normalized.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
   const base = predictionSchema.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
   const entries: [string, string][] = [["translators", TRANSLATOR_COMPONENT], ["filters", FILTER_COMPONENT]];
@@ -196,7 +217,7 @@ export function ensureCorrectionRegistration(customText: string, predictionSchem
     // initializes undecided sessions; reset would override a saved choice.
     additions.push(`  "${key}": { options: [user_predict_post, user_predict_reorder, user_predict_off], states: [上屏联想, 上下文调频, 关闭预测] }`);
   }
-  if (!additions.length) return { changed: false, text: normalized };
+  if (!additions.length) return { changed: normalized !== original, text: normalized };
   if (/^[ \t]*patch:[ \t]*\S+/m.test(normalized)) {
     throw new Error("custom.yaml 使用了行内 patch，无法安全注册纠错翻译器");
   }
@@ -212,6 +233,88 @@ export function ensureCorrectionRegistration(customText: string, predictionSchem
     changed: true,
     text: `${prefix}${prefix ? "\n\n" : ""}patch:\n${addition}\n`
   };
+}
+
+function contentFingerprint(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return text.length + ":" + (hash >>> 0).toString(16);
+}
+
+async function directoryEntries(fm: any, dir: string): Promise<string[] | null> {
+  try {
+    const items = typeof fm.readDirectorySync === "function" ? fm.readDirectorySync(dir, false)
+      : typeof fm.readDirectory === "function" ? await fm.readDirectory(dir, false) : null;
+    return Array.isArray(items) ? items.map(String) : null;
+  } catch { return null; }
+}
+
+// Slow-path cleanup only, after native activation. Never remove a module
+// still referenced by a schema/custom file or an unverified user Lua file.
+async function cleanupGeneratedModules(fm: any, paths: ReturnType<typeof rimePaths>, previous: RuntimeMarker | null): Promise<void> {
+  try {
+    const luaDir = String(Path.join(paths.userDataDir, "lua"));
+    const entries = await directoryEntries(fm, luaDir);
+    if (!entries) return;
+    const references: string[] = [];
+    for (const dir of new Set([paths.sharedDataDir, paths.userDataDir, String(Path.join(paths.userDataDir, "build"))])) {
+      if (await exists(fm, dir) === false) continue;
+      const names = await directoryEntries(fm, dir);
+      if (!names) return;
+      for (const entry of names) {
+        const name = entry.split("/").pop() || "";
+        if (!/\.(schema|custom)\.yaml$/.test(name)) continue;
+        const content = await readText(fm, String(Path.join(dir, name)));
+        if (content === null) return;
+        references.push(content);
+      }
+    }
+    for (const entry of entries) {
+      const name = entry.split("/").pop() || "";
+      const match = /^typo_corrector_v(\d+)_([a-f0-9]+)\.lua$/.exec(name);
+      if ((!match && name !== "typo_corrector.lua") || name === CORRECTOR_FILENAME) continue;
+      const module = name.slice(0, -4);
+      const referenced = references.some(text => text.includes("@" + "*" + module + "*") ||
+        new RegExp("@\\*" + module + "(?=[\\s\"'\\],#}]|$)").test(text));
+      if (referenced) continue;
+      const path = String(Path.join(luaDir, name));
+      // A v2 marker proves ownership of the old unversioned file. For
+      // versioned orphan files (e.g. interrupted deployment), the filename
+      // must agree with the exact generated asset content before removal.
+      const text = match ? await readText(fm, path) : null;
+      const owned = match
+        ? text != null && contentFingerprint(text) === match[1] + ":" + match[2]
+        : previous?.version === 2 && sameStamp(await fileStamp(fm, path), previous.lua);
+      if (!owned) continue;
+      if (typeof fm.removeSync === "function") fm.removeSync(path);
+      else if (typeof fm.remove === "function") await fm.remove(path);
+    }
+  } catch {} // Optional cleanup cannot invalidate a working native module.
+}
+
+async function confirmActivation(
+  session: Pick<Rime.Session, "getProperty">, trace: StartupTrace | null | undefined,
+  pending?: RuntimeMarker, cleanup?: () => Promise<void>
+): Promise<boolean> {
+  let active = false;
+  try {
+    active = session.getProperty(TRANSLATOR_PROPERTY) === "*" + CORRECTOR_MODULE &&
+      session.getProperty(FILTER_PROPERTY) === "*" + CORRECTOR_MODULE + "*preferred_filter";
+    if (trace) trace.mark(session.getProperty(PROBE_PROPERTY) === "ready" ?
+      "correction.native.probe.ready" : "correction.native.probe.unverified");
+  } catch {}
+  trace?.mark(active ? "correction.native.active" : "correction.native.unverified");
+  if (!active) {
+    // Do not leave a successful disk receipt for an obsolete native module.
+    const recorded = readRuntimeMarker();
+    if (recorded?.version === RUNTIME_MARKER_VERSION && recorded.asset === TYPO_CORRECTOR_FINGERPRINT) writeRuntimeMarker(null);
+    return false;
+  }
+  if (pending) {
+    await cleanup?.();
+    writeRuntimeMarker(pending);
+  }
+  return true;
 }
 
 export async function prepareCorrectionRuntime(
@@ -236,7 +339,9 @@ export async function prepareCorrectionRuntime(
     const hasPredictor = async () =>
       (await exists(fm, String(Path.join(paths.sharedDataDir, "lua/wanxiang/user_predict.lua")))) === true ||
       (await exists(fm, String(Path.join(luaDir, "wanxiang/user_predict.lua")))) === true;
-    const marker = readRuntimeMarker();
+    const previous = readRuntimeMarker();
+    const marker = previous?.version === RUNTIME_MARKER_VERSION && previous.asset === TYPO_CORRECTOR_FINGERPRINT ? previous : null;
+    trace?.mark("correction.asset." + TYPO_CORRECTOR_FINGERPRINT);
     let litePredictorInstalled = false;
     trace?.mark(marker ? "correction.marker.present" : "correction.marker.missing");
     if (marker && ids.every((id) => marker.customs[id])) {
@@ -248,7 +353,7 @@ export async function prepareCorrectionRuntime(
         && ids.every((id, i) => sameStamp(customStamps[i], marker.customs[id]))
         && (!ids.includes("wanxiang_lite") || marker.litePredictorInstalled || !(await hasPredictor()))) {
         trace?.mark("correction.fastpath");
-        return { ready: true, changed: false };
+        return { ready: true, changed: false, confirm: session => confirmActivation(session, trace) };
       }
       trace?.mark("correction.stat.stale");
     }
@@ -257,6 +362,18 @@ export async function prepareCorrectionRuntime(
       return { ready: false, changed: false };
     }
 
+    // A formerly selectable schema can still have a generated registration.
+    // Migrate it too only when the previous marker identifies it and its
+    // existing customization survives. Never recreate a removed schema.
+    for (const id of Object.keys(previous?.customs ?? {})) {
+      if (customPaths.has(id) || !/^[a-zA-Z0-9_-]+$/.test(id)) continue;
+      const path = String(Path.join(paths.sharedDataDir, id + ".custom.yaml"));
+      if (await exists(fm, path) !== true) continue;
+      const before = await readText(fm, path);
+      if (before?.includes("lua_translator@*typo_corrector") || before?.includes("lua_filter@*typo_corrector")) {
+        ids.push(id); customPaths.set(id, path);
+      }
+    }
     trace?.mark("correction.repair.begin");
     let changed = false;
     const oldLua = await readText(fm, luaPath);
@@ -286,7 +403,10 @@ export async function prepareCorrectionRuntime(
     if (changed || !marker) {
       if (typeof rime.deploy !== "function") return { ready: false, changed };
       trace?.mark("correction.deploy.begin");
-      await rime.deploy({ fullCheck: false });
+      // This branch only runs for an installation/config change or an
+      // invalidated receipt. Full config deployment, like native clients,
+      // avoids quick-maintenance timestamp races after an asset migration.
+      if (await rime.deploy({ fullCheck: true }) === false) return { ready: false, changed };
       trace?.mark("correction.deploy.end");
       changed = true;
     }
@@ -297,17 +417,16 @@ export async function prepareCorrectionRuntime(
       const stamp = await fileStamp(fm, customPaths.get(id)!);
       if (stamp) customs[id] = stamp;
     }
-    if (luaStamp && ids.every((id) => customs[id])) {
-      writeRuntimeMarker({
-        version: RUNTIME_MARKER_VERSION,
-        asset: TYPO_CORRECTOR_FINGERPRINT,
-        lua: luaStamp,
-        litePredictorInstalled,
-        customs
-      });
-    }
+    const pending = luaStamp && ids.every((id) => customs[id]) ? {
+      version: RUNTIME_MARKER_VERSION,
+      asset: TYPO_CORRECTOR_FINGERPRINT,
+      lua: luaStamp,
+      litePredictorInstalled,
+      customs
+    } : undefined;
     trace?.mark(changed ? "correction.repair.changed" : "correction.repair.unchanged");
-    return { ready: true, changed };
+    return { ready: true, changed,
+      confirm: session => confirmActivation(session, trace, pending, () => cleanupGeneratedModules(fm, paths, previous)) };
   } catch {
     // Enhancement only: never block the keyboard on correction setup.
     trace?.mark("correction.failed");

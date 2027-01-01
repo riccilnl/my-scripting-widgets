@@ -35,6 +35,9 @@ export function formatStartupTraceReport(report: StartupTraceReport): string {
       "rime.session.native.begin", "rime.session.native.end"),
     interval("Session JS 包装", "rime.session.wrap.begin", "rime.session.wrap.end")
   ].filter((value): value is string => value !== null);
+  const scriptVersion = marks.find(x => x.phase.startsWith("script.version."))?.phase.slice("script.version.".length);
+  const correctionAsset = marks.find(x => x.phase.startsWith("correction.asset."))?.phase.slice("correction.asset.".length);
+  const correctionActive = timeAt("correction.native.active") !== null;
   const events = marks.map((item, index) => {
     const previous = index ? marks[index - 1].elapsedMs : 0;
     return `${String(index + 1).padStart(2, "0")}. ${item.phase}：累计 ${round(item.elapsedMs)} ms，本阶段 +${round(Math.max(0, item.elapsedMs - previous))} ms`;
@@ -42,6 +45,9 @@ export function formatStartupTraceReport(report: StartupTraceReport): string {
   return [
     "Rime 启动性能诊断报告",
     "报告格式：1",
+    ...(scriptVersion ? ["脚本版本：" + scriptVersion] : []),
+    ...(correctionAsset ? ["纠错资源：" + correctionAsset + "；原生组件：" + (correctionActive ? "已确认加载" : "未确认加载") +
+      "；语义探针：" + (timeAt("correction.native.probe.ready") !== null ? "已建立（非模型权重验证）" : "未确认")] : []),
     `记录时间：${new Date(report.recordedAt).toLocaleString("zh-CN", { hour12: false })}`,
     `布局：${report.layout === "t9" ? "九键" : "26 键"}`,
     `状态：${state}`,

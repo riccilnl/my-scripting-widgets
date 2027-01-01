@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.129",
+  "version": "0.3.130",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Keep Wanxiang Lite reverse lookup and calculator/number/date utilities in separate native sessions; insert only chosen results.",
+  "description": "Activate updated correction Lua modules by content identity; verify native activation without losing existing Wanxiang settings.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

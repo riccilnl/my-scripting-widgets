@@ -1882,12 +1882,12 @@ test("correction registration patches custom.yaml once and preserves existing pa
     "core/rime/CorrectionRuntime.ts",
     ["ensureCorrectionRegistration"],
     { Path: { join: (...parts) => parts.join("/"), dirname: (p) => p.split("/").slice(0, -1).join("/") },
-      TYPO_CORRECTOR_LUA: "-- test asset" }
+      TYPO_CORRECTOR_LUA: "-- test asset", TYPO_CORRECTOR_FINGERPRINT:"5:abcd" }
   );
   const empty = ensureCorrectionRegistration("");
   assert.equal(empty.changed, true);
-  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector\n/);
-  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector\*preferred_filter\n/);
+  assert.match(empty.text, /patch:\n {2}"engine\/translators\/@before 0": lua_translator@\*typo_corrector_v5_abcd\n/);
+  assert.match(empty.text, /"engine\/filters\/@before 0": lua_filter@\*typo_corrector_v5_abcd\*preferred_filter\n/);
   const again = ensureCorrectionRegistration(empty.text);
   assert.equal(again.changed, false);
   assert.equal(again.text, empty.text);
@@ -1895,7 +1895,7 @@ test("correction registration patches custom.yaml once and preserves existing pa
     "patch:\n  \"engine/translators/@before 0\": lua_translator@*other\n  translator/enable_correction: true\n"
   );
   assert.equal(existing.changed, true);
-  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector/);
+  assert.match(existing.text, /"engine\/translators\/@before 1": lua_translator@\*typo_corrector_v5_abcd/);
   assert.match(existing.text, /translator\/enable_correction: true/);
   assert.throws(
     () => ensureCorrectionRegistration("patch: { translator/enable_correction: true }\n"),
@@ -2604,7 +2604,7 @@ test("correction asset fingerprint is generated from the shipped string and pres
     "run node scripts/rime输入法/tests/generate_correction_fingerprint.cjs after changing Lua");
   const stamp={size:123,modificationDate:456};
   let stats=0;
-  const marker={version:2,asset:scope.asset.fingerprint,lua:stamp,customs:{wanxiang:stamp}};
+  const marker={version:3,asset:scope.asset.fingerprint,lua:stamp,customs:{wanxiang:stamp}};
   const { prepareCorrectionRuntime }=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
     Path:{join:(...parts)=>parts.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
     Storage:{get:()=>marker},
@@ -2900,18 +2900,20 @@ test("Lite mode is shared across setting/extension and two negative modes never 
 });
 
 test("installing the vendor predictor after an old correction fast-path marker wires it and redeploys only once", async () => {
-  const dir="/rime/shared",user="/rime/user",custom=dir+"/wanxiang_lite.custom.yaml",lua=user+"/lua/typo_corrector.lua";
-  const paths=new Map([[dir,""],[user,""],[user+"/lua",""],[lua,"LUA"],[dir+"/wanxiang_lite.schema.yaml","schema:\n  schema_id: wanxiang_lite\n"],[custom,'patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector\n  "engine/filters/@before 0": lua_filter@*typo_corrector*preferred_filter\n']]);
-  const stamp={size:123,modificationDate:456};let marker={version:2,asset:"hash",lua:stamp,customs:{wanxiang_lite:stamp}},deploys=0;
+  const dir="/rime/shared",user="/rime/user",custom=dir+"/wanxiang_lite.custom.yaml",lua=user+"/lua/typo_corrector_v3_abcd.lua";
+  const paths=new Map([[dir,""],[user,""],[user+"/lua",""],[lua,"LUA"],[dir+"/wanxiang_lite.schema.yaml","schema:\n  schema_id: wanxiang_lite\n"],[custom,'patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector_v3_abcd\n  "engine/filters/@before 0": lua_filter@*typo_corrector_v3_abcd*preferred_filter\n']]);
+  const stamp={size:123,modificationDate:456};let marker={version:3,asset:"3:abcd",lua:stamp,customs:{wanxiang_lite:stamp}},deploys=0;
   const {prepareCorrectionRuntime}=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
     Path:{join:(...a)=>a.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
     Storage:{get:()=>marker,set:(_k,v)=>{marker=v}},FileManager:{
       statSync:p=>paths.has(p)?stamp:null,existsSync:p=>paths.has(p),readAsStringSync:p=>paths.get(p),
       writeAsStringSync:(p,v)=>paths.set(p,v)},Rime:{userDataDir:user,sharedDataDir:dir,deploy:()=>{deploys++}},
-    TYPO_CORRECTOR_LUA:"LUA",TYPO_CORRECTOR_FINGERPRINT:"hash"});
+    TYPO_CORRECTOR_LUA:"LUA",TYPO_CORRECTOR_FINGERPRINT:"3:abcd"});
   assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,false);
   paths.set(dir+"/lua/wanxiang/user_predict.lua","-- vendor");
-  assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,true);
+  const changed=await prepareCorrectionRuntime(["wanxiang_lite"]);
+  assert.equal(changed.changed,true);
+  assert.equal(await changed.confirm({getProperty:key=>key==="rime_typo_translator"?"*typo_corrector_v3_abcd":key==="rime_typo_filter"?"*typo_corrector_v3_abcd*preferred_filter":"ready"}),true);
   for(const part of ["*P","*T","*F"])assert.equal(paths.get(custom).split("wanxiang.user_predict"+part).length,2);
   assert.equal(marker.litePredictorInstalled,true);assert.equal(deploys,1);
   assert.equal((await prepareCorrectionRuntime(["wanxiang_lite"])).changed,false);assert.equal(deploys,1);

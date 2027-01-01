@@ -74,6 +74,11 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     if (request.isCancelled?.()) throw new RimeRuntimeCancelled();
   };
   const trace = request.startupTrace;
+  if (trace) {
+    const version = (globalThis as any).Script?.metadata?.version;
+    if (typeof version === "string" && /^[0-9.]+$/.test(version) && version.length < 25)
+      trace.mark("script.version." + version);
+  }
   requireActive();
   if (!Rime.isSetUp) {
     trace?.mark("rime.setup.begin");
@@ -137,6 +142,7 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     }
   }
 
+  let correction: Awaited<ReturnType<typeof prepareCorrectionRuntime>> | undefined;
   if (chineseLayout === "qwerty") {
     // Typo correction is an enhancement: installation failure must never
     // block the keyboard, so this path is fail-open by design.
@@ -144,7 +150,7 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     const qwertySchemaIds = listRuntimeSupportedRimeSchemes(runtimeSchemas)
       .filter((scheme) => scheme.layout === "qwerty")
       .map((scheme) => scheme.id);
-    const correction = await prepareCorrectionRuntime(qwertySchemaIds, trace);
+    correction = await prepareCorrectionRuntime(qwertySchemaIds, trace);
     trace?.mark("correction.bridge.end");
     requireActive();
     if (correction.changed) {
@@ -210,6 +216,10 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     if (chineseLayout === "qwerty" && targetScheme.id === "wanxiang_lite")
       engine.initializeLitePrediction(readLitePredictionMode());
     trace?.mark("rime.schemaSelection.end");
+    // File stamps/deploy success are not evidence of a new process-global
+    // Lua module. Confirm both real components after the final schema select.
+    if (correction?.ready && correction.confirm) await correction.confirm(nativeSession);
+    requireActive();
     if (chineseLayout === "t9") {
       trace?.mark("t9.probe.begin");
       engine.enforceWanxiangT9RuntimeContract();
