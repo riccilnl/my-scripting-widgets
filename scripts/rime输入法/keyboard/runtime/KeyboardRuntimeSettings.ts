@@ -6,11 +6,12 @@ import {
 import { readKeyboardSettingsSnapshot } from "../../settings/keyboardSettings";
 
 /** Keyboard-only projection of the single normalized settings source. */
-export function readKeyboardRuntimeSettings(): KeyboardRuntimeSettings & { revision: number } {
+export function readKeyboardRuntimeSettings(): KeyboardRuntimeSettings & { revision: number; actionRevision: number } {
   const snapshot = readKeyboardSettingsSnapshot();
   const settings = snapshot?.settings ?? defaultKeyboardSettingsValue();
   return {
     revision: snapshot?.revision ?? 0,
+    actionRevision: snapshot?.actionRevision ?? 0,
     skinId: settings.skinId,
     chineseLayout: settings.chineseLayout,
     schemes: { ...settings.schemes },

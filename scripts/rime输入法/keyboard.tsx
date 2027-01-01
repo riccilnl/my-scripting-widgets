@@ -12,6 +12,7 @@ import {
   ZStack
 } from "scripting";
 import type { KeyboardCommand, SurfaceLayerId } from "./contracts/action";
+import { resolveT9CustomKeyCommandValue } from "./contracts/preferences";
 import type { KeyDefinition } from "./contracts/key";
 import { createLayoutSync, type LayoutSelection } from "./keyboard/runtime/LayoutSync";
 import { readKeyboardSettingsSnapshot } from "./settings/keyboardSettings";
@@ -199,7 +200,6 @@ function KeyboardRoot(props: {
     revision: initialSettings.revision
   }));
   const keyFacePreferences = initialSettings.keyFacePreferences;
-  const actionPreferences = initialSettings.actionPreferences;
   const feedbackRef = useRef({ revision: initialSettings.revision,
     hapticsEnabled: initialSettings.hapticsEnabled, keyPopupEnabled: initialSettings.keyPopupEnabled });
   const [keyPopupEnabled, setKeyPopupEnabled] = useState(initialSettings.keyPopupEnabled);
@@ -210,14 +210,9 @@ function KeyboardRoot(props: {
   }
   const toolbarItems = toolbarItemsRef.current;
 
-  const keyCatalogRef = useRef<KeyboardKeyCatalog | null>(null);
-  if (!keyCatalogRef.current) {
-    keyCatalogRef.current = createKeyboardKeyCatalog(
-      actionPreferences,
-      initialSettings.t9CustomKey
-    );
-  }
-  const keyCatalog = keyCatalogRef.current;
+  const catalogRevisionRef = useRef(initialSettings.actionRevision);
+  const [keyCatalog, setKeyCatalog] = useState<KeyboardKeyCatalog>(() =>
+    createKeyboardKeyCatalog(initialSettings.actionPreferences, initialSettings.t9CustomKey));
   const [ready, setReady] = useState(false);
   // Diagnostic-only timestamp for the first Rime-bound tap before setup ends.
   const firstInputBeforeReadyRef = useRef(false);
@@ -287,6 +282,13 @@ function KeyboardRoot(props: {
       const snapshot = readKeyboardSettingsSnapshot();
       if (!snapshot) return null;
       const { chineseLayout, schemes, feedbackPreferences } = snapshot.settings;
+      if (snapshot.actionRevision > catalogRevisionRef.current) {
+        catalogRevisionRef.current = snapshot.actionRevision;
+        const custom = snapshot.settings.t9CustomKeyPreferences;
+        setKeyCatalog(createKeyboardKeyCatalog(snapshot.settings.actionPreferences, {
+          label: custom.label, command: resolveT9CustomKeyCommandValue(custom)
+        }));
+      }
       if (snapshot.revision >= feedbackRef.current.revision) {
         const popupChanged = feedbackRef.current.keyPopupEnabled !== feedbackPreferences.keyPopupEnabled;
         feedbackRef.current = { revision: snapshot.revision, ...feedbackPreferences };

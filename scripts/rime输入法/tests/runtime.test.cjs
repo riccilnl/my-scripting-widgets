@@ -1966,6 +1966,7 @@ function layoutStorageFixture() {
   ], {
     defaultKeyboardSettingsValue: () => ({ chineseLayout: "t9", schemes: { t9: "wanxiang_t9", qwerty: "" } }),
     normalizeKeyboardSettingsValue: x => JSON.parse(JSON.stringify(x)),
+    ...load("contracts/preferences.ts",["normalizeKeyActionPreferencesValue","normalizeT9CustomKeyPreferencesValue"]),
     Storage: {
       get: (_, opts) => opts?.shared ? stored : null,
       set: (_, value, opts) => {
@@ -2421,6 +2422,7 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       `import type {KeyDefinition} from ${mod("contracts/key")};`,
       `import type {TouchIntentResolution,SwipeGesture} from ${mod("keyboard/input/TouchIntentMachine")};`,
       `import {speculativeTapCommand,commandsForSpeculativeResolution,commandForTouchResolution} from ${mod("keyboard/input/keyActionResolver")};`,
+      "declare const CustomKeyboard:{readonly selectedText:string|null};",
       "declare const definition:KeyDefinition, actionsRef:{current:KeyDefinition['actions']},correctedActionsRef:{current:KeyDefinition['actions']|undefined};",
       "declare const details:{startLocation?:{x:number;y:number}}, gapLetterAtRef:{current?: (point:{x:number;y:number})=>KeyDefinition|undefined},onTouchStartRef:{current?:()=>void},popupOverrideRef:{current:string|undefined};",
       touchSource.slice(bindingStart,bindingEnd),
@@ -3069,7 +3071,7 @@ test("paired synthetic 26-key landing replay reports corrected and newly lost ta
 
 });
 
-test("QWERTY gap owns the selected letter gestures until its physical touch ends", () => {
+test("QWERTY gap owns the selected letter gestures until its physical touch ends", async () => {
   const source=fs.readFileSync(path.join(root,"keyboard/components/KeyView.tsx"),"utf8");
   const logic=stripTypeScriptTypes(source.slice(source.indexOf("  function clearLongPressTimer("),
     source.indexOf("  // Callback indirection")),{mode:"transform"});
@@ -3177,5 +3179,148 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
   bs.send("repeat","moved",9);tick(1000);bs.send("repeat","ended",9);assert.equal(text,"123");
   const before=feedback;q.send("last","began",0,p);assert.equal(text,"123a");q.send("last","ended");
   assert.equal(feedback,before+1);q.dispose();a.dispose();g.dispose();t9.dispose();shift.dispose();bs.dispose();
+  // Route all 26 × 5 configurable slots from the actual saved overrides through
+  // the native touch adapter, live production handlers, FIFO and final dispatch.
+  const normal=load("contracts/preferences.ts",["normalizeKeyActionPreferencesValue"]);
+  const pref=load("settings/keyActionPreferences.ts",["withKeyGestureOverride"]);
+  const esc=load("contracts/functionCommands.ts",["resolveFunctionInstruction"]);
+  const mk=load("layout/qwerty.ts",["qwertyLetter","FROZEN_QWERTY_ROWS"],{resolvedKeyActionMap});
+  const t9layout=load("layout/t9.ts",["t9Digit","FROZEN_T9_ROWS"],{resolvedKeyActionMap});
+  const special=load("keyboard/actions/specialKeyActions.ts",["backspaceActionMap","spaceActionMap"]);
+  const build=load("keyboard/layout/KeyCatalog.ts",["createKeyboardKeyCatalog"],{...mk,...t9layout,...special,FROZEN_NUMERIC_DIGIT_ROWS:[]});
+  const directions={swipeUp:[0,-65],swipeDown:[0,65],swipeLeft:[-65,0],swipeRight:[65,0],longPress:[0,0]};
+  let configs={t9:{},qwerty:{}};
+  for(const row of mk.FROZEN_QWERTY_ROWS)for(const letter of row)for(const direction of Object.keys(directions)){
+    configs=pref.withKeyGestureOverride(configs,"qwerty","letter-"+letter,direction,{type:"insertDirect",text:letter+direction});
+  }
+  const make=cfg=>build.createKeyboardKeyCatalog(normal.normalizeKeyActionPreferencesValue(JSON.parse(JSON.stringify(cfg))),{label:"清",command:{type:"clearComposition"}});
+  const full=make(configs);
+  for(const key of full.qwertyRows.flat()){
+    const sender=create(key);
+    for(const [dir,[dx,dy]] of Object.entries(directions)){
+      text="";sender.send("s","began");if(dir==="longPress")tick(520);
+      else sender.send("s","moved",dy,undefined,dx);
+      sender.send("s","ended",dy,undefined,dx);assert.equal(text,key.semantic.text+dir);
+    }
+    assert.equal(full.actionHintsByKeyId[key.id].topRight.text,key.semantic.text+"swipeDown");
+    assert.equal(full.actionHintsByKeyId[key.id].topLeft.text,key.semantic.text+"swipeUp");
+    sender.dispose();
+  }
+  const unbound=pref.withKeyGestureOverride(configs,"qwerty","letter-v","swipeDown",null);
+  const defaults=pref.withKeyGestureOverride(unbound,"qwerty","letter-v","swipeDown",undefined);
+  assert.equal(make(unbound).actionHintsByKeyId["letter-v"].topRight,undefined);
+  assert.equal(make(defaults).actionHintsByKeyId["letter-v"].topRight.text,"osj");
+  assert.equal(make(defaults).t9Rows.flat()[1].actions.swipeUp.text,"2");
+  assert.equal(make(defaults).qwerty.backspace.actions.swipeDown.type,"restoreDeleted");
+
+  // Host contract double: inserting the speculative letter replaces selection;
+  // production edit controller and physical gesture handlers must preserve it.
+  let selected="",clip="",doc="",pending;
+  const host={get selectedText(){return selected},insertText(value){doc=selected?doc.replace(selected,value):doc+value;selected=""},
+    deleteBackward(){doc=selected?doc.replace(selected,""):doc.slice(0,-1);selected=""}};
+  const {KeyboardEditController}=load("keyboard/edit/EditController.ts",["KeyboardEditController"],{
+    CustomKeyboard:host,Pasteboard:{async setString(t){clip=t},async getString(){return clip}}});
+  const editor=new KeyboardEditController();
+  rootScope.dispatch=c=>{
+    if(c.type==="character")return host.insertText(c.text);
+    if(c.type==="backspace")return host.deleteBackward();
+    return pending=editor.execute(c);
+  };
+  for(const [letter,instruction,icon] of [["c","{copy}","doc.on.doc"],["x","{cut}","scissors"],["v","{paste}","doc.on.clipboard"]]){
+    configs=pref.withKeyGestureOverride(configs,"qwerty","letter-"+letter,"swipeDown",esc.resolveFunctionInstruction(instruction));
+    const map=make(configs);
+    assert.equal(map.actionHintsByKeyId["letter-"+letter].topRight.systemImage,icon);
+    const sender=create(map.qwertyRows.flat().find(k=>k.id==="letter-"+letter));
+    sender.scope.CustomKeyboard=host;
+    doc="选区!";selected="选区";clip="粘贴";pending=null;
+    sender.send("clip","began");assert.equal(doc,"选区!");assert.equal(selected,"选区");
+    sender.send("clip","moved",60);sender.send("clip","ended",60);await pending;await Promise.resolve();await Promise.resolve();
+    assert.equal(doc,letter==="x"?"!":letter==="v"?"粘贴!":"选区!");
+    assert.equal(clip,letter==="v"?"粘贴":"选区");
+    sender.dispose();
+  }
   assert.equal(timers.size,0);
+});
+
+test("saved clipboard bindings survive stale extension Storage and a reused keyboard", () => {
+  const f=layoutStorageFixture();
+  const { withKeyGestureOverride }=load("settings/keyActionPreferences.ts",["withKeyGestureOverride"]);
+  const { resolvedKeyActionMap }=load("keyboard/actions/defaultKeyActions.ts",["resolvedKeyActionMap"]);
+  const withBinding=(s,k,type)=>({...s,actionPreferences:withKeyGestureOverride(s.actionPreferences,"qwerty","letter-"+k,"swipeDown",{type})});
+  let s={chineseLayout:"qwerty",schemes:{t9:"wanxiang_t9",qwerty:""},actionPreferences:{qwerty:{},t9:{}}};
+  s=withBinding(s,"c","copy");f.writeKeyboardSettings(s);const initial=f.get();
+  s=withBinding(s,"x","cut");f.writeKeyboardSettings(s);
+  s=withBinding(s,"v","paste");f.writeKeyboardSettings(s);f.restore(initial);
+  const snap=f.readKeyboardSettingsSnapshot();
+  const bindings=Object.fromEntries(Array.from("cxv",k=>[k,resolvedKeyActionMap({type:"character",text:k},snap.settings.actionPreferences,"qwerty","letter-"+k).swipeDown.type]));
+  assert.deepEqual(bindings,{c:"copy",x:"cut",v:"paste"},"new mirror must beat cached extension settings");
+  const code=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const readBody=code.slice(code.indexOf("      const snapshot = readKeyboardSettingsSnapshot();"),code.indexOf("    }, () => compositionActiveRef"));
+  let result;
+  const scope=vm.createContext({ readKeyboardSettingsSnapshot:()=>({...snap,settings:{...snap.settings,t9CustomKeyPreferences:{label:"清",action:"{cut}",mode:"auto"},feedbackPreferences:{keyPopupEnabled:true,hapticsEnabled:true}}}),
+    feedbackRef:{current:{revision:0,keyPopupEnabled:true}},catalogRevisionRef:{current:0},
+    setKeyCatalog:catalog=>{result=catalog},setKeyPopupEnabled(){},
+    createKeyboardKeyCatalog:actions=>actions,resolveT9CustomKeyCommandValue:()=>({type:"cut"}) });
+  vm.runInContext(stripTypeScriptTypes("(()=>{"+readBody+"})()",{mode:"transform"}),scope);
+  assert.equal(result?.qwerty?.["letter-v"]?.swipeDown?.type,"paste","mounted runtime must refresh its catalog as well as its revision");
+});
+
+test("selected host text is intact until a clipboard gesture resolves, without penalizing ordinary keys", () => {
+  const api=load("keyboard/input/keyActionResolver.ts",["speculativeTapCommand","commandForTouchResolution"]);
+  let reads=0;
+  for(const type of ["cut","copy","paste"]){
+    const d={semantic:{kind:"letter"},actions:{tap:{type:"character",text:"x"},swipeDown:{type}}};
+    assert.equal(api.speculativeTapCommand(d,()=>{reads++;return "选区"}),null,"must not replace the user's selection on down before "+type);
+    assert.equal(api.commandForTouchResolution(d.actions,{type:"gesture",gesture:"swipeDown"}).type,type);
+    assert.equal(api.speculativeTapCommand(d,()=>{reads++;return ""}).text,"x");
+  }
+  assert.equal(api.speculativeTapCommand({semantic:{kind:"letter"},actions:{tap:{type:"character",text:"a"}}},()=>{throw Error("no selection read for ordinary key")}).text,"a");
+  assert.equal(reads,6);
+});
+
+test("changing the host selection during asynchronous cut never deletes its replacement",async()=>{
+  let resolveWrite,selected="first";const deleted=[];
+  const host={get selectedText(){return selected},deleteBackward(){deleted.push(selected)}};
+  const {KeyboardEditController}=load("keyboard/edit/EditController.ts",["KeyboardEditController"],{
+    CustomKeyboard:host,Pasteboard:{setString:()=>new Promise(r=>{resolveWrite=r})}});
+  const pending=new KeyboardEditController().execute({type:"cut"});
+  selected="replacement";resolveWrite();await pending;
+  assert.deepEqual(deleted,[]);
+});
+
+test("instruction picker saves canonical commands and doesn't erase an existing gesture on entry",()=>{
+  const source=fs.readFileSync(path.join(root,"ui/settings/KeyActionSettingsPage.tsx"),"utf8");
+  const code=source.slice(source.indexOf("  function changeMode("),source.indexOf("\n  return (",source.indexOf("  function changeMode(")));
+  const fn=load("contracts/functionCommands.ts",["functionInstructionForCommand","resolveFunctionInstruction"]);
+  const published=load("settings/functionInstructions.ts",["FUNCTION_INSTRUCTION_GROUPS"],{
+    resolveCanonicalInstruction:fn.resolveFunctionInstruction,canonicalInstructionForCommand:fn.functionInstructionForCommand});
+  const options=published.FUNCTION_INSTRUCTION_GROUPS.flatMap(g=>Array.from(g.items));
+  assert.equal(options.length,new Set(options.map(v=>v.instruction)).size);
+  assert.match(source,/FUNCTION_INSTRUCTION_GROUPS\.flatMap[\s\S]*?tag=\{item.instruction\}/);
+  let stored="previous",ok=false;
+  const scope=vm.createContext({...fn,props:{layout:"qwerty",keyId:"letter-x",gestureId:"swipeDown"},
+    mode:"insertDirect",text:"previous",defaultCommand:{type:"rimeText",text:"onl"},
+    setMode:x=>{scope.mode=x},setText:x=>{scope.text=x},commandText:c=>c.text,
+    persistGesture:(_l,_k,_g,_m,v)=>{if(ok)stored=v;return ok}});
+  vm.runInContext(stripTypeScriptTypes(code+"\nglobalThis.edit={changeText,changeMode}",{mode:"transform"}),scope);
+  scope.edit.changeMode("functionInstruction");assert.equal(stored,"previous");
+  scope.edit.changeText("{cut}");assert.equal(stored,"previous");assert.notEqual(scope.text,"{cut}");
+  ok=true;
+  for(const option of options){scope.edit.changeText(option.instruction);assert.equal(stored,option.instruction);assert.equal(scope.text,option.instruction)}
+  scope.edit.changeText("{unsupported}");assert.equal(stored,options.at(-1).instruction);
+});
+
+test("a legacy layout-only mirror never claims that a newer binding has already been applied",()=>{
+  const f=layoutStorageFixture(),s={chineseLayout:"qwerty",schemes:{qwerty:"",t9:"wanxiang_t9"},actionPreferences:{qwerty:{},t9:{}}};
+  assert.ok(f.writeKeyboardSettings(s));const old=f.get();
+  const next={...s,actionPreferences:{qwerty:{"letter-x":{swipeDown:{type:"cut"}}},t9:{}}};
+  assert.ok(f.writeKeyboardSettings(next));const fresh=f.get();
+  const [path,raw]=[...f.disk][0];const mirror=JSON.parse(raw);
+  delete mirror.actionPreferences;delete mirror.t9CustomKeyPreferences;
+  f.disk.set(path,JSON.stringify(mirror));f.restore(old);
+  assert.equal(f.readKeyboardSettingsSnapshot().actionRevision,old.layoutRevision);
+  f.restore(fresh);
+  const renewed=f.readKeyboardSettingsSnapshot();
+  assert.equal(renewed.actionRevision,fresh.layoutRevision);
+  assert.equal(renewed.settings.actionPreferences.qwerty["letter-x"].swipeDown.type,"cut");
 });

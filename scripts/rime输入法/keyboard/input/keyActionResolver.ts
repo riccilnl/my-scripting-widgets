@@ -25,13 +25,28 @@ export function commandForTouchResolution(
  * it still owns the latest editable action. The queue seals older accepted
  * presses when a newer input is dispatched, without backspacing newer text.
  */
+const hasClipboardBinding = new WeakMap<KeyActionMap, boolean>();
+
 export function speculativeTapCommand(definition: {
   semantic: { kind: string };
   actions: KeyActionMap;
-}): KeyboardCommand | null {
+}, readSelection?: () => string | null | undefined): KeyboardCommand | null {
   if (definition.semantic.kind !== "letter" && definition.semantic.kind !== "t9") return null;
   const tap = definition.actions.tap;
   if (tap.type !== "character" || tap.text.length !== 1) return null;
+  if (readSelection) {
+    let bound = hasClipboardBinding.get(definition.actions);
+    if (bound === undefined) {
+      bound = Object.values(definition.actions).some(action =>
+        action?.type === "cut" || action?.type === "copy" || action?.type === "paste");
+      hasClipboardBinding.set(definition.actions, bound);
+    }
+    if (bound) {
+      // A speculative letter replaces the host selection, and a later
+      // backspace cannot restore it. Only mapped keys need this native read.
+      try { if (readSelection()) return null; } catch { return null; }
+    }
+  }
   return tap;
 }
 

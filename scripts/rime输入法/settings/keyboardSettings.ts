@@ -1,6 +1,8 @@
 import {
   defaultKeyboardSettingsValue,
   normalizeKeyboardSettingsValue,
+  normalizeKeyActionPreferencesValue,
+  normalizeT9CustomKeyPreferencesValue,
   type KeyboardSettingsValue
 } from "../contracts/preferences";
 export type { ChineseLayoutId, SchemePreferences } from "../contracts/preferences";
@@ -54,7 +56,7 @@ function readSelection() {
   return null;
 }
 
-export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; revision: number } | null {
+export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; revision: number; actionRevision: number } | null {
   const storage = storageApi();
   let raw: any = null;
   if (storage) {
@@ -69,6 +71,7 @@ export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; re
   if (!raw && !selection) return null;
   const settings = raw ? normalizeKeyboardSettingsValue(raw) : defaultKeyboardSettingsValue();
   let revision = Number.isSafeInteger(raw?.layoutRevision) ? raw.layoutRevision : 0;
+  let actionRevision = revision;
   if (selection && selection.revision > revision) {
     settings.chineseLayout = selection.layout;
     settings.schemes[settings.chineseLayout] = selection.schema;
@@ -78,10 +81,19 @@ export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; re
         hapticsEnabled: selection.hapticsEnabled, keyPopupEnabled: selection.keyPopupEnabled
       };
     }
+    // Old mirrors had neither action field. Never replace a saved binding
+    // with defaults or advance its revision on the strength of such a mirror.
+    if (selection.actionPreferences?.qwerty && selection.actionPreferences?.t9) {
+      settings.actionPreferences = normalizeKeyActionPreferencesValue(selection.actionPreferences);
+      if (selection.t9CustomKeyPreferences) {
+        settings.t9CustomKeyPreferences = normalizeT9CustomKeyPreferencesValue(selection.t9CustomKeyPreferences);
+      }
+      actionRevision = selection.revision;
+    }
     revision = selection.revision;
   }
   lastRevision = Math.max(lastRevision, revision);
-  return { settings, revision };
+  return { settings, revision, actionRevision };
 }
 
 export function readKeyboardSettings(): KeyboardSettings {
@@ -108,7 +120,8 @@ export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
     const path = selectionPath(fm);
     const layout = normalized.chineseLayout;
     const schema = normalized.schemes[layout];
-    if (path) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema, ...normalized.feedbackPreferences }));
+    if (path) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema, ...normalized.feedbackPreferences,
+      actionPreferences: normalized.actionPreferences, t9CustomKeyPreferences: normalized.t9CustomKeyPreferences }));
   } catch {} // The saved settings remain usable without file access.
   return true;
 }

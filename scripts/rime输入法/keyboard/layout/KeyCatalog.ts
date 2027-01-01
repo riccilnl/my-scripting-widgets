@@ -186,9 +186,8 @@ export type KeyboardKeyCatalog = {
 };
 
 /**
- * Builds the key definitions whose command bindings cannot change during one
- * keyboard-extension lifetime. Settings are read once at mount, so recreating
- * these objects for every candidate/preedit render is pure allocation churn.
+ * One catalog per saved bindings revision; the visible hints and commands
+ * refresh together, never on ordinary candidate/preedit renders.
  */
 export function createKeyboardKeyCatalog(
   actionPreferences: KeyActionPreferences,

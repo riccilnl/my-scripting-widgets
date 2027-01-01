@@ -272,6 +272,7 @@ export class KeyboardEditController {
       const result = await this.waitForClipboard(Pasteboard.setString(text));
       if (!result.completed || this.disposed) return;
       try { effects?.clipboardText?.(text); } catch {}
+      if (CustomKeyboard.selectedText !== text) return; // focus/selection changed during the clipboard write
       this.deletedText = text;
       this.clearForExternalAction();
       CustomKeyboard.deleteBackward();

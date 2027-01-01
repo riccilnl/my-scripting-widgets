@@ -15,6 +15,7 @@ import {
 } from "../../settings/keyboardSettings";
 import type { T9CustomKeyActionMode } from "../../settings/t9CustomKeyPreferences";
 import {
+  FUNCTION_INSTRUCTION_GROUPS,
   functionInstructionForCommand,
   resolveFunctionInstruction
 } from "../../settings/functionInstructions";
@@ -151,16 +152,19 @@ function GestureEditor(props: {
     const nextText = next === "functionInstruction"
       ? (functionInstructionForCommand(defaultCommand) ?? "")
       : (text || commandText(defaultCommand));
-    if (!persistGesture(props.layout, props.keyId, props.gestureId, next, nextText)) return;
+    // Entering the picker is not a save: keep the previous binding until
+    // a real instruction is selected, rather than silently restoring default.
+    if (next !== "functionInstruction" || resolveFunctionInstruction(nextText)) {
+      if (!persistGesture(props.layout, props.keyId, props.gestureId, next, nextText)) return;
+    }
     setMode(next);
     if (nextText !== text) setText(nextText);
   }
 
   function changeText(value: string) {
     if (mode === "functionInstruction") {
-      setText(value);
       if (!resolveFunctionInstruction(value)) return;
-      void persistGesture(props.layout, props.keyId, props.gestureId, mode, value);
+      if (persistGesture(props.layout, props.keyId, props.gestureId, mode, value)) setText(value);
       return;
     }
     if (!persistGesture(props.layout, props.keyId, props.gestureId, mode, value)) return;
@@ -192,12 +196,12 @@ function GestureEditor(props: {
       {mode === "functionInstruction"
         ? (
           <>
-            <TextField
-              title="指令"
-              value={text}
-              prompt="例如 {copy}"
-              onChanged={changeText}
-            />
+            <Picker title="指令" value={text} onChanged={changeText}>
+              <Text tag="">请选择指令</Text>
+              {FUNCTION_INSTRUCTION_GROUPS.flatMap(group => group.items).map(item => (
+                <Text key={item.instruction} tag={item.instruction}>{item.description}</Text>
+              ))}
+            </Picker>
             <NavigationLink
               title="查看功能指令"
               destination={<FunctionInstructionsPage />}
@@ -218,7 +222,7 @@ function KeyActionEditorPage(props: {
     <List navigationTitle={`${props.label} 动作`} navigationBarTitleDisplayMode="inline">
       {EDITABLE_GESTURES.map((gesture) => (
         <GestureEditor
-          key={gesture}
+          key={`${props.layout}:${props.keyId}:${gesture}`}
           layout={props.layout}
           keyId={props.keyId}
           gestureId={gesture}

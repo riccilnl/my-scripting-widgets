@@ -286,8 +286,9 @@ export function KeyView(props: Props) {
           const alternate = pointed ? speculativeTapCommand(pointed) : null;
           // Keep the chosen letter's entire gesture map for this touch. The native
           // adapter still owns the physical surface and touchId, independently.
-          correctedActionsRef.current = alternate && pointed ? pointed.actions : undefined;
-          const speculative = alternate ?? ordinary;
+          correctedActionsRef.current = alternate && pointed ? pointed.actions : definition.actions;
+          const speculative = ordinary && speculativeTapCommand(
+            alternate && pointed ? pointed : definition, () => CustomKeyboard.selectedText);
           popupOverrideRef.current = alternate?.type === "character" ? alternate.text : undefined;
           setPressedVisual(true);
           if (speculative) {
