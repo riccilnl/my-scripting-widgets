@@ -13,7 +13,7 @@ export type InputCommand =
   | { type: "insertDirect"; text: string }
   | { type: "insertLiteral"; text: string; returnTo?: "main" | "symbols" }
   | { type: "rimeText"; text: string }
-  | { type: "backspace" }
+  | { type: "backspace"; auxiliaryOnly?: boolean }
   | { type: "space" }
   | { type: "return" }
   | { type: "toggleAscii" }

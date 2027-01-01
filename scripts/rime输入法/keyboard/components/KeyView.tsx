@@ -45,7 +45,6 @@ const USE_NATIVE_KEY_TOUCH = Number(String(Device.systemVersion ?? "").match(/\d
 
 type Props = {
   definition: KeyDefinition;
-  deferCharacterTap?: boolean;
   preferences: KeyFacePreferences;
   actionHints?: KeyActionHints;
   skin: KeyboardSkin;
@@ -65,6 +64,7 @@ type Props = {
     onSteps: (steps: number) => void;
   };
   repeatBackspace?: boolean;
+  repeatAuxiliaryOnly?: () => boolean;
   keyPopupEnabled: boolean;
   onTouchStart?: () => void;
   onNativeTiming?: (timing: NativeTouchTiming) => void;
@@ -213,8 +213,16 @@ export function KeyView(props: Props) {
     backspaceRepeatConsumedRef.current = true;
     machine.cancel();
     setPressedVisual(true);
+    const auxiliaryOnly = props.repeatAuxiliaryOnly?.() === true;
     controller.start(
-      () => onCommandRef.current({ type: "backspace" }),
+      () => {
+        if (auxiliaryOnly && !props.repeatAuxiliaryOnly?.()) {
+          controller.stop();
+          setPressedVisual(false);
+          return;
+        }
+        onCommandRef.current({ type: "backspace", ...(auxiliaryOnly ? { auxiliaryOnly: true } : {}) });
+      },
       () => setPressedVisual(false)
     );
   }
@@ -294,7 +302,7 @@ export function KeyView(props: Props) {
           // Keep the chosen letter's entire gesture map for this touch. The native
           // adapter still owns the physical surface and touchId, independently.
           correctedActionsRef.current = alternate && pointed ? pointed.actions : definition.actions;
-          const speculative = !props.deferCharacterTap && ordinary && speculativeTapCommand(
+          const speculative = ordinary && speculativeTapCommand(
             alternate && pointed ? pointed : definition, () => CustomKeyboard.selectedText);
           popupOverrideRef.current = alternate?.type === "character" ? alternate.text : undefined;
           setPressedVisual(true);

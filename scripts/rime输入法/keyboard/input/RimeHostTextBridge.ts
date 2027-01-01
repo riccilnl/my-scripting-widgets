@@ -8,6 +8,7 @@ export type HostMarkedTextPort = {
 export type ApplyRimeHostTextOptions = {
   snapshot: RimeSnapshot;
   visiblePreedit: string;
+  inlinePreedit?: boolean;
   cursor: number;
   markedTextActive: boolean;
   insertCommittedText: (text: string) => void;
@@ -33,6 +34,16 @@ export function applyRimeHostText(options: ApplyRimeHostTextOptions): boolean {
   } = options;
 
   const commit = snapshot.commit ?? "";
+  // Native auxiliary preedit is drawn in the keyboard, never in the host.
+  // Hamster/Trime likewise separate native compose and commit presentation.
+  if (options.inlinePreedit === false) {
+    if (markedTextActive) {
+      host.setMarkedText("", 0, 0);
+      host.unmarkText();
+    }
+    if (commit) insertCommittedText(commit);
+    return false;
+  }
 
   if (commit) {
     if (markedTextActive) {

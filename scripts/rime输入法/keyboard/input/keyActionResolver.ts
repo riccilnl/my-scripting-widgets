@@ -1,6 +1,6 @@
 import type { KeyActionMap, KeyboardCommand, KeyGesture } from "../../contracts/action";
 import type { TouchIntentResolution } from "./TouchIntentMachine";
-import { utilityForCommand } from "../actions/utilityActions";
+import { isAuxiliaryRimeCommand } from "../preedit/CompositionPresentation";
 
 export function commandForKeyGesture(
   actions: KeyActionMap,
@@ -39,13 +39,12 @@ export function speculativeTapCommand(definition: {
     let bound = hasSelectionSensitiveBinding.get(definition.actions);
     if (bound === undefined) {
       bound = Object.values(definition.actions).some(action =>
-        action && (action.type === "cut" || action.type === "copy" || action.type === "paste" || Boolean(utilityForCommand(action))));
+        action && (action.type === "cut" || action.type === "copy" || action.type === "paste" || isAuxiliaryRimeCommand(action)));
       hasSelectionSensitiveBinding.set(definition.actions, bound);
     }
     if (bound) {
       // A speculative letter replaces the host selection, and a later
-      // backspace cannot restore it. Clipboard actions and private utilities
-      // need the original document selection; ordinary input doesn't read it.
+      // backspace cannot restore it. Only mapped keys need this native read.
       try { if (readSelection()) return null; } catch { return null; }
     }
   }

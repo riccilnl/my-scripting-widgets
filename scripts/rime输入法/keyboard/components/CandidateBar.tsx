@@ -26,7 +26,6 @@ import { resolveKeyboardHeaderMode } from "../toolbar/headerMode";
 
 type Props = {
   candidates: CandidateEntry[];
-  utilityText?: string;
   showToolbar: boolean;
   compositionActive: boolean;
   highlightedIndex: number;
@@ -54,8 +53,6 @@ export function CandidateBar(props: Props) {
     ? `Rime：${props.error}`
     : !props.ready
     ? "Rime 初始化中…"
-    : props.utilityText
-    ? props.utilityText
     : props.compositionActive && props.candidates.length === 0
     ? "Rime 暂无候选词"
     : !props.showToolbar
@@ -67,7 +64,6 @@ export function CandidateBar(props: Props) {
   const edgeHitSurface = "rgba(0,0,0,0.001)";
   const contentWidth = Math.max(0, props.width - horizontalInset * 2);
   const hasCandidates = props.candidates.length > 0;
-  const utilityMode = Boolean(props.utilityText);
   const postCommitMode = props.allowPostCommitClose && !props.compositionActive && hasCandidates;
   const visibleCandidates = props.candidates;
   const paging = useRef<ReturnType<typeof createCandidateScrollPager> | null>(null);
@@ -89,7 +85,7 @@ export function CandidateBar(props: Props) {
     const names = ["house", ...props.toolbarItems.map(item => item.systemImage), "keyboard.chevron.compact.down"];
     return prepareToolbarGlyphs(names, props.skin.visuals.toolbarIconSize, () => refreshGlyphs(n => n + 1));
   }, [toolbarMode, props.toolbarItems, props.skin.visuals.toolbarIconSize]);
-  const rightButtonImage = postCommitMode || utilityMode
+  const rightButtonImage = postCommitMode
     ? "xmark.circle"
     : hasCandidates
     ? props.expanded
@@ -105,10 +101,9 @@ export function CandidateBar(props: Props) {
     scrollPolicyRef.current = createCandidateAutoScroll(tracksScrollPhases);
   }
   const scrollPolicy = scrollPolicyRef.current;
-  const utilityWidth = utilityMode && hasCandidates ? Math.min(140, Math.floor(contentWidth * 0.4)) : 0;
   const centerWidth = toolbarMode
     ? Math.max(0, contentWidth - edgeButtonWidth * 2 - edgeSpacing * 2)
-    : Math.max(0, contentWidth - edgeButtonWidth - edgeSpacing - utilityWidth);
+    : Math.max(0, contentWidth - edgeButtonWidth - edgeSpacing);
   const lastViewportRef = useRef({ width: centerWidth, height: props.height });
   const highlightedEntry = props.candidates[props.highlightedIndex];
   const highlightedKey = highlightedEntry
@@ -165,14 +160,6 @@ export function CandidateBar(props: Props) {
           )
           : null}
 
-        {utilityWidth > 0 ? (
-          <Text font={props.skin.typography.status.fontSize}
-            foregroundStyle={props.colors.secondaryForeground as any}
-            frame={{ width: utilityWidth, height: props.height }} lineLimit={1}
-            minScaleFactor={0.65}>
-            {props.utilityText}
-          </Text>
-        ) : null}
         {toolbarMode
           ? (
             <ToolbarStrip
@@ -194,7 +181,7 @@ export function CandidateBar(props: Props) {
                     scrollEdgeEffectHidden={true}
                     axes="horizontal"
                     scrollIndicator="hidden"
-                    scrollDismissesKeyboard={postCommitMode || utilityMode ? "never" : undefined}
+                    scrollDismissesKeyboard={postCommitMode ? "never" : undefined}
                     simultaneousGesture={legacyScroll && list.hasMore ? DragGesture({minDistance: 8, coordinateSpace: "local"})
                       .onChanged(e => { if (e.translation.width < -4) paging.current?.phase(list, "interacting"); })
                       .onEnded(() => paging.current?.phase(list, "idle")) : undefined}
@@ -296,7 +283,7 @@ export function CandidateBar(props: Props) {
           foregroundStyle={props.colors.foreground as any}
           background={edgeHitSurface as any}
           contentShape="rect"
-          onTapGesture={() => (postCommitMode || utilityMode) ? props.onDismissSuggestions(props.revision) : hasCandidates ? props.onToggleExpanded() : props.onDismissKeyboard()}
+          onTapGesture={() => postCommitMode ? props.onDismissSuggestions(props.revision) : hasCandidates ? props.onToggleExpanded() : props.onDismissKeyboard()}
         >
           {toolbarMode
             ? <ToolbarGlyph name={rightButtonImage} size={props.skin.visuals.toolbarIconSize}

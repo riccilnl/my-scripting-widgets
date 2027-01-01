@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.131",
+  "version": "0.3.132",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Measure queued startup keys and space-release host writes without delaying the first replayed key for diagnostic storage.",
+  "description": "Separate native Rime preedit and document commits, reuse temporary native tool sessions, and preserve verified calculator/date results.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {
