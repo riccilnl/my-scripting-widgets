@@ -469,4 +469,21 @@ local default_context={engine={schema={config=cfg,schema_id="fixture"},context={
 mod.init(default_context)
 check(config_values["rime_keyboard_typo_probe/contextual_suggestions"]==false,"absent contextual setting defaults off")
 mod.fini(default_context)
+-- General one-neighbor reserve may recover complete native vocabulary
+-- that falls below the five compact-table candidates. It does not alter
+-- their selection/promotion and has no standalone native candidate.
+for _,pair in ipairs({
+  {"ganean","ganwan"},{"eandian","wandian"},
+  {"muanhe","nuanhe"},{"muanfeng","nuanfeng"},
+}) do
+  local shortlist=mod._phrase_correct(pair[1])
+  local reserve=shortlist.direction_reserve
+  check(#shortlist<=5,"legacy shortlist remains bounded")
+  check(reserve and reserve.py==pair[2],"reserve retains the one-key code")
+  for _,item in ipairs(shortlist) do
+    check(item.py~=reserve.py,"reserve is outside the legacy shortlist")
+  end
+end
+check(not mod._phrase_correct("ganwan").direction_reserve,"exact code has no extra reserve")
+
 print(string.format("CORRECTION_SIM_PASS assertions=%d", assertions))

@@ -1,0 +1,30 @@
+# Offline physical typo prior — source notice
+This script contains a small table of bounded directional log-likelihood
+offsets derived from the Google Research Tap Typing with Touch Sensing
+Images (TSI) dataset.
+
+Piyawat Lertvittayakumjorn, Shanqing Cai, Billy Dou, Cedric Ho, and Shumin Zhai,
+Can Capacitive Touch Images Enhance Mobile Keyboard Decoding?, UIST 2024.
+Paper: https://research.google/pubs/can-capacitive-touch-images-enhance-mobile-keyboard-decoding/
+Data: https://github.com/google-research-datasets/tap-typing-with-touch-sensing-images/tree/b7a6d7fb3d2ce9f8d5bb24ec492a720636da7bd4
+Data license: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+Original license: https://github.com/google-research-datasets/tap-typing-with-touch-sensing-images/blob/b7a6d7fb3d2ce9f8d5bb24ec492a720636da7bd4/LICENSE
+
+Changes: selected letter-touch records (including aligned deleted taps), all
+records from participants user01–user08 only. Normalized x/y offsets from
+the original intended-key centroid by the 135x206 pixel key pitch and
+mapped to the project's existing 430x258 QWERTY hit geometry. The resulting
+inferred observed keys (not logged Gboard keys) were counted by intended key.
+Participants user09–user16 were held out from estimation. The training
+counts are recorded in tests/google-tsi-train-confusion.csv (derived data,
+CC BY 4.0). For a raw letter o and adjacent intended letter k, the prior
+is P(o|k), smoothed with 100 trials at the pooled directed-neighbor
+error rate p0. Stored offsets are clamp(log(P(o|k)/p0), -1.5, 1.5),
+rounded to 5 decimal places. This is an English/Android population prior,
+not an iPhone user's personal statistics.
+
+It is used only to rank one otherwise-pruned, adjacent substitution
+hypothesis for a native whole-word/phrase recall lane. Existing primary
+candidate and typo-promotion scoring are not changed. No TSI images,
+participant input text, or personal/device data are shipped.

@@ -122,3 +122,24 @@ test("Lite prediction is idempotent, uses vendor modules, preserves explicit swi
   const added=f("",base+'engine:\n  processors:\n    - lua_processor@*wanxiang.user_predict*P\n');
   assert.ok(!added.text.includes("user_predict*P"));
 });
+
+test("Google TSI adjacent prior is reproducible from held-out training count provenance", () => {
+  const src=fs.readFileSync(path.join(root,"core/rime/CorrectionAsset.ts"),"utf8");
+  const adj=Object.fromEntries([...src.split("local ADJ = {")[1].split("local ALPHA =")[0].matchAll(/([a-z])\s*=\s*"([a-z]+)"/g)].map(m=>[m[1],m[2]]));
+  const body=src.split("local PHYSICAL_LOG_PRIOR = {")[1].split("local function adjacent_evidence")[0];
+  const actual={};
+  for (const row of body.matchAll(/([a-z])=\{([^}]+)\}/g)) {
+    actual[row[1]]=Object.fromEntries([...row[2].matchAll(/([a-z])=([-0-9.]+)/g)].map(m=>[m[1],Number(m[2])]));
+  }
+  const lines=fs.readFileSync(path.join(root,"tests/google-tsi-train-confusion.csv"),"utf8").trim().split(/\r?\n/).map(x=>x.split(","));
+  const header=lines.shift(),counts=Object.fromEntries(lines.map(row=>[row[0],Object.fromEntries(header.slice(1).map((v,i)=>[v,Number(row[i+1])]))]));
+  let count=0,total=0;
+  for(const o of Object.keys(adj)) for(const k of adj[o]){count+=counts[k][o];total+=counts[k].total;}
+  const pooled=count/total;
+  for(const o of Object.keys(adj)) for(const k of adj[o]) {
+    const prob=(counts[k][o]+100*pooled)/(counts[k].total+100);
+    const value=Math.max(-1.5,Math.min(1.5,Math.log(prob/pooled)));
+    assert.ok(Math.abs(value-actual[o][k])<=0.00000501,`directional prior ${o}←${k}`);
+  }
+  assert.notEqual(actual.e.w,actual.w.e,"substitutions directional");
+});
