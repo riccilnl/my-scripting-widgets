@@ -916,12 +916,14 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           const safeLeading = Number(proxy.safeAreaInsets?.leading ?? 0)
           const safeTrailing = Number(proxy.safeAreaInsets?.trailing ?? 0)
 
-          // GeometryReader is currently laid out in the safe-area container.
-          // Reconstruct one full-screen viewport and use it everywhere below.
+          // GeometryReader is laid out in the safe-area container and places
+          // its child at the top-leading corner (verified on device: with a
+          // centering offset the whole canvas sat 48pt too low). Reconstruct
+          // one full-screen viewport and shift it back over the safe area.
           const cw = safeWidth + safeLeading + safeTrailing
           const ch = safeHeight + safeTop + safeBottom
-          const viewportOffsetX = (safeTrailing - safeLeading) / 2
-          const viewportOffsetY = (safeBottom - safeTop) / 2
+          const viewportOffsetX = -safeLeading
+          const viewportOffsetY = -safeTop
 
           // Toolbar: 9 items with spacing 2 and padding 5, the @scale item
           // 4pt wider than the icon buttons. Shrink the buttons so the

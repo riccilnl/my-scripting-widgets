@@ -1,7 +1,7 @@
 {
   "name": "UI Marker",
   "description": "UI 截图测量与标注工具",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "icon": "ruler",
   "color": "#8E8E93",
   "localizedNames": {
