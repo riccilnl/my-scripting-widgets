@@ -457,7 +457,7 @@ function KeyboardRoot(props: {
     // no preedit, no marked text, empty candidate/T9 stores and root states
     // already idle. Store publishes, host-text writes and same-value state
     // sets would all be no-ops; skip them and only sync ascii mode.
-    const idleNoop = Boolean(finalStep && !snapshot.commit && !nextPreedit &&
+    const idleNoop = Boolean(finalStep && !snapshot.commit && !nextPreedit && !context?.menu?.candidates?.length &&
       !markedTextActiveRef.current && !candidateExpanded &&
       !compositionActiveRef.current &&
       candidateStore.getSnapshot().candidates.length === 0 &&

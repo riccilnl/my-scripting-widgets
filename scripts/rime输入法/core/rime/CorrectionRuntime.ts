@@ -10,7 +10,7 @@ const CORRECTOR_FILENAME = "typo_corrector.lua";
 const TRANSLATOR_COMPONENT = "lua_translator@*typo_corrector";
 const FILTER_COMPONENT = "lua_filter@*typo_corrector*preferred_filter";
 const RUNTIME_MARKER_KEY = "rime_input_method_typo_corrector_runtime_v1";
-const RUNTIME_MARKER_VERSION = 1;
+const RUNTIME_MARKER_VERSION = 2;
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
 export type CorrectionRuntimeResult = {
@@ -172,35 +172,33 @@ async function writeText(fm: any, path: string, value: string): Promise<boolean>
   return false;
 }
 
-export function ensureCorrectionRegistration(customText: string): { changed: boolean; text: string } {
+export function ensureCorrectionRegistration(customText: string, predictionSchema = ""): { changed: boolean; text: string } {
   const normalized = String(customText ?? "").replace(/\r\n?/g, "\n");
-  const entries = [
-    ["translators", TRANSLATOR_COMPONENT],
-    ["filters", FILTER_COMPONENT]
-  ] as const;
-  const lines = normalized.split("\n");
-  const missing = entries.filter(([, component]) =>
-    !lines.some((line) => {
-      const trimmed = line.trim();
-      return !trimmed.startsWith("#") && trimmed.includes(component);
-    })
-  );
-  if (missing.length === 0) return { changed: false, text: normalized };
+  const custom = normalized.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
+  const base = predictionSchema.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
+  const entries: [string, string][] = [["translators", TRANSLATOR_COMPONENT], ["filters", FILTER_COMPONENT]];
+  if (predictionSchema) entries.push(
+    ["processors", "lua_processor@*wanxiang.user_predict*P"],
+    ["translators", "lua_translator@*wanxiang.user_predict*T"],
+    ["filters", "lua_filter@*wanxiang.user_predict*F"]);
+  const additions: string[] = [];
+  for (const [kind, component] of entries) {
+    if (custom.includes(component) || base.includes(component)) continue;
+    let index = 0;
+    while ((custom + "\n" + additions.join("\n")).match(new RegExp("engine/" + kind + "/@before\\s+" + index + "(?![0-9])"))) index++;
+    additions.push(`  "engine/${kind}/@before ${index}": ${component}`);
+  }
+  if (predictionSchema && !/\buser_predict_(post|off|reorder)\b/.test(custom + "\n" + base)) {
+    let key = "switches/@next";
+    for (let i = 0; custom.includes(key); i++) key = "switches/@after " + i;
+    // The vendor saves these mutually exclusive options. The frontend
+    // initializes undecided sessions; reset would override a saved choice.
+    additions.push(`  "${key}": { options: [user_predict_post, user_predict_reorder, user_predict_off], states: [上屏联想, 上下文调频, 关闭预测] }`);
+  }
+  if (!additions.length) return { changed: false, text: normalized };
   if (/^[ \t]*patch:[ \t]*\S+/m.test(normalized)) {
     throw new Error("custom.yaml 使用了行内 patch，无法安全注册纠错翻译器");
   }
-  const additions = missing.map(([kind, component]) => {
-    const used = new Set<number>();
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("#")) continue;
-      const match = trimmed.match(new RegExp("engine/" + kind + "/@before\\s+(\\d+)"));
-      if (match) used.add(Number(match[1]));
-    }
-    let index = 0;
-    while (used.has(index)) index += 1;
-    return `  "engine/${kind}/@before ${index}": ${component}`;
-  });
   const addition = additions.join("\n");
   if (/^patch:[ \t]*$/m.test(normalized)) {
     return {
@@ -265,7 +263,15 @@ export async function prepareCorrectionRuntime(
       const customPath = customPaths.get(id)!;
       const before = await readText(fm, customPath);
       if (before === null) return { ready: false, changed };
-      const registration = ensureCorrectionRegistration(before);
+      // Use Lite's own post-commit predictor only when the installed bundle
+      // ships it. Other schemas/older bundles keep their existing behavior.
+      let predictionSchema = "";
+      if (id === "wanxiang_lite" && (
+          await exists(fm, String(Path.join(paths.sharedDataDir, "lua/wanxiang/user_predict.lua"))) ||
+          await exists(fm, String(Path.join(luaDir, "wanxiang/user_predict.lua"))))) {
+        predictionSchema = await readText(fm, String(Path.join(paths.sharedDataDir, id + ".schema.yaml"))) || "";
+      }
+      const registration = ensureCorrectionRegistration(before, predictionSchema);
       if (registration.changed) {
         if (!(await writeText(fm, customPath, registration.text))) return { ready: false, changed };
         changed = true;

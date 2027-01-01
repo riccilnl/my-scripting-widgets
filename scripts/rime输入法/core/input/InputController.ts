@@ -40,6 +40,11 @@ function hasComposition(snapshot: RimeSnapshot): boolean {
 export class InputController {
   constructor(private readonly engine: InputEnginePort) {}
 
+  private clearIdleSuggestion(before: RimeSnapshot): RimeSnapshot {
+    return !hasComposition(before) && before.context?.menu?.candidates?.length
+      ? this.engine.clearComposition() : before;
+  }
+
   dispatch(command: InputCommand, state: InputState, nowMs = Date.now()): InputEffect {
     // If the root is already idle in ASCII, ordinary editing commands do not
     // change Rime's menu or composition. Keep the native mode check (the
@@ -144,7 +149,7 @@ export class InputController {
 
       case "insertDirect": {
         return {
-          snapshot: this.engine.peek(),
+          snapshot: this.clearIdleSuggestion(this.engine.peek()),
           shifted: state.shifted,
           capsLocked: state.capsLocked,
           lastShiftTapAt: state.lastShiftTapAt,
@@ -158,7 +163,7 @@ export class InputController {
         // no live composition => host literal; live Chinese composition => Rime.
         if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
-            snapshot: before,
+            snapshot: this.clearIdleSuggestion(before),
             shifted: state.shifted,
             capsLocked: state.capsLocked,
             lastShiftTapAt: state.lastShiftTapAt,
@@ -216,7 +221,7 @@ export class InputController {
         const before = this.engine.peek();
         if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
-            snapshot: before,
+            snapshot: this.clearIdleSuggestion(before),
             shifted: state.shifted,
             capsLocked: state.capsLocked,
             lastShiftTapAt: state.lastShiftTapAt,
@@ -257,7 +262,7 @@ export class InputController {
         const before = this.engine.peek();
         if ((this.engine.asciiMode || state.forceAscii) || !hasComposition(before)) {
           return {
-            snapshot: before,
+            snapshot: this.clearIdleSuggestion(before),
             shifted: state.shifted,
             capsLocked: state.capsLocked,
             lastShiftTapAt: state.lastShiftTapAt,

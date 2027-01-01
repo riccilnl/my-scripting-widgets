@@ -40,6 +40,26 @@ int main(int argc,char**argv){
     }
     cerr<<"GRAMMAR_CONTEXT_ACTIVE "<<q1<<" "<<q2<<"\n";
   }
+  // Optional host initialization mirrors the 26-key frontend after selecting Lite.
+  if (getenv("RIME_DEFAULT_LITE_PREDICTION") && !a->get_option(sid,"user_predict_off") &&
+      !a->get_option(sid,"user_predict_reorder") && !a->get_option(sid,"user_predict_post"))
+    a->set_option(sid,"user_predict_post",True);
+  if (string(argv[3])=="interact") {
+    string token;
+    while (getline(cin,token)) {
+      if (token=="@pick") a->select_candidate(sid,0);
+      else if (token=="@space") a->process_key(sid,32,0);
+      else if (token=="@escape") a->process_key(sid,65307,0);
+      else for (char k:token) a->process_key(sid,k,0);
+      RIME_STRUCT(RimeCommit,k); string commit;
+      if(a->get_commit(sid,&k)){commit=k.text;a->free_commit(&k);}
+      RIME_STRUCT(RimeContext,c); a->get_context(sid,&c);
+      cout<<token<<"\t"<<commit<<"\t"<<(c.composition.preedit?c.composition.preedit:"")<<"\t";
+      for(int n=0;n<c.menu.num_candidates;n++){if(n) cout<<"|";cout<<c.menu.candidates[n].text;}
+      cout<<"\n"; a->free_context(&c);
+    }
+    a->destroy_session(sid);a->finalize();return 0;
+  }
   string line;
   while(getline(cin,line)){
     if(line.empty())continue;

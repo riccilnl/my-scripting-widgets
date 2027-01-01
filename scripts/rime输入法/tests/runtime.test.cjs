@@ -976,7 +976,7 @@ test("T9 publish reads runtime mode/schema once before Lua probe", () => {
   assert.match(publish, /needsProbe && engine \? engine\.peek\(\)\.context : snapshot\.context/);
   assert.match(publish, /if \(finalStep && engine\) syncAsciiMode\(engineAsciiBefore \?\? engine\.asciiMode\);/);
   // Idle-to-idle publishes skip store/host work entirely.
-  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
+  assert.match(publish, /const idleNoop = Boolean\(finalStep && !snapshot\.commit && !nextPreedit && !context\?\.menu\?\.candidates\?\.length &&\s*!markedTextActiveRef\.current && !candidateExpanded &&\s*!compositionActiveRef\.current &&\s*candidateStore\.getSnapshot\(\)\.candidates\.length === 0 &&\s*!t9PinyinStore\.getSnapshot\(\)\.compositionActive\);/);
 });
 
 test("keyboard metrics cache reuses geometry and invalidates on width/layout/skin changes", () => {
@@ -2511,7 +2511,7 @@ test("correction asset fingerprint is generated from the shipped string and pres
     "run node scripts/rime输入法/tests/generate_correction_fingerprint.cjs after changing Lua");
   const stamp={size:123,modificationDate:456};
   let stats=0;
-  const marker={version:1,asset:scope.asset.fingerprint,lua:stamp,customs:{wanxiang:stamp}};
+  const marker={version:2,asset:scope.asset.fingerprint,lua:stamp,customs:{wanxiang:stamp}};
   const { prepareCorrectionRuntime }=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
     Path:{join:(...parts)=>parts.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
     Storage:{get:()=>marker},
@@ -2599,4 +2599,26 @@ test("a queued checkpoint cannot revive cleared or disabled diagnostics",()=>{
   const saved=r.app.readT9ProbeReport();
   assert.equal(saved.activity.commands,undefined,"old recorder cannot save after disabled");
   next.dispose();assert.equal(r.stats().timers,0);
+});
+
+test("an idle learned suggestion never steals a host space, literal, direct text or deletion", () => {
+  const {InputController} = load("core/input/InputController.ts",["InputController"]);
+  for(const [command,key,value] of [[{type:"space"},"insertText"," "],[{type:"insertDirect",text:"！"},"insertText","！"],[{type:"insertLiteral",text:"。"},"insertText","。"],[{type:"backspace"},"deleteBackward",true]]){
+    let cleared=0;
+    const blank={context:{preedit:"",menu:{candidates:[]}},commit:null};
+    const e={asciiMode:false,peek:()=>({context:{preedit:"",menu:{candidates:[{text:"天气"}]}},commit:null}),clearComposition:()=>{cleared++;return blank;}};
+    const out=new InputController(e).dispatch(command,{shifted:false,capsLocked:false,lastShiftTapAt:0});
+    assert.equal(cleared,1);assert.equal(out[key],value);assert.equal(out.snapshot,blank);
+  }
+});
+
+
+test("Lite fresh sessions enable prediction once; explicit off, reorder and post survive", () => {
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{T9_SCHEMA_ID:"wanxiang_t9"});
+  for(const existing of [null,"user_predict_off","user_predict_reorder","user_predict_post"]){
+    const options=new Set(existing?[existing]:[]);const writes=[];
+    const session={getOption:k=>options.has(k),setOption:(k,v)=>{writes.push(k);if(v)options.add(k);}};
+    const e=new RimeEngine(session);e.initializeLitePrediction();e.initializeLitePrediction();
+    assert.deepEqual(writes,existing?[]:["user_predict_post"]);
+  }
 });

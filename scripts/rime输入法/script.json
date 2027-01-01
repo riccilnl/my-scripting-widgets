@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.107",
+  "version": "0.3.108",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Promote very-high-gain missing-key sentence repairs (non-segmentable typed spelling) so they are not buried under generated sentences.",
+  "description": "Recover a mistyped first word plus a later omission and surface Wanxiang Lite's local post-commit predictions.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

@@ -103,3 +103,22 @@ test("lazy prefix buckets preserve all 30,000 original correction dictionary row
   assert.equal(digest,"f43afa12de3e7c6230b3a8b4ee384182a2eb0cb417ab8d117b2d56bd6c91ac51");
   assert.equal((data.match(/^  \["[a-z]+"\] = \[\[$/gm)||[]).length,1623);
 });
+
+test("Lite prediction is idempotent, uses vendor modules, preserves explicit switches and other schemas", () => {
+  const {ensureCorrectionRegistration:f} = load("core/rime/CorrectionRuntime.ts",["ensureCorrectionRegistration"]);
+  const base="schema:\n  schema_id: wanxiang_lite\n";
+  const init=f("",base);
+  for (const v of ["lua_processor@*wanxiang.user_predict*P","lua_translator@*wanxiang.user_predict*T","lua_filter@*wanxiang.user_predict*F"])
+    assert.equal(init.text.split(v).length,2);
+  assert.match(init.text,/options: \[user_predict_post, user_predict_reorder, user_predict_off\]/);
+  assert.equal(f(init.text,base).text,init.text);
+  assert.doesNotMatch(f("").text,/user_predict/);
+  const own='patch:\n  "switches/@next": {options: [user_predict_off, user_predict_post], reset: 0}\n';
+  assert.equal(f(own,base).text.split("user_predict_off").length,2);
+  const custom='patch:\n  "switches/@next": {name: custom_flag, reset: 0}\n';
+  const combined=f(custom,base).text;
+  assert.equal(combined.match(/"switches\/@next"/g).length,1);
+  assert.ok(combined.includes("custom_flag")&&combined.includes("user_predict_post"));
+  const added=f("",base+'engine:\n  processors:\n    - lua_processor@*wanxiang.user_predict*P\n');
+  assert.ok(!added.text.includes("user_predict*P"));
+});

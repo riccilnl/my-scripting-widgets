@@ -375,6 +375,16 @@ export class RimeEngine {
     return this.t9SchemaCache;
   }
 
+  initializeLitePrediction(): void {
+    // A new librime 1.16 session can report all three flags false even
+    // when a switches/options group exists. Initialize only an undecided
+    // session; never override a saved off/reorder/post choice.
+    if (this.session.getOption("user_predict_off") ||
+        this.session.getOption("user_predict_reorder") ||
+        this.session.getOption("user_predict_post")) return;
+    this.session.setOption("user_predict_post", true);
+  }
+
   enforceWanxiangT9RuntimeContract(): void {
     if (!this.isT9BridgeTargetSchema()) return;
     this.asciiModeCache = null;

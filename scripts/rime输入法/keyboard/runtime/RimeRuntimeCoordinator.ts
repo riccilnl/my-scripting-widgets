@@ -154,6 +154,8 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
       const actual = engine.currentSchemaId ?? "unknown";
       throw new Error(`Rime 方案切换失败：期望 ${targetScheme.id}，实际 ${actual}`);
     }
+    if (chineseLayout === "qwerty" && targetScheme.id === "wanxiang_lite")
+      engine.initializeLitePrediction();
     trace?.mark("rime.schemaSelection.end");
     if (chineseLayout === "t9") {
       trace?.mark("t9.probe.begin");
