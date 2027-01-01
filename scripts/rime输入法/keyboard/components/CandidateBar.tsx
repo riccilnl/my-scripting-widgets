@@ -1,7 +1,9 @@
 import {
   Button,
   Device,
+  DragGesture,
   HStack,
+  LazyHStack,
   Image,
   ScrollView,
   ScrollViewReader,
@@ -14,6 +16,7 @@ import {
 import type { KeyboardCommand } from "../../contracts/action";
 import type { KeyboardSkin, SkinColors } from "../../contracts/skin";
 import { firstDisplayLine, type CandidateEntry } from "../../core/rime/CandidateView";
+import { createCandidateScrollPager } from "../runtime/CandidateScrollPager";
 import { createCandidateAutoScroll } from "../runtime/CandidateAutoScroll";
 import { ToolbarStrip, type ToolbarItem } from "../toolbar/ToolbarStrip";
 import { resolveKeyboardHeaderMode } from "../toolbar/headerMode";
@@ -34,6 +37,8 @@ type Props = {
   revision: number;
   allowPostCommitClose: boolean;
   onDismissSuggestions: (revision: number) => void;
+  hasMore: boolean;
+  onLoadMore: (revision: number, count: number) => void;
   onToggleExpanded: () => void;
   onDismissKeyboard: () => void;
   onCommand: (command: KeyboardCommand) => void;
@@ -57,7 +62,13 @@ export function CandidateBar(props: Props) {
   const contentWidth = Math.max(0, props.width - horizontalInset * 2);
   const hasCandidates = props.candidates.length > 0;
   const postCommitMode = props.allowPostCommitClose && !props.compositionActive && hasCandidates;
-  const visibleCandidates = postCommitMode ? props.candidates : props.candidates.slice(0, 12);
+  const visibleCandidates = props.candidates;
+  const paging = useRef<ReturnType<typeof createCandidateScrollPager> | null>(null);
+  if (!paging.current) paging.current = createCandidateScrollPager();
+  const legacyScroll = Number(String(Device.systemVersion ?? "").match(/\d+/)?.[0] ?? 0) < 18;
+  const list = { revision: props.revision, count: visibleCandidates.length,
+    hasMore: props.hasMore && !props.expanded,
+    request: () => props.onLoadMore(props.revision, visibleCandidates.length) };
   const headerMode = resolveKeyboardHeaderMode({
     ready: props.ready,
     error: props.error,
@@ -161,7 +172,13 @@ export function CandidateBar(props: Props) {
                     axes="horizontal"
                     scrollIndicator="hidden"
                     scrollDismissesKeyboard={postCommitMode ? "never" : undefined}
+                    simultaneousGesture={legacyScroll && list.hasMore ? DragGesture({minDistance: 8, coordinateSpace: "local"})
+                      .onChanged(e => { if (e.translation.width < -4) paging.current?.phase(list, "interacting"); })
+                      .onEnded(() => paging.current?.phase(list, "idle")) : undefined}
+                    onScrollGeometryChange={{ of: "geometry", onChanged: (_, g) =>
+                      paging.current?.geometry(list, g.contentOffset.x, g.containerSize.width, g.contentSize.width) }}
                     onScrollPhaseChange={(_, next) => {
+                      paging.current?.phase(list, next);
                       userScrollingRef.current = next === "tracking" || next === "interacting" || next === "decelerating";
                       if (userScrollingRef.current) {
                         scrollPolicy.invalidate();
@@ -175,9 +192,9 @@ export function CandidateBar(props: Props) {
                     background={edgeHitSurface as any}
                     contentShape="rect"
                   >
-                    <HStack
+                    <LazyHStack
                       spacing={0}
-                      frame={{ height: props.height }}
+                      frame={{ minWidth: list.hasMore ? centerWidth + 2 : undefined, height: props.height, alignment: "leading" }}
                       background={edgeHitSurface as any}
                       contentShape="rect"
                     >
@@ -194,6 +211,8 @@ export function CandidateBar(props: Props) {
                         return (
                           <Button
                             key={candidateKey}
+                            onAppear={legacyScroll && index === visibleCandidates.length-1 ? () => paging.current?.visibleTail(list,true) : undefined}
+                            onDisappear={legacyScroll && index === visibleCandidates.length-1 ? () => paging.current?.visibleTail(list,false) : undefined}
                             action={() => props.onSelect(entry.originalIndex, props.revision)}
                             buttonStyle="plain"
                             frame={{ minWidth: cellMinWidth, height: props.height }}
@@ -231,7 +250,7 @@ export function CandidateBar(props: Props) {
                           </Button>
                         );
                       })}
-                    </HStack>
+                    </LazyHStack>
                   </ScrollView>
                 );
               }}

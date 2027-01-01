@@ -2,7 +2,7 @@ import { useEffect, useState } from "scripting";
 import { CandidateBar } from "./CandidateBar";
 import type { CandidateViewStore } from "../runtime/CandidateViewStore";
 
-type Props = Omit<Parameters<typeof CandidateBar>[0], "candidates" | "highlightedIndex" | "revision" | "compositionActive"> & {
+type Props = Omit<Parameters<typeof CandidateBar>[0], "candidates" | "highlightedIndex" | "revision" | "compositionActive" | "hasMore"> & {
   store: CandidateViewStore;
 };
 
@@ -24,6 +24,7 @@ export function CandidateBarSubscriber({ store, ...props }: Props) {
       candidates={snapshot.candidates}
       highlightedIndex={snapshot.highlightedIndex}
       revision={snapshot.revision}
+      hasMore={snapshot.hasMore}
     />
   );
 }

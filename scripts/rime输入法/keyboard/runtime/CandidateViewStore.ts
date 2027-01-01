@@ -5,6 +5,8 @@ export type CandidateViewSnapshot = {
   candidates: CandidateEntry[];
   highlightedIndex: number;
   revision: number;
+  hasMore: boolean;
+  nativeCount: number;
 };
 
 export function highlightedOriginalIndex(view: CandidateViewSnapshot): number {
@@ -15,6 +17,8 @@ const EMPTY_SNAPSHOT: CandidateViewSnapshot = {
   compositionActive: false,
   candidates: [],
   highlightedIndex: 0,
+  hasMore: false,
+  nativeCount: 0,
   revision: 0
 };
 
@@ -31,6 +35,9 @@ export class CandidateViewStore {
   private current: CandidateViewSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<(snapshot: CandidateViewSnapshot) => void>();
   private disposed = false;
+  private nativeAnchor: CandidateEntry[] = [];
+  private inputKey = "";
+  private nativeHasMore = false;
   private dismissedIdleSuggestions = false;
 
   getSnapshot(): CandidateViewSnapshot {
@@ -47,31 +54,47 @@ export class CandidateViewStore {
   }
 
   publish(candidates: CandidateEntry[], highlightedIndex: number,
-    compositionActive = candidates.length > 0, freshCommit = false): boolean {
+    compositionActive = candidates.length > 0, freshCommit = false, inputKey = "", hasMore = false): boolean {
     if (this.disposed) return false;
     if (compositionActive || freshCommit) this.dismissedIdleSuggestions = false;
     else if (this.dismissedIdleSuggestions) {
       candidates = [];
       highlightedIndex = 0;
+      hasMore = false;
     }
     const previous = this.current;
-    const sameCandidates = sameDisplayedCandidates(previous.candidates, candidates);
+    const sameCandidates = sameDisplayedCandidates(this.nativeAnchor, candidates);
     const index = Math.max(0, highlightedIndex);
     // Nothing the bar displays changed: keep the snapshot and revision so
     // subscribers do not repaint and in-flight taps stay valid.
     // The same predicted words after a different commit are a new menu:
     // an older queued close/tap must not act on this later commit.
     if (!(freshCommit && !compositionActive && candidates.length > 0) &&
-        sameCandidates && index === previous.highlightedIndex &&
+        sameCandidates && inputKey === this.inputKey && hasMore === this.nativeHasMore && index === previous.highlightedIndex &&
         compositionActive === previous.compositionActive) return false;
+    this.nativeAnchor = sameCandidates ? this.nativeAnchor : candidates;
+    this.inputKey = inputKey;
+    this.nativeHasMore = hasMore;
     const snapshot = {
-      compositionActive,
-      candidates: sameCandidates ? previous.candidates : candidates,
+      compositionActive, hasMore, nativeCount: this.nativeAnchor.length,
+      candidates: this.nativeAnchor,
       highlightedIndex: index,
       revision: previous.revision + 1
     };
     this.current = snapshot;
     for (const listener of this.listeners) listener(snapshot);
+    return true;
+  }
+
+  appendPage(revision: number, count: number, batch: { items: CandidateEntry[]; hasMore: boolean }): boolean {
+    const old = this.current;
+    if (this.disposed || count <= 0 || !old.hasMore || old.revision !== revision ||
+        old.candidates.length !== count) return false;
+    const nextIndex = old.candidates[count - 1].originalIndex + 1;
+    const valid = batch.items.length > 0 && batch.items.every((item,i) => item.originalIndex === nextIndex + i);
+    this.current = { ...old, candidates: valid ? old.candidates.concat(batch.items) : old.candidates,
+      hasMore: valid && batch.hasMore };
+    for (const listener of this.listeners) listener(this.current);
     return true;
   }
 
@@ -86,5 +109,7 @@ export class CandidateViewStore {
     this.disposed = true;
     this.listeners.clear();
     this.current = EMPTY_SNAPSHOT;
+    this.nativeAnchor = [];
+    this.inputKey = "";
   }
 }

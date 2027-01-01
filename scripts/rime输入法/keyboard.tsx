@@ -551,23 +551,12 @@ function KeyboardRoot(props: {
             }
           }
         }
-        // Native predictors normally provide a single short page. If a
-        // customized schema returns additional pages, keep them accessible
-        // in the one horizontal strip rather than requiring expansion.
-        if (!t9Layout && !nextPreedit && !hostAsciiRef.current && engine &&
-            (committedText || !candidateStore.idleSuggestionsDismissed) &&
-            nextCandidates.length && context?.menu?.isLastPage === false && !context.menu.pageNo) {
-          const batch = engine.collectCandidateBatch(Number.MAX_SAFE_INTEGER);
-          const restored = currentPageEntries(engine.peek().context);
-          const firstPageMatches = (items: readonly CandidateEntry[]) =>
-            nextCandidates.every((entry, index) => entry.originalIndex === items[index]?.originalIndex &&
-              entry.candidate.text === items[index]?.candidate.text);
-          if (restored.length === nextCandidates.length && firstPageMatches(restored) && firstPageMatches(batch.items)) {
-            nextCandidates = batch.items;
-          }
-        }
+        // Keep Rime's first page on the typing path, including idle native
+        // predictions. Scrolling requests bounded batches without committing.
         candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0),
-          nextCompositionActive, !t9Layout && Boolean(committedText));
+          nextCompositionActive, !t9Layout && Boolean(committedText), nextPreedit,
+          nextCandidates.length > 0 && context?.menu?.isLastPage === false &&
+          (nextCompositionActive || (!t9Layout && !hostAsciiRef.current && !context.menu.pageNo)));
 
         if (t9Layout || t9PinyinStore.getSnapshot().compositionActive) {
           const active = Boolean(t9Active && nextPreedit);
@@ -894,9 +883,19 @@ function KeyboardRoot(props: {
     const context = engine.peek().context;
     const live = currentPageEntries(context);
     return published.highlightedIndex === Math.max(0, context?.menu?.highlightedIndex ?? 0) &&
-      live.length === published.candidates.length &&
+      live.length === published.nativeCount &&
       live.every((entry, index) => entry.originalIndex === published.candidates[index].originalIndex &&
         entry.candidate.text === published.candidates[index].candidate.text);
+  }
+
+  function loadMoreStripCandidates(revision: number, count: number) {
+    const engine = engineRef.current;
+    const view = candidateStore.getSnapshot();
+    if (!engine || candidateExpanded || !view.hasMore ||
+        view.revision !== revision || view.candidates.length !== count) return;
+    const batch = engine.collectCandidateBatch(count + 12, count);
+    if (!candidateMenuStillMatches(engine)) { publish(engine.peek()); return; }
+    candidateStore.appendPage(revision, count, batch);
   }
 
   function openExpandedCandidates() {
@@ -927,9 +926,10 @@ function KeyboardRoot(props: {
     setCandidateExpanded(openExpandedCandidates());
   }
 
-  function loadMoreExpandedCandidates() {
+  function loadMoreExpandedCandidates(revision: number, expectedCount: number) {
     const engine = engineRef.current;
-    if (!engine || !candidateExpanded || !expandedHasMore ||
+    if (!engine || !candidateExpanded || !expandedHasMore || revision !== expandedRevision ||
+        expectedCount !== expandedCandidates.length ||
         expandedRevision !== candidateStore.getSnapshot().revision) return;
     const currentCount = expandedCandidates.length;
     if (expandedLoadTriggerCountRef.current === currentCount) return;
@@ -1464,6 +1464,7 @@ function KeyboardRoot(props: {
                   width={metrics.width}
                   height={metrics.candidateHeight}
                   expanded={candidateExpanded}
+                  onLoadMore={loadMoreStripCandidates}
                   onSelect={selectCandidate}
                   allowPostCommitClose={selection.chineseLayout === "qwerty" && !asciiMode}
                   onDismissSuggestions={dismissPostCommitSuggestions}
@@ -1482,6 +1483,7 @@ function KeyboardRoot(props: {
                     width={metrics.width}
                     height={metrics.bodyHeight}
                     hasMore={expandedHasMore}
+                    revision={expandedRevision}
                     onSelect={(index) => selectCandidate(index, expandedRevision)}
                     onLoadMore={loadMoreExpandedCandidates}
                   />

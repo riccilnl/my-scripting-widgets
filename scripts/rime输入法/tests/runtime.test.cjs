@@ -535,7 +535,7 @@ test("candidate-only updates are isolated from keyboard root, preserving space s
   assert.match(subscriber, /setSnapshot\(store\.getSnapshot\(\)\)/);
   assert.match(subscriber, /return unsubscribe/);
   assert.match(subscriber, /<CandidateBar[\s\S]*?candidates=\{snapshot\.candidates\}/);
-  assert.match(bar, /props\.candidates\.slice\(0, 12\)/);
+  assert.doesNotMatch(bar, /props\.candidates\.slice\(0, 12\)/);
 
   const { spaceActionMap } = load("keyboard/actions/specialKeyActions.ts", ["spaceActionMap"]);
   const serialized = count => JSON.stringify(spaceActionMap({
@@ -640,7 +640,7 @@ test("horizontal candidate bar uses gapless full-rectangle native buttons", () =
   const bar = fs.readFileSync(path.join(root, "keyboard/components/CandidateBar.tsx"), "utf8");
   const candidateScroll = bar.slice(bar.indexOf('<ScrollView\n'), bar.indexOf('</ScrollView>') + '</ScrollView>'.length);
   assert.match(candidateScroll, /axes="horizontal"/);
-  assert.match(candidateScroll, /<HStack\s+spacing=\{0\}/);
+  assert.match(candidateScroll, /<LazyHStack\s+spacing=\{0\}/);
   assert.doesNotMatch(candidateScroll, /<HStack spacing=\{props\.skin\.visuals\.candidateItemSpacing\}/);
   assert.match(candidateScroll, /<Button[\s\S]*?action=\{\(\) => props\.onSelect\(entry\.originalIndex, props\.revision\)\}/);
   assert.match(candidateScroll, /buttonStyle="plain"/);
@@ -1784,7 +1784,7 @@ test("toolbar switch is persisted and does not change keyboard or candidate hit 
   assert.match(bar, /Rime 暂无候选词/);
   assert.match(bar, /工具栏已关闭（可在设置中开启）/);
   assert.match(bar, /<ToolbarStrip/);
-  assert.match(bar, /props\.candidates\.slice\(0, 12\)/);
+  assert.doesNotMatch(bar, /props\.candidates\.slice\(0, 12\)/);
   assert.match(rootSource, /CustomKeyboard\.setToolbarVisible\(false\)/);
   assert.doesNotMatch(rootSource, /CustomKeyboard\.setToolbarVisible\(true\)/);
 });
@@ -2724,7 +2724,7 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   const take=(from,to)=>src.slice(src.indexOf(from),src.indexOf(to,src.indexOf(from)));
   const body=take("  function publish(snapshot:","\n  function dispatch(")+
     take("  function selectCandidate(index:","\n  function selectT9Pinyin(")+
-    take("  function openExpandedCandidates()","\n  function toggleCandidateExpanded()");
+    take("  function candidateMenuStillMatches(","\n  function toggleCandidateExpanded()");
   const store=new CandidateViewStore(), blank={context:null,commit:null};
   const engine={asciiMode:false,allowsLitePostPrediction:true,hasComposition:()=>false,
     peek:()=>blank, selectCandidate:()=>assert.fail("offline index passed to native"),
@@ -2741,8 +2741,8 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
     expandedDirtyRef:{current:false},setExpandedCandidates:v=>ui.expanded=v,setExpandedRevision:v=>ui.revision=v,
     setExpandedHasMore:v=>ui.more=v,dispatchKeyboardAction:fn=>fn(),playKeyboardHaptic(){},
     feedbackRef:{current:{}},resetExpandedCandidates(){},syncAsciiMode(){} });
-  vm.runInContext(stripTypeScriptTypes(body+"\nglobalThis.api={publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions}",{mode:"transform"}),scope);
-  const {publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions}=scope.api;
+  vm.runInContext(stripTypeScriptTypes(body+"\nglobalThis.api={publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions,loadMoreStripCandidates}",{mode:"transform"}),scope);
+  const {publish,selectCandidate,openExpandedCandidates,dismissPostCommitSuggestions,loadMoreStripCandidates}=scope.api;
   const items=()=>Array.from(store.getSnapshot().candidates,x=>x.candidate.text);
   publish({context:null,commit:"今天天气"});
   assert.equal(text,"今天天气");
@@ -2805,8 +2805,10 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   for(const menu of [{...panel.menu,isLastPage:false},{...panel.menu,pageNo:1}]) {
     const ctx={preedit:"",menu};
     engine.peek=()=>({context:ctx,commit:null});
-    engine.collectCandidateBatch=()=>({items:[...currentPageEntries(ctx),later],hasMore:false});
+    engine.collectCandidateBatch=(limit,skip)=>({items:[{...later,originalIndex:skip}],hasMore:false});
     publish({commit:"天气",context:ctx});
+    assert.deepEqual(items(),["预报","我的原生续词"],"multi-page native predictions do not run eager scans");
+    loadMoreStripCandidates(store.getSnapshot().revision,items().length);
     assert.deepEqual(items(),menu.isLastPage===false?["预报","我的原生续词","第三页也能滚到"]:["预报","我的原生续词"]);
   }
   // Through the real pager, cross eighteen native predictions (greater than
@@ -2816,8 +2818,11 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
     KEY_ESCAPE:0xff1b,T9_SCHEMA_ID:"wanxiang_t9"}).RimeEngine;
   const pagedFixture=createPagedRimeSession(18,5,0,2);
   const pager=new Pager(pagedFixture.session);
-  engine.peek=()=>pager.peek();engine.collectCandidateBatch=limit=>pager.collectCandidateBatch(limit);
+  engine.peek=()=>pager.peek();engine.collectCandidateBatch=(limit,skip)=>pager.collectCandidateBatch(limit,skip);
   publish({commit:"天气",context:pager.peek().context});
+  assert.equal(items().length,5); assert.equal(pagedFixture.counts.pageDown,0);
+  loadMoreStripCandidates(store.getSnapshot().revision,5);
+  assert.equal(items().length,17); loadMoreStripCandidates(store.getSnapshot().revision,17);
   assert.deepEqual(items(),Array.from({length:18},(_,i)=>"第"+i));
   assert.deepEqual(pagedFixture.state(),{page:0,highlight:2});
   assert.equal(store.getSnapshot().highlightedIndex,2);
@@ -3471,8 +3476,8 @@ test("26-key idle suggestions use one horizontal strip with fixed X, not the exp
     return {icon:out[0],count:out[1],action:calls[0]};
   };
   assert.deepEqual(run(true,false,18),{icon:"xmark.circle",count:18,action:"close:42"});
-  assert.deepEqual(run(true,true,18),{icon:"chevron.down.circle",count:12,action:"expand"});
-  assert.deepEqual(run(false,false,18),{icon:"chevron.down.circle",count:12,action:"expand"});
+  assert.deepEqual(run(true,true,18),{icon:"chevron.down.circle",count:18,action:"expand"});
+  assert.deepEqual(run(false,false,18),{icon:"chevron.down.circle",count:18,action:"expand"});
   assert.equal(run(true,false,0).action,"keyboard");
   const strip=bar.slice(bar.indexOf("<ScrollView\n"),bar.indexOf("</ScrollView>"));
   assert.match(strip,/axes="horizontal"/);
@@ -3728,4 +3733,51 @@ test("saving a migrated preference writes only canonical total height, then new 
   assert.ok(api.writeKeyboardSettings({...api.readKeyboardSettings(),layoutPreferences:{keyboardTotalHeightOverride:240}}));
   assert.deepEqual(saved.layoutPreferences,{keyboardTotalHeightOverride:240});
   assert.equal(api.readKeyboardSettings().layoutPreferences.keyboardTotalHeightOverride,240);
+});
+
+test("candidate scrolling loads the next batch only on user demand, once per count", () => {
+  const { createCandidateScrollPager } = load("keyboard/runtime/CandidateScrollPager.ts", ["createCandidateScrollPager"]);
+  const pager = createCandidateScrollPager(), calls=[];
+  const list=(r,n,more=true)=>({revision:r,count:n,hasMore:more,request:()=>calls.push([r,n])});
+  const a=list(1,6), b=list(1,18), c=list(2,6);
+  pager.geometry(a,0,340,342); pager.phase(a,"animating"); pager.geometry(a,2,340,342);
+  assert.deepEqual(calls,[],"initial render and programmatic focus must not fetch");
+  pager.phase(a,"interacting"); pager.geometry(a,2,340,342); pager.geometry(a,1,340,342);
+  assert.deepEqual(calls,[[1,6]],"six short entries fit; a swipe must still cross to page two");
+  pager.geometry(b,2,340,342); assert.equal(calls.length,1,"stale pre-layout geometry cannot drain pages");
+  pager.geometry(b,120,340,750); pager.geometry(b,395,340,750);
+  assert.deepEqual(calls,[[1,6],[1,18]],"more pages during the same uninterrupted drag");
+  pager.geometry(c,3,340,342); pager.phase(c,"idle"); pager.geometry(c,2,340,342);
+  assert.equal(calls.length,2,"new composition invalidates old drag");
+  pager.phase({...c,hasMore:false},"interacting"); pager.geometry({...c,hasMore:false},2,340,342);
+  assert.equal(calls.length,2,"terminal page does not fetch");
+  const legacy=createCandidateScrollPager(); legacy.visibleTail(a,true);
+  assert.equal(calls.length,2,"lazy appearance alone cannot fetch on older hosts");
+  legacy.phase(a,"interacting"); legacy.visibleTail(a,true); legacy.visibleTail(b,true);
+  assert.deepEqual(calls.slice(2),[[1,6],[1,18]]);
+});
+test("ordinary candidate store appends real absolute indices without changing tap generation or keyboard text",()=>{
+  const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
+  const {RimeEngine}=load("core/rime/RimeEngine.ts",["RimeEngine"],{KEY_PAGE_DOWN:0xff56,KEY_PAGE_UP:0xff55,KEY_UP:0xff52,KEY_DOWN:0xff54,T9_SCHEMA_ID:"wanxiang_t9"});
+  const {currentPageEntries}=load("core/rime/CandidateView.ts",["currentPageEntries"]);
+  const fixture=createPagedRimeSession(43,6,0,2), engine=new RimeEngine(fixture.session), store=new CandidateViewStore();
+  const base=currentPageEntries(fixture.session.context);
+  store.publish(base,2,true,false,"ni",true);
+  const rev=store.getSnapshot().revision;
+  assert.equal(fixture.counts.pageDown,0);
+  for(const [skip,expected] of [[6,18],[18,30],[30,42],[42,43]]){
+    const batch=engine.collectCandidateBatch(skip+12,skip);
+    assert.equal(store.appendPage(rev,skip,batch),true);
+    assert.equal(store.getSnapshot().candidates.length,expected);
+    assert.deepEqual(fixture.state(),{page:0,highlight:2});
+  }
+  assert.equal(store.getSnapshot().hasMore,false);
+  assert.equal(store.getSnapshot().revision,rev);
+  assert.deepEqual(Array.from(store.getSnapshot().candidates,c=>c.originalIndex),Array.from({length:43},(_,i)=>i));
+  const selected=[]; fixture.session.selectCandidate=i=>(selected.push(i),true); engine.selectCandidate(store.getSnapshot().candidates[22].originalIndex);
+  assert.deepEqual(selected,[22]);
+  assert.equal(store.publish(base,2,true,false,"ni",true),false,"same native anchor does not snap strip back");
+  store.publish(base,2,true,false,"nin",true);
+  assert.equal(store.getSnapshot().candidates.length,6);
+  assert.equal(store.appendPage(rev,6,{items:[],hasMore:false}),false,"old composition ignored even with same first page");
 });
