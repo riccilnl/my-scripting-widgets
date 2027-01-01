@@ -2,6 +2,12 @@ import type { KeyboardCommand, KeyGesture } from "./action";
 import { resolveFunctionInstruction } from "./functionCommands";
 import type { KeyFacePreferences } from "./keyface";
 import {
+  DEFAULT_KEYBOARD_LAYOUT,
+  FIXED_TOP_SURFACE_HEIGHT,
+  KEYBOARD_CHROME_HEIGHT,
+  QWERTY_BODY_HEIGHT_DEFAULT,
+  KEYBOARD_TOTAL_HEIGHT_MIN,
+  KEYBOARD_TOTAL_HEIGHT_MAX,
   KEYBOARD_BODY_HEIGHT_MAX,
   KEYBOARD_BODY_HEIGHT_MIN,
   TOP_SURFACE_HEIGHT_MAX,
@@ -281,21 +287,22 @@ function normalizeOptionalHeight(value: unknown, min: number, max: number): numb
     : undefined;
 }
 
-function normalizeLayoutPreferences(value: any): KeyboardLayoutPreferences {
-  const keyboardBodyHeightOverride = normalizeOptionalHeight(
-    value?.keyboardBodyHeightOverride,
-    KEYBOARD_BODY_HEIGHT_MIN,
-    KEYBOARD_BODY_HEIGHT_MAX
-  );
-  const topSurfaceHeightOverride = normalizeOptionalHeight(
-    value?.topSurfaceHeightOverride,
-    TOP_SURFACE_HEIGHT_MIN,
-    TOP_SURFACE_HEIGHT_MAX
-  );
-  return {
-    ...(keyboardBodyHeightOverride == null ? {} : { keyboardBodyHeightOverride }),
-    ...(topSurfaceHeightOverride == null ? {} : { topSurfaceHeightOverride })
-  };
+export function normalizeKeyboardLayoutPreferencesValue(value: any, layout: ChineseLayoutId): KeyboardLayoutPreferences {
+  const total = normalizeOptionalHeight(value?.keyboardTotalHeightOverride,
+    KEYBOARD_TOTAL_HEIGHT_MIN, KEYBOARD_TOTAL_HEIGHT_MAX);
+  if (total != null) return { keyboardTotalHeightOverride: total };
+
+  // Migrate only settings that actually existed. Returning the canonical
+  // field alone makes normalization and later saves idempotent; never turn
+  // the previous implicit defaults into a custom height on upgrade.
+  const body = normalizeOptionalHeight(value?.keyboardBodyHeightOverride,
+    KEYBOARD_BODY_HEIGHT_MIN, KEYBOARD_BODY_HEIGHT_MAX);
+  const top = normalizeOptionalHeight(value?.topSurfaceHeightOverride,
+    TOP_SURFACE_HEIGHT_MIN, TOP_SURFACE_HEIGHT_MAX);
+  if (body == null && top == null) return {};
+  const defaultBody = layout === "qwerty" ? QWERTY_BODY_HEIGHT_DEFAULT : DEFAULT_KEYBOARD_LAYOUT.keyboardBodyHeight;
+  return { keyboardTotalHeightOverride:
+    (body ?? defaultBody) + (top ?? FIXED_TOP_SURFACE_HEIGHT) + KEYBOARD_CHROME_HEIGHT };
 }
 
 function normalizeFeedbackPreferences(value: any): FeedbackPreferences {
@@ -338,7 +345,7 @@ export function normalizeKeyboardSettingsValue(value: any): KeyboardSettingsValu
     chineseLayout: normalizeChineseLayout(value.chineseLayout),
     schemes: normalizeSchemes(value.schemes),
     keyFacePreferences: normalizeKeyFacePreferences(value.keyFacePreferences),
-    layoutPreferences: normalizeLayoutPreferences(value.layoutPreferences),
+    layoutPreferences: normalizeKeyboardLayoutPreferencesValue(value.layoutPreferences, normalizeChineseLayout(value.chineseLayout)),
     feedbackPreferences: normalizeFeedbackPreferences(value.feedbackPreferences),
     actionPreferences: normalizeKeyActionPreferencesValue(value.actionPreferences),
     toolbarPreferences: normalizeToolbarPreferencesValue(value.toolbarPreferences),

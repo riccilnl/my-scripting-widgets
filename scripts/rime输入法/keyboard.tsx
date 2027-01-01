@@ -26,7 +26,7 @@ import { projectRecentSymbols, rememberRecentSymbol } from "./keyboard/symbols/r
 import { resolveSkin } from "./skin/registry";
 import { resolveEffectiveColorScheme } from "./skin/appearance";
 import {
-  resolveKeyboardLayout,
+  resolveKeyboardSurfaceLayouts,
   keyboardLayoutForSurface,
   KEYBOARD_METRICS,
   fitKeyboardLayoutToViewport,
@@ -248,7 +248,10 @@ function KeyboardRoot(props: {
   const lastShiftTapRef = useRef(0);
   const [surfaceLayer, setSurfaceLayer] = useState<SurfaceLayerId>(hostKind === "numeric" ? "numeric" : "main");
   const effectiveLayout = asciiMode ? "qwerty" : selection.chineseLayout;
-  const surfaceLayout = keyboardLayoutForSurface(props.layouts, effectiveLayout, surfaceLayer);
+  const [layouts, setLayouts] = useState(props.layouts);
+  const geometryRevisionRef = useRef(initialSettings.geometryRevision);
+  const heightOverrideRef = useRef(initialSettings.layoutPreferences.keyboardTotalHeightOverride);
+  const surfaceLayout = keyboardLayoutForSurface(layouts, effectiveLayout, surfaceLayer);
   const requestedHeightRef = useRef(props.initialRequestedHeight);
   useEffect(() => {
     // Layout/mode changes only, never per character/candidate or scroll.
@@ -294,6 +297,14 @@ function KeyboardRoot(props: {
       const snapshot = readKeyboardSettingsSnapshot();
       if (!snapshot) return null;
       const { chineseLayout, schemes, feedbackPreferences } = snapshot.settings;
+      if (snapshot.geometryRevision > geometryRevisionRef.current) {
+        geometryRevisionRef.current = snapshot.geometryRevision;
+        const next = snapshot.settings.layoutPreferences.keyboardTotalHeightOverride;
+        if (heightOverrideRef.current !== next) {
+          heightOverrideRef.current = next;
+          setLayouts(resolveKeyboardSurfaceLayouts(snapshot.settings.layoutPreferences, skin.layoutDefaults));
+        }
+      }
       if (snapshot.actionRevision > catalogRevisionRef.current) {
         catalogRevisionRef.current = snapshot.actionRevision;
         const custom = snapshot.settings.t9CustomKeyPreferences;
@@ -1502,10 +1513,7 @@ function main() {
     startupTrace?.mark("ui.settings.end");
     const skin = resolveSkin(initialSettings.skinId);
     const initialHostTraits = projectHostTraits(CustomKeyboard.traits);
-    const layouts = {
-      standard: resolveKeyboardLayout(initialSettings.layoutPreferences, skin.layoutDefaults),
-      qwerty: resolveKeyboardLayout(initialSettings.layoutPreferences, skin.layoutDefaults, true)
-    };
+    const layouts = resolveKeyboardSurfaceLayouts(initialSettings.layoutPreferences, skin.layoutDefaults);
     const layout = keyboardLayoutForSurface(layouts,
       initialHostTraits.kind === "ascii" ? "qwerty" : initialSettings.chineseLayout,
       initialHostTraits.kind === "numeric" ? "numeric" : "main");

@@ -1,17 +1,12 @@
 import { HStack, List, NavigationLink, Section, Slider, Text, TextField, Toggle, useState, VStack } from "scripting";
-import {
-  KEYBOARD_BODY_HEIGHT_MAX,
-  QWERTY_BODY_HEIGHT_DEFAULT,
-  KEYBOARD_BODY_HEIGHT_MIN,
-  TOP_SURFACE_HEIGHT_MAX,
-  TOP_SURFACE_HEIGHT_MIN
-} from "../../contracts/layout";
+import { KEYBOARD_TOTAL_HEIGHT_MAX, KEYBOARD_TOTAL_HEIGHT_MIN } from "../../contracts/layout";
 import {
   readKeyboardSettings,
   writeKeyboardSettings,
   type KeyboardSettings
 } from "../../settings/keyboardSettings";
 import { resolveSkin } from "../../skin/registry";
+import { resolveKeyboardLayout } from "../../layout/metrics";
 import { KeyActionSettingsPage } from "./KeyActionSettingsPage";
 import { ToolbarSettingsPage } from "./ToolbarSettingsPage";
 
@@ -24,15 +19,13 @@ export function KeyboardSettingsPage() {
   const [spaceLabel, setSpaceLabel] = useState(initial.keyFacePreferences.spaceLabel);
   const [hapticsEnabled, setHapticsEnabled] = useState(initial.feedbackPreferences.hapticsEnabled);
   const [keyPopupEnabled, setKeyPopupEnabled] = useState(initial.feedbackPreferences.keyPopupEnabled);
-  const [customKeyboardHeight, setCustomKeyboardHeight] = useState(initial.layoutPreferences.keyboardBodyHeightOverride != null);
+  const [customKeyboardHeight, setCustomKeyboardHeight] = useState(initial.layoutPreferences.keyboardTotalHeightOverride != null);
   const [keyboardHeight, setKeyboardHeight] = useState(
-    initial.layoutPreferences.keyboardBodyHeightOverride ??
-      (initial.chineseLayout === "qwerty" ? QWERTY_BODY_HEIGHT_DEFAULT : skin.layoutDefaults.keyboardBodyHeight)
+    resolveKeyboardLayout(initial.layoutPreferences, skin.layoutDefaults, initial.chineseLayout === "qwerty").requestedHeight
   );
-  const [customToolbarHeight, setCustomToolbarHeight] = useState(initial.layoutPreferences.topSurfaceHeightOverride != null);
-  const [toolbarHeight, setToolbarHeight] = useState(
-    initial.layoutPreferences.topSurfaceHeightOverride ?? skin.layoutDefaults.topSurfaceHeight
-  );
+  const layoutPreview = resolveKeyboardLayout(
+    customKeyboardHeight ? { keyboardTotalHeightOverride: keyboardHeight } : {},
+    skin.layoutDefaults, initial.chineseLayout === "qwerty");
 
   function persistKeyboardPatch(patch: Partial<KeyboardSettings>): boolean {
     const current = readKeyboardSettings();
@@ -80,8 +73,8 @@ export function KeyboardSettingsPage() {
   function changeCustomKeyboardHeight(value: boolean) {
     const current = readKeyboardSettings();
     const layoutPreferences = { ...current.layoutPreferences };
-    if (value) layoutPreferences.keyboardBodyHeightOverride = keyboardHeight;
-    else delete layoutPreferences.keyboardBodyHeightOverride;
+    if (value) layoutPreferences.keyboardTotalHeightOverride = keyboardHeight;
+    else delete layoutPreferences.keyboardTotalHeightOverride;
     if (!persistKeyboardPatch({ layoutPreferences })) return;
     setCustomKeyboardHeight(value);
   }
@@ -89,26 +82,9 @@ export function KeyboardSettingsPage() {
   function changeKeyboardHeight(value: number) {
     const next = Math.round(value);
     const current = readKeyboardSettings();
-    const layoutPreferences = { ...current.layoutPreferences, keyboardBodyHeightOverride: next };
+    const layoutPreferences = { ...current.layoutPreferences, keyboardTotalHeightOverride: next };
     if (!persistKeyboardPatch({ layoutPreferences })) return;
     setKeyboardHeight(next);
-  }
-
-  function changeCustomToolbarHeight(value: boolean) {
-    const current = readKeyboardSettings();
-    const layoutPreferences = { ...current.layoutPreferences };
-    if (value) layoutPreferences.topSurfaceHeightOverride = toolbarHeight;
-    else delete layoutPreferences.topSurfaceHeightOverride;
-    if (!persistKeyboardPatch({ layoutPreferences })) return;
-    setCustomToolbarHeight(value);
-  }
-
-  function changeToolbarHeight(value: number) {
-    const next = Math.round(value);
-    const current = readKeyboardSettings();
-    const layoutPreferences = { ...current.layoutPreferences, topSurfaceHeightOverride: next };
-    if (!persistKeyboardPatch({ layoutPreferences })) return;
-    setToolbarHeight(next);
   }
 
   function HeightSlider(props: {
@@ -173,40 +149,41 @@ export function KeyboardSettingsPage() {
 
       <Section
         header={<Text>布局尺寸</Text>}
-        footer={<Text>未自定义时26键按键区默认240pt，九键跟随皮肤。自定义高度优先，且只调整按键区；工具栏与候选栏共用同一顶部高度，重新唤起键盘后生效。</Text>}
+        footer={<Text>键盘总高度包括按键区、候选栏／工具栏（56pt）和边距（12pt）。系统空间不足时会自动适配。</Text>}
       >
         <Toggle
-          title="自定义键盘高度"
+          title="自定义键盘总高度"
           value={customKeyboardHeight}
           onChanged={changeCustomKeyboardHeight}
         />
         {customKeyboardHeight
           ? (
             <HeightSlider
-              title="键盘高度"
+              title="键盘总高度"
               value={keyboardHeight}
-              min={KEYBOARD_BODY_HEIGHT_MIN}
-              max={KEYBOARD_BODY_HEIGHT_MAX}
+              min={KEYBOARD_TOTAL_HEIGHT_MIN}
+              max={KEYBOARD_TOTAL_HEIGHT_MAX}
               onChanged={changeKeyboardHeight}
             />
           )
-          : null}
-        <Toggle
-          title="自定义工具栏高度"
-          value={customToolbarHeight}
-          onChanged={changeCustomToolbarHeight}
-        />
-        {customToolbarHeight
-          ? (
-            <HeightSlider
-              title="工具栏高度"
-              value={toolbarHeight}
-              min={TOP_SURFACE_HEIGHT_MIN}
-              max={TOP_SURFACE_HEIGHT_MAX}
-              onChanged={changeToolbarHeight}
-            />
-          )
-          : null}
+          : (
+            <HStack>
+              <Text>默认总高度</Text>
+              <Text
+                font="subheadline"
+                foregroundStyle="secondaryLabel"
+                frame={{ maxWidth: "infinity" as any, alignment: "trailing" as any }}
+              >{`${layoutPreview.requestedHeight} pt`}</Text>
+            </HStack>
+          )}
+        <HStack>
+          <Text>其中按键区</Text>
+          <Text
+            font="subheadline"
+            foregroundStyle="secondaryLabel"
+            frame={{ maxWidth: "infinity" as any, alignment: "trailing" as any }}
+          >{`${layoutPreview.keyboardBodyHeight} pt`}</Text>
+        </HStack>
       </Section>
 
       <Section

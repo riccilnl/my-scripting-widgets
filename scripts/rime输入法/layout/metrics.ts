@@ -1,9 +1,12 @@
 import {
   DEFAULT_KEYBOARD_LAYOUT,
   QWERTY_BODY_HEIGHT_DEFAULT,
+  FIXED_TOP_SURFACE_HEIGHT,
+  KEYBOARD_CHROME_HEIGHT,
+  KEYBOARD_TOTAL_HEIGHT_MIN,
+  KEYBOARD_TOTAL_HEIGHT_MAX,
   KEYBOARD_BODY_HEIGHT_MAX,
   KEYBOARD_BODY_HEIGHT_MIN,
-  TOP_SURFACE_HEIGHT_MAX,
   TOP_SURFACE_HEIGHT_MIN,
   type KeyboardLayoutDefaults,
   type KeyboardLayoutPreferences
@@ -107,29 +110,25 @@ export function resolveKeyboardLayout(
     KEYBOARD_BODY_HEIGHT_MIN,
     KEYBOARD_BODY_HEIGHT_MAX
   );
-  const defaultTopHeight = clamp(
-    finiteOr(skinDefaults.topSurfaceHeight, DEFAULT_KEYBOARD_LAYOUT.topSurfaceHeight),
-    TOP_SURFACE_HEIGHT_MIN,
-    TOP_SURFACE_HEIGHT_MAX
-  );
-  const keyboardBodyHeight = clamp(
-    finiteOr(preferences.keyboardBodyHeightOverride, defaultBodyHeight),
-    KEYBOARD_BODY_HEIGHT_MIN,
-    KEYBOARD_BODY_HEIGHT_MAX
-  );
-  const topSurfaceHeight = clamp(
-    finiteOr(preferences.topSurfaceHeightOverride, defaultTopHeight),
-    TOP_SURFACE_HEIGHT_MIN,
-    TOP_SURFACE_HEIGHT_MAX
+  const requestedHeight = clamp(
+    finiteOr(preferences.keyboardTotalHeightOverride, defaultBodyHeight + FIXED_TOP_SURFACE_HEIGHT + KEYBOARD_CHROME_HEIGHT),
+    KEYBOARD_TOTAL_HEIGHT_MIN,
+    KEYBOARD_TOTAL_HEIGHT_MAX
   );
   return {
     ...(qwerty ? { qwerty: true as const } : {}),
-    keyboardBodyHeight,
-    topSurfaceHeight,
-    requestedHeight:
-      keyboardBodyHeight + topSurfaceHeight +
-      KEYBOARD_METRICS.rowSpacing + KEYBOARD_METRICS.bottomPadding
+    keyboardBodyHeight: requestedHeight - FIXED_TOP_SURFACE_HEIGHT - KEYBOARD_CHROME_HEIGHT,
+    topSurfaceHeight: FIXED_TOP_SURFACE_HEIGHT,
+    requestedHeight
   };
+}
+
+export function resolveKeyboardSurfaceLayouts(
+  preferences: KeyboardLayoutPreferences,
+  skinDefaults: KeyboardLayoutDefaults
+): KeyboardSurfaceLayouts {
+  return { standard: resolveKeyboardLayout(preferences, skinDefaults),
+    qwerty: resolveKeyboardLayout(preferences, skinDefaults, true) };
 }
 
 /**
@@ -175,7 +174,7 @@ export function resolveKeyboardMetrics(
   const keyHeight = clamp(
     (layout.keyboardBodyHeight - rowSpacing * 3) / 4,
     MIN_KEY_HEIGHT,
-    66
+    68
   );
   const candidateHeight = layout.topSurfaceHeight;
 

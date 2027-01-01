@@ -1966,7 +1966,8 @@ function layoutStorageFixture() {
   ], {
     defaultKeyboardSettingsValue: () => ({ chineseLayout: "t9", schemes: { t9: "wanxiang_t9", qwerty: "" } }),
     normalizeKeyboardSettingsValue: x => JSON.parse(JSON.stringify(x)),
-    ...load("contracts/preferences.ts",["normalizeKeyActionPreferencesValue","normalizeT9CustomKeyPreferencesValue"]),
+    ...load("contracts/preferences.ts",["normalizeKeyActionPreferencesValue","normalizeT9CustomKeyPreferencesValue","normalizeKeyboardLayoutPreferencesValue"],
+      load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"])),
     Storage: {
       get: (_, opts) => opts?.shared ? stored : null,
       set: (_, value, opts) => {
@@ -2438,7 +2439,7 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
     const mainEnd=source.indexOf('    startupTrace?.mark("ui.layoutReady");',mainStart);
     assert.ok(layoutStart>=0&&layoutEnd>layoutStart&&mainStart>=0&&mainEnd>mainStart);
     fs.writeFileSync(geometry,[
-      `import {keyboardLayoutForSurface,resolveKeyboardLayout,type KeyboardSurfaceLayouts} from ${mod("layout/metrics")};`,
+      `import {keyboardLayoutForSurface,resolveKeyboardLayout,resolveKeyboardSurfaceLayouts,type KeyboardSurfaceLayouts} from ${mod("layout/metrics")};`,
       `import {projectHostTraits} from ${mod("keyboard/runtime/HostInputTraits")};`,
       `import type {SurfaceLayerId} from ${mod("contracts/action")};`,
       `import type {ChineseLayoutId,KeyboardRuntimeSettings} from ${mod("contracts/preferences")};`,
@@ -2447,7 +2448,12 @@ test("real TypeScript checks the production mixed sync/async command batch", () 
       "declare function useRef<T>(value:T):{current:T};declare function useEffect(effect:()=>void,deps:readonly unknown[]):void;",
       "declare const CustomKeyboard:{traits:{keyboardType?:unknown;returnKeyType?:unknown},requestHeight:(height:number)=>void};",
       "declare const initialSettings:KeyboardRuntimeSettings, skin:KeyboardSkin;",
-      source.slice(layoutStart,layoutEnd),source.slice(mainStart,mainEnd)
+      "function renderGeometry(){ const layouts=props.layouts;"+source.slice(layoutStart,layoutEnd)+"}",
+      "function initialGeometry(){"+source.slice(mainStart,mainEnd)+"}",
+      "declare const customKeyboardHeight:boolean,keyboardHeight:number,customToolbarHeight:boolean,toolbarHeight:number;",
+      "declare const initial:{chineseLayout:ChineseLayoutId};",
+      (()=>{const page=fs.readFileSync(path.join(root,"ui/settings/KeyboardSettingsPage.tsx"),"utf8");
+        return page.slice(page.indexOf("  const layoutPreview = resolveKeyboardLayout("),page.indexOf("  function persistKeyboardPatch("));})()
     ].join("\n"));
     const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture, early, binding, geometry, path.join(root,"layout/hitGeometry.ts")];
     let result = spawnSync("tsc", flags, {encoding:"utf8"});
@@ -3181,7 +3187,7 @@ test("QWERTY gap owns the selected letter gestures until its physical touch ends
   const {resolveKeyboardMetrics}=load("layout/metrics.ts",["resolveKeyboardMetrics"]);
   const {qwertyGapNeighbor}=load("layout/hitGeometry.ts",["qwertyGapNeighbor"]);
   const rule={min:25,max:60,fraction:.15};
-  const m=resolveKeyboardMetrics(430,{keyboardBodyHeight:240,topSurfaceHeight:56,qwerty:true},{t9LeftColumn:rule,t9RightColumn:rule,numericLeftColumn:rule,numericRightColumn:rule});
+  const m=resolveKeyboardMetrics(430,{keyboardBodyHeight:172,topSurfaceHeight:56,qwerty:true},{t9LeftColumn:rule,t9RightColumn:rule,numericLeftColumn:rule,numericRightColumn:rule});
   const letters=["qwertyuiop","asdfghjkl","zxcvbnm"];
   const support=source.match(/supportsSwipe: (.*)\n/)[1];
   const makeLetter=(k,overrides={})=>({semantic:{kind:"letter",text:k},actions:resolvedKeyActionMap({type:"character",text:k},{qwerty:{["letter-"+k]:overrides}},"qwerty","letter-"+k)});
@@ -3336,7 +3342,7 @@ test("saved clipboard bindings survive stale extension Storage and a reused keyb
   const readBody=code.slice(code.indexOf("      const snapshot = readKeyboardSettingsSnapshot();"),code.indexOf("    }, () => compositionActiveRef"));
   let result;
   const scope=vm.createContext({ readKeyboardSettingsSnapshot:()=>({...snap,settings:{...snap.settings,t9CustomKeyPreferences:{label:"清",action:"{cut}",mode:"auto"},feedbackPreferences:{keyPopupEnabled:true,hapticsEnabled:true}}}),
-    feedbackRef:{current:{revision:0,keyPopupEnabled:true}},catalogRevisionRef:{current:0},
+    feedbackRef:{current:{revision:0,keyPopupEnabled:true}},catalogRevisionRef:{current:0},geometryRevisionRef:{current:snap.geometryRevision??0},
     setKeyCatalog:catalog=>{result=catalog},setKeyPopupEnabled(){},
     createKeyboardKeyCatalog:actions=>actions,resolveT9CustomKeyCommandValue:()=>({type:"cut"}) });
   vm.runInContext(stripTypeScriptTypes("(()=>{"+readBody+"})()",{mode:"transform"}),scope);
@@ -3485,7 +3491,7 @@ test("26-key idle suggestions use one horizontal strip with fixed X, not the exp
 });
 
 test("QWERTY-only spacious geometry matches the measured default while preserving explicit heights and legacy layers",()=>{
-  const layoutContract=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX"]);
+  const layoutContract=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
   const {resolveKeyboardLayout,resolveKeyboardMetrics,fitKeyboardLayoutToViewport}=load("layout/metrics.ts",
     ["resolveKeyboardLayout","resolveKeyboardMetrics","fitKeyboardLayoutToViewport"],{...layoutContract,QWERTY_BODY_HEIGHT_DEFAULT:240});
   const rule={min:25,max:70,fraction:.17};
@@ -3497,10 +3503,11 @@ test("QWERTY-only spacious geometry matches the measured default while preservin
   const m=resolveKeyboardMetrics(440,compact,geometry),old=resolveKeyboardMetrics(440,standard,geometry);
   assert.deepEqual([m.keyHeight,m.keySpacing,m.rowSpacing,m.candidateHeight,m.letterWidth],[51,6,12,56,37.8]);
   assert.deepEqual([old.keyHeight,old.keySpacing,old.rowSpacing,old.candidateHeight,old.letterWidth],[60,5,6,56,38.7]);
-  for(const h of [240,258,282])for(const qwerty of [false,true]){
-    const saved=resolveKeyboardLayout({keyboardBodyHeightOverride:h,topSurfaceHeightOverride:48},layoutContract.DEFAULT_KEYBOARD_LAYOUT,qwerty);
-    assert.equal(saved.keyboardBodyHeight,h,"explicit 258 is not a migration marker");
-    assert.equal(saved.topSurfaceHeight,48);
+  for(const h of [240,308,326,358])for(const qwerty of [false,true]){
+    const saved=resolveKeyboardLayout({keyboardTotalHeightOverride:h},layoutContract.DEFAULT_KEYBOARD_LAYOUT,qwerty);
+    assert.equal(saved.requestedHeight,h);
+    assert.equal(saved.keyboardBodyHeight,h-68);
+    assert.equal(saved.topSurfaceHeight,56);
   }
   for(const height of [180,190,200,232,258,280,308,326,400]){
     const fitted=fitKeyboardLayoutToViewport(compact,height);
@@ -3512,7 +3519,7 @@ test("QWERTY-only spacious geometry matches the measured default while preservin
 });
 
 test("new 26-key frames tile every available row in every skin, never retarget a painted key",()=>{
-  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX"]);
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
   const {resolveKeyboardLayout,resolveKeyboardMetrics,fitKeyboardLayoutToViewport,keyboardLayoutForSurface}=
     load("layout/metrics.ts",["resolveKeyboardLayout","resolveKeyboardMetrics","fitKeyboardLayoutToViewport","keyboardLayoutForSurface"],lc);
   const g=load("layout/hitGeometry.ts",["horizontalHitFrame","verticalHitFrame","qwertyHitFrame","qwertyGapNeighbor"]);
@@ -3531,8 +3538,8 @@ test("new 26-key frames tile every available row in every skin, never retarget a
     }
     for(const w of [240,248,320,375,390,402,414,430,440,768,932])
       for(const viewport of [180,190,200,240,280,308,330,400])
-      for(const h of [undefined,240,258,282]){
-        const base=resolveKeyboardLayout(h===undefined?{}:{keyboardBodyHeightOverride:h},skin.layoutDefaults,true);
+      for(const h of [undefined,240,308,326,358]){
+        const base=resolveKeyboardLayout(h===undefined?{}:{keyboardTotalHeightOverride:h},skin.layoutDefaults,true);
         const actual=fitKeyboardLayoutToViewport(base,viewport);
         const m=resolveKeyboardMetrics(w,actual,skin.geometry);
         const rows=[keys[0].map(()=>m.letterWidth),keys[1].map(()=>m.secondRowLetterWidth),
@@ -3567,9 +3574,9 @@ test("new 26-key frames tile every available row in every skin, never retarget a
         near(top,m.bodyHeight,"rows cover entire height");cases++;
       }
   }
-  assert.equal(cases,1408);
+  assert.equal(cases,1760);
   const source=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
-  assert.match(source,/const surfaceLayout = keyboardLayoutForSurface\(props\.layouts, effectiveLayout, surfaceLayer\)/);
+  assert.match(source,/const surfaceLayout = keyboardLayoutForSurface\(layouts, effectiveLayout, surfaceLayer\)/);
   assert.match(source,/fitKeyboardLayoutToViewport\(surfaceLayout, measuredHeight\)/);
   assert.match(source,/<VStack spacing=\{KEYBOARD_METRICS\.rowSpacing\}/);
   assert.match(source,/qwertyGapNeighbor\(metrics,/);
@@ -3577,18 +3584,148 @@ test("new 26-key frames tile every available row in every skin, never retarget a
   assert.match(source,/\[surfaceLayout\.requestedHeight\]\);/);
 });
 
-test("no implicit 258pt override exists in persisted settings: explicit user height remains authoritative",()=>{
-  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX"]);
+test("legacy body and toolbar height migration preserves explicit total and is idempotent",()=>{
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
   const sk=load("contracts/skin.ts",["DEFAULT_SKIN_ID","normalizeSkinId"]);
   const prefs=load("contracts/preferences.ts",["defaultKeyboardSettingsValue","normalizeKeyboardSettingsValue"],{...lc,...sk});
   const {resolveKeyboardLayout}=load("layout/metrics.ts",["resolveKeyboardLayout"],lc);
   const defaults=prefs.defaultKeyboardSettingsValue();
-  assert.equal(defaults.layoutPreferences.keyboardBodyHeightOverride,undefined);
-  for(const raw of [{},{keyboardBodyHeightOverride:258},{keyboardBodyHeightOverride:282},{topSurfaceHeightOverride:44}]){
-    const normalized=prefs.normalizeKeyboardSettingsValue(JSON.parse(JSON.stringify({...defaults,chineseLayout:"qwerty",layoutPreferences:raw})));
-    assert.equal(normalized.layoutPreferences.keyboardBodyHeightOverride,raw.keyboardBodyHeightOverride);
-    const layout=resolveKeyboardLayout(normalized.layoutPreferences,lc.DEFAULT_KEYBOARD_LAYOUT,true);
-    assert.equal(layout.keyboardBodyHeight,raw.keyboardBodyHeightOverride??240);
-    assert.equal(layout.topSurfaceHeight,raw.topSurfaceHeightOverride??56);
+  assert.equal(defaults.layoutPreferences.keyboardTotalHeightOverride,undefined);
+  for(const chineseLayout of ["qwerty","t9"]){
+    for(const [raw,expected] of [[{},undefined],[{keyboardBodyHeightOverride:240},308],
+      [{keyboardBodyHeightOverride:258},326],[{keyboardBodyHeightOverride:282},350],
+      [{topSurfaceHeightOverride:44},chineseLayout==="qwerty"?296:314],
+      [{keyboardBodyHeightOverride:240,topSurfaceHeightOverride:44},296],
+      [{keyboardBodyHeightOverride:282,topSurfaceHeightOverride:64},358],
+      [{keyboardBodyHeightOverride:240,keyboardTotalHeightOverride:240},240],
+      [{keyboardTotalHeightOverride:239},240],[{keyboardTotalHeightOverride:900},358]]){
+      let normalized=prefs.normalizeKeyboardSettingsValue(JSON.parse(JSON.stringify({...defaults,chineseLayout,layoutPreferences:raw})));
+      for(let repeat=0;repeat<3;repeat++){
+        assert.equal(normalized.layoutPreferences.keyboardTotalHeightOverride,expected);
+        assert.equal(normalized.layoutPreferences.keyboardBodyHeightOverride,undefined);
+        assert.equal(normalized.layoutPreferences.topSurfaceHeightOverride,undefined);
+        const layout=resolveKeyboardLayout(normalized.layoutPreferences,lc.DEFAULT_KEYBOARD_LAYOUT,chineseLayout==="qwerty");
+        assert.equal(layout.requestedHeight,expected??(chineseLayout==="qwerty"?308:326));
+        assert.equal(layout.topSurfaceHeight,56);
+        normalized=prefs.normalizeKeyboardSettingsValue(JSON.parse(JSON.stringify(normalized)));
+      }
+    }
   }
+});
+
+test("settings slider and live preview refer only to whole keyboard height",()=>{
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
+  const {resolveKeyboardLayout}=load("layout/metrics.ts",["resolveKeyboardLayout"],lc);
+  const source=fs.readFileSync(path.join(root,"ui/settings/KeyboardSettingsPage.tsx"),"utf8");
+  const start=source.indexOf("  const layoutPreview = resolveKeyboardLayout(");
+  const end=source.indexOf("  function persistKeyboardPatch(",start);
+  assert.ok(start>=0&&end>start);
+  const evaluate=(chineseLayout,customKeyboardHeight,keyboardHeight)=>
+    Array.from(vm.runInNewContext(source.slice(start,end)+"\n[layoutPreview.requestedHeight,layoutPreview.keyboardBodyHeight]",{
+      resolveKeyboardLayout,skin:{layoutDefaults:lc.DEFAULT_KEYBOARD_LAYOUT},initial:{chineseLayout},
+      customKeyboardHeight,keyboardHeight}));
+  assert.deepEqual(evaluate("qwerty",false,282),[308,240],"ignore hidden slider values");
+  assert.deepEqual(evaluate("qwerty",true,240),[240,172]);
+  assert.deepEqual(evaluate("qwerty",true,252),[252,184]);
+  assert.deepEqual(evaluate("t9",false,240),[326,258]);
+  assert.match(source,/title="自定义键盘总高度"/);
+  assert.match(source,/title="键盘总高度"/);
+  assert.match(source,/其中按键区/);
+  assert.match(source,/min=\{KEYBOARD_TOTAL_HEIGHT_MIN\}/);
+  assert.match(source,/layoutPreview\.keyboardBodyHeight/);
+  assert.doesNotMatch(source,/自定义工具栏高度|changeToolbarHeight|topSurfaceHeightOverride/);
+  assert.match(source,/系统空间不足时会自动适配/);
+});
+
+test("240pt custom height is the whole keyboard, not the key rows",()=>{
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
+  const api=load("layout/metrics.ts",["resolveKeyboardLayout","resolveKeyboardMetrics"],{...lc,KEYBOARD_TOTAL_HEIGHT_MIN:240,KEYBOARD_TOTAL_HEIGHT_MAX:358,KEYBOARD_CHROME_HEIGHT:12,FIXED_TOP_SURFACE_HEIGHT:56});
+  const whole=api.resolveKeyboardLayout({keyboardTotalHeightOverride:240},lc.DEFAULT_KEYBOARD_LAYOUT,true);
+  assert.deepEqual([whole.requestedHeight,whole.keyboardBodyHeight,whole.topSurfaceHeight],[240,172,56]);
+  const standard=api.resolveKeyboardLayout({keyboardTotalHeightOverride:240},lc.DEFAULT_KEYBOARD_LAYOUT,false);
+  assert.equal(standard.requestedHeight,whole.requestedHeight);
+});
+
+test("whole-height preference survives stale extension Storage, reset, and a reused view",()=>{
+  const f=layoutStorageFixture();
+  const base={chineseLayout:"qwerty",schemes:{qwerty:"wanxiang_lite",t9:"wanxiang_t9"},
+    actionPreferences:{qwerty:{},t9:{}},t9CustomKeyPreferences:{label:"清",action:"{cut}",mode:"auto"},
+    feedbackPreferences:{hapticsEnabled:true,keyPopupEnabled:true},layoutPreferences:{keyboardTotalHeightOverride:308}};
+  assert.ok(f.writeKeyboardSettings(base));const old=f.get();
+  assert.ok(f.writeKeyboardSettings({...base,layoutPreferences:{keyboardTotalHeightOverride:240}}));const current=f.get();
+  f.restore(old);const snapshot=f.readKeyboardSettingsSnapshot();
+  assert.equal(snapshot.geometryRevision,current.layoutRevision);
+  assert.equal(snapshot.settings.layoutPreferences.keyboardTotalHeightOverride,240);
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
+  const {resolveKeyboardSurfaceLayouts}=load("layout/metrics.ts",["resolveKeyboardSurfaceLayouts"],lc);
+  const source=fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
+  const body=source.slice(source.indexOf("      const snapshot = readKeyboardSettingsSnapshot();"),source.indexOf("    }, () => compositionActiveRef"));
+  const changes=[];let live=snapshot;
+  const scope=vm.createContext({readKeyboardSettingsSnapshot:()=>live,
+    geometryRevisionRef:{current:old.layoutRevision},heightOverrideRef:{current:308},
+    catalogRevisionRef:{current:snapshot.actionRevision},feedbackRef:{current:{revision:0,keyPopupEnabled:true}},
+    skin:{layoutDefaults:lc.DEFAULT_KEYBOARD_LAYOUT},resolveKeyboardSurfaceLayouts,setLayouts:x=>changes.push(x),
+    setKeyPopupEnabled(){},setKeyCatalog(){},createKeyboardKeyCatalog(){},resolveT9CustomKeyCommandValue(){}});
+  const refresh=stripTypeScriptTypes("(()=>{"+body+"})()",{mode:"transform"});
+  vm.runInContext(refresh,scope);assert.equal(changes.length,1);
+  assert.deepEqual([changes[0].qwerty.requestedHeight,changes[0].standard.requestedHeight],[240,240]);
+  vm.runInContext(refresh,scope);assert.equal(changes.length,1,"no resize on unchanged height");
+  assert.ok(f.writeKeyboardSettings({...base,layoutPreferences:{}}));const reset=f.get();
+  f.restore(current);live=f.readKeyboardSettingsSnapshot();
+  assert.equal(live.geometryRevision,reset.layoutRevision);
+  assert.equal(live.settings.layoutPreferences.keyboardTotalHeightOverride,undefined);
+  vm.runInContext(refresh,scope);
+  assert.deepEqual([changes.at(-1).qwerty.requestedHeight,changes.at(-1).standard.requestedHeight],[308,326]);
+  const [mirrorPath,raw]=[...f.disk][0];const mirror=JSON.parse(raw);delete mirror.layoutPreferences;f.disk.set(mirrorPath,JSON.stringify(mirror));
+  const legacy=f.readKeyboardSettingsSnapshot();
+  assert.equal(legacy.geometryRevision,current.layoutRevision,"legacy mirror cannot mark stale geometry current");
+  assert.equal(legacy.settings.layoutPreferences.keyboardTotalHeightOverride,240);
+});
+
+test("240pt whole-height viewport keeps standard layers, two-row Enter and expanded candidates within the budget",()=>{
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
+  const {resolveKeyboardSurfaceLayouts,keyboardLayoutForSurface,resolveKeyboardMetrics,fitKeyboardLayoutToViewport}=
+    load("layout/metrics.ts",["resolveKeyboardSurfaceLayouts","keyboardLayoutForSurface","resolveKeyboardMetrics","fitKeyboardLayoutToViewport"],lc);
+  const {verticalHitFrame}=load("layout/hitGeometry.ts",["verticalHitFrame"]);
+  const {packCandidateRows}=load("core/rime/CandidateView.ts",["packCandidateRows"]);
+  for(const [file,exportName] of [["defaultSkin","DEFAULT_SKIN"],["wechatSkin","WECHAT_SKIN"],["ios26Skin","IOS26_SKIN"],["appleClassicSkin","APPLE_CLASSIC_SKIN"]]){
+    const skin=load("skin/"+file+".ts",[exportName],lc)[exportName];
+    for(const total of [240,308,326,358])for(const viewport of [180,200,240,300,400]){
+      const layouts=resolveKeyboardSurfaceLayouts({keyboardTotalHeightOverride:total},skin.layoutDefaults);
+      for(const [layout,layer] of [["t9","main"],["qwerty","main"],["qwerty","numeric"],["t9","symbols"]]){
+        const selected=keyboardLayoutForSurface(layouts,layout,layer);
+        assert.equal(selected.requestedHeight,total);
+        const fit=fitKeyboardLayoutToViewport(selected,viewport),m=resolveKeyboardMetrics(440,fit,skin.geometry);
+        assert.ok(m.bodyHeight+m.candidateHeight+12<=viewport+1e-7);
+        assert.ok(m.candidateHeight>=34&&m.keyHeight>=26);
+        const rows=[0,1,2,3].map(r=>verticalHitFrame(r,4,m.keyHeight,m.rowSpacing));
+        assert.ok(Math.abs(rows.reduce((sum,r)=>sum+r.touchHeight,0)-m.bodyHeight)<1e-7);
+        assert.ok(m.t9.panelHeight<=rows[0].touchHeight+rows[1].touchHeight+rows[2].touchHeight+1e-7);
+        assert.ok(m.t9.enterOverlayHeight+rows[2].visualOffsetY<=rows[2].touchHeight+rows[3].touchHeight+1e-7);
+        const candidates=Array.from({length:48},(_,i)=>({candidate:{text:"候选"+i},originalIndex:i}));
+        assert.equal(packCandidateRows(candidates,m.width,skin.typography.candidate.fontSize,16).flatMap(r=>r.cells).length,48);
+      }
+    }
+  }
+  const expanded=fs.readFileSync(path.join(root,"keyboard/components/ExpandedCandidatePanel.tsx"),"utf8");
+  assert.match(expanded,/axes="vertical"/);
+  assert.match(expanded,/height: props.height/);
+});
+
+test("saving a migrated preference writes only canonical total height, then new 240 does not add the header again",()=>{
+  const lc=load("contracts/layout.ts",["DEFAULT_KEYBOARD_LAYOUT","QWERTY_BODY_HEIGHT_DEFAULT","KEYBOARD_BODY_HEIGHT_MIN","KEYBOARD_BODY_HEIGHT_MAX","TOP_SURFACE_HEIGHT_MIN","TOP_SURFACE_HEIGHT_MAX","KEYBOARD_TOTAL_HEIGHT_MIN","KEYBOARD_TOTAL_HEIGHT_MAX","FIXED_TOP_SURFACE_HEIGHT","KEYBOARD_CHROME_HEIGHT"]);
+  const sk=load("contracts/skin.ts",["DEFAULT_SKIN_ID","normalizeSkinId"]);
+  const prefs=load("contracts/preferences.ts",["defaultKeyboardSettingsValue","normalizeKeyboardSettingsValue","normalizeKeyboardLayoutPreferencesValue","normalizeKeyActionPreferencesValue","normalizeT9CustomKeyPreferencesValue"],{...lc,...sk});
+  let saved={...prefs.defaultKeyboardSettingsValue(),chineseLayout:"qwerty",layoutRevision:100,layoutPreferences:{keyboardBodyHeightOverride:240}};
+  let mirror="";
+  const api=load("settings/keyboardSettings.ts",["readKeyboardSettings","writeKeyboardSettings"],{
+    ...prefs,Storage:{get:()=>saved,set:(_,v)=>{saved=JSON.parse(JSON.stringify(v));return true}},
+    FileManager:{appGroupDocumentsDirectory:"/shared",readAsStringSync:()=>mirror,writeAsStringSync:(_,v)=>mirror=v}});
+  assert.equal(api.readKeyboardSettings().layoutPreferences.keyboardTotalHeightOverride,308);
+  assert.ok(api.writeKeyboardSettings(api.readKeyboardSettings()));
+  assert.deepEqual(saved.layoutPreferences,{keyboardTotalHeightOverride:308});
+  assert.deepEqual(JSON.parse(mirror).layoutPreferences,{keyboardTotalHeightOverride:308});
+  assert.ok(api.writeKeyboardSettings({...api.readKeyboardSettings(),layoutPreferences:{keyboardTotalHeightOverride:240}}));
+  assert.deepEqual(saved.layoutPreferences,{keyboardTotalHeightOverride:240});
+  assert.equal(api.readKeyboardSettings().layoutPreferences.keyboardTotalHeightOverride,240);
 });

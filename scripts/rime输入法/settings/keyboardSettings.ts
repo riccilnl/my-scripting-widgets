@@ -2,6 +2,7 @@ import {
   defaultKeyboardSettingsValue,
   normalizeKeyboardSettingsValue,
   normalizeKeyActionPreferencesValue,
+  normalizeKeyboardLayoutPreferencesValue,
   normalizeT9CustomKeyPreferencesValue,
   type KeyboardSettingsValue
 } from "../contracts/preferences";
@@ -56,7 +57,7 @@ function readSelection() {
   return null;
 }
 
-export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; revision: number; actionRevision: number } | null {
+export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; revision: number; actionRevision: number; geometryRevision: number } | null {
   const storage = storageApi();
   let raw: any = null;
   if (storage) {
@@ -72,6 +73,7 @@ export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; re
   const settings = raw ? normalizeKeyboardSettingsValue(raw) : defaultKeyboardSettingsValue();
   let revision = Number.isSafeInteger(raw?.layoutRevision) ? raw.layoutRevision : 0;
   let actionRevision = revision;
+  let geometryRevision = revision;
   if (selection && selection.revision > revision) {
     settings.chineseLayout = selection.layout;
     settings.schemes[settings.chineseLayout] = selection.schema;
@@ -90,10 +92,15 @@ export function readKeyboardSettingsSnapshot(): { settings: KeyboardSettings; re
       }
       actionRevision = selection.revision;
     }
+    if (selection.layoutPreferences && typeof selection.layoutPreferences === "object" &&
+        !Array.isArray(selection.layoutPreferences)) {
+      settings.layoutPreferences = normalizeKeyboardLayoutPreferencesValue(selection.layoutPreferences, settings.chineseLayout);
+      geometryRevision = selection.revision;
+    }
     revision = selection.revision;
   }
   lastRevision = Math.max(lastRevision, revision);
-  return { settings, revision, actionRevision };
+  return { settings, revision, actionRevision, geometryRevision };
 }
 
 export function readKeyboardSettings(): KeyboardSettings {
@@ -121,7 +128,8 @@ export function writeKeyboardSettings(settings: KeyboardSettings): boolean {
     const layout = normalized.chineseLayout;
     const schema = normalized.schemes[layout];
     if (path) fm.writeAsStringSync(path, JSON.stringify({ revision, layout, schema, ...normalized.feedbackPreferences,
-      actionPreferences: normalized.actionPreferences, t9CustomKeyPreferences: normalized.t9CustomKeyPreferences }));
+      actionPreferences: normalized.actionPreferences, t9CustomKeyPreferences: normalized.t9CustomKeyPreferences,
+      layoutPreferences: normalized.layoutPreferences }));
   } catch {} // The saved settings remain usable without file access.
   return true;
 }
