@@ -2384,6 +2384,35 @@ test("speculative rollback owns only the latest queued input and never deletes a
   assert.equal(text,"a2c d"); // keyboard generation change invalidates old ownership
 });
 
+test("real TypeScript checks the production mixed sync/async command batch", () => {
+  const {spawnSync} = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "rime-command-"));
+  const fixture = path.join(dir, "command.ts");
+  try {
+    const source = fs.readFileSync(path.join(root, "keyboard.tsx"), "utf8");
+    const start = source.indexOf("  function executeKeyCommand(");
+    const end = source.indexOf("\n  function pressT9Pinyin(", start);
+    assert.ok(start >= 0 && end > start);
+    const mod = file => JSON.stringify(path.join(root, file).replaceAll("\\", "/"));
+    fs.writeFileSync(fixture, [
+      `import {dispatchKeyboardAction, type TouchSpeculation} from ${mod("keyboard/input/actionQueue")};`,
+      `import type {KeyboardCommand} from ${mod("contracts/action")};`,
+      `import type {executeHostCommand} from ${mod("keyboard/toolbar/hostCommand")};`,
+      "declare function dispatch(c: KeyboardCommand): ReturnType<typeof executeHostCommand>;",
+      "declare const feedbackRef: {current: {hapticsEnabled: boolean}};",
+      "declare function playKeyboardHaptic(enabled: boolean): void;",
+      source.slice(start, end)
+    ].join("\n"));
+    const flags = ["--noEmit", "--strict", "--target", "es2020", "--skipLibCheck", fixture];
+    let result = spawnSync("tsc", flags, {encoding:"utf8"});
+    if (result.error?.code === "ENOENT") {
+      result = spawnSync("npx", ["--yes", "--package=typescript@5.9.3", "tsc", ...flags], {encoding:"utf8", timeout:90000});
+    }
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  } finally { fs.rmSync(dir, {recursive:true, force:true}); }
+});
+
 test("speculative gesture replacement remains one FIFO transaction even for async host action", async () => {
   const source = fs.readFileSync(path.join(root,"keyboard.tsx"),"utf8");
   const start=source.indexOf("  function executeKeyCommand(");

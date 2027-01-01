@@ -585,7 +585,6 @@ function KeyboardRoot(props: {
         nextKeyboard: () => { try { CustomKeyboard.nextKeyboard(); } catch {} },
         dismissToHome: () => { try { CustomKeyboard.dismissToHome(); } catch {} }
       });
-      return;
     }
     if (command.type === "insertLiteral" && surfaceLayer === "symbols") {
       setRecentSymbols((history) => rememberRecentSymbol(history, command.text));
@@ -703,7 +702,7 @@ function KeyboardRoot(props: {
       dispatchKeyboardAction(() => {
         let pending: void | Promise<void> = undefined;
         for (const step of command) {
-          pending = pending ? pending.then(() => dispatch(step)) : dispatch(step);
+          pending = pending !== undefined ? pending.then(() => dispatch(step)) : dispatch(step);
         }
         return pending;
       }, options?.speculation);
