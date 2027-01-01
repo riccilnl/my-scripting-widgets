@@ -842,7 +842,7 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
     draftStartRef.current = null
   }
 
-  function modeIcon(symbol: string, target: Mode) {
+  function modeIcon(symbol: string, target: Mode, width: number) {
     const active = mode === target
     return (
       <Button
@@ -850,7 +850,7 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
         action={() => switchMode(target)}
       >
         <ZStack
-          frame={{ width: 42, height: 42 }}
+          frame={{ width, height: 42 }}
           background={active ? <Circle fill={"tertiaryLabel"} /> : undefined}
         >
           <Image
@@ -863,10 +863,10 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
     )
   }
 
-  function iconButton(symbol: string, action: () => void) {
+  function iconButton(symbol: string, action: () => void, width: number) {
     return (
       <Button buttonStyle="plain" action={action}>
-        <ZStack frame={{ width: 42, height: 42 }}>
+        <ZStack frame={{ width, height: 42 }}>
           <Image
             systemName={symbol}
             frame={{ width: 22, height: 22 }}
@@ -881,6 +881,8 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
     <ZStack
       frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background="quaternaryLabel"
+      statusBarHidden={true}
+      persistentSystemOverlays="hidden"
     >
       <GeometryReader>
         {(proxy: any) => {
@@ -897,6 +899,14 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           const ch = safeHeight + safeTop + safeBottom
           const viewportOffsetX = (safeTrailing - safeLeading) / 2
           const viewportOffsetY = (safeBottom - safeTop) / 2
+
+          // Toolbar: 9 items with spacing 2 and padding 5, the @scale item
+          // 4pt wider than the icon buttons. Shrink the buttons so the
+          // capsule always fits the viewport width with 6pt to spare.
+          const toolbarButton = Math.max(
+            34,
+            Math.min(42, Math.floor((cw - 42) / 9))
+          )
 
           const pixelBuffer = pixelBufferRef.current ?? null
           const iw = image == null
@@ -1749,7 +1759,6 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           <ZStack
             frame={{ width: cw, height: ch }}
             offset={{ x: viewportOffsetX, y: viewportOffsetY }}
-            ignoresSafeArea={true}
             background="systemBackground"
           >
             <Rectangle
@@ -1771,24 +1780,24 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
                 y: ch / 2 - safeBottom - 26 - 10,
               }}
             >
-              {iconButton("photo.on.rectangle", pickImage)}
-              {modeIcon("hand.draw", "pan")}
-              {modeIcon("ruler", "distance")}
-              {modeIcon("rectangle.dashed", "rect")}
-              {iconButton("arrow.uturn.backward", undo)}
-              {iconButton("arrow.down.right.and.arrow.up.left", resetView)}
+              {iconButton("photo.on.rectangle", pickImage, toolbarButton)}
+              {modeIcon("hand.draw", "pan", toolbarButton)}
+              {modeIcon("ruler", "distance", toolbarButton)}
+              {modeIcon("rectangle.dashed", "rect", toolbarButton)}
+              {iconButton("arrow.uturn.backward", undo, toolbarButton)}
+              {iconButton("arrow.down.right.and.arrow.up.left", resetView, toolbarButton)}
 
               <Button
                 buttonStyle="plain"
                 action={cycleLayoutScale}
               >
-                <ZStack frame={{ width: 46, height: 42 }}>
+                <ZStack frame={{ width: toolbarButton + 4, height: 42 }}>
                   <Text font="caption" fontWeight="semibold">@{layoutScale}×</Text>
                 </ZStack>
               </Button>
 
-              {iconButton("square.and.arrow.down", exportAnnotatedImage)}
-              {iconButton("xmark", () => dismiss())}
+              {iconButton("square.and.arrow.down", exportAnnotatedImage, toolbarButton)}
+              {iconButton("xmark", () => dismiss(), toolbarButton)}
             </HStack>
           </ZStack>
           )
@@ -1812,7 +1821,7 @@ function MainView() {
 ;(async () => {
   await Navigation.present({
     element: <MainView />,
-    modalPresentationStyle: "overFullScreen",
+    modalPresentationStyle: "fullScreen",
   })
 })()
   .catch(async (e) => {

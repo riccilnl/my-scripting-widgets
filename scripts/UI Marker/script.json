@@ -1,7 +1,7 @@
 {
   "name": "UI Marker",
   "description": "UI 截图测量与标注工具",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "icon": "ruler",
   "color": "#8E8E93",
   "localizedNames": {
@@ -20,5 +20,9 @@
     "email": "",
     "homepage": ""
   },
-  "contributors": []
+  "contributors": [],
+  "remoteResource": {
+    "url": "https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/UI%20Marker.scripting",
+    "autoUpdateInterval": 3600
+  }
 }
