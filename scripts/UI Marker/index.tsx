@@ -41,6 +41,10 @@ type EdgeMaps = {
   height: number
   vertical: Uint8Array
   horizontal: Uint8Array
+  // Unaveraged gradients: the 5px average dilutes hairlines, short edges
+  // and corners below the snap threshold, the raw peak still sees them.
+  verticalRaw: Uint8Array
+  horizontalRaw: Uint8Array
 }
 type EncodedImageSource = {
   data: any
@@ -299,7 +303,9 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
   const size = width * height
   const vertical = new Uint8Array(size)
   const horizontal = new Uint8Array(size)
-  const raw = new Uint8Array(size)
+  const verticalRaw = new Uint8Array(size)
+  const horizontalRaw = new Uint8Array(size)
+  const raw = verticalRaw
 
   // Vertical edge primitive: difference between x-1 and x.
   for (let y = 0; y < height; y++) {
@@ -335,15 +341,14 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
     }
   }
 
-  raw.fill(0)
-
   // Horizontal edge primitive: difference between y-1 and y.
   for (let y = 1; y < height; y++) {
     const row = y * width
     for (let x = 0; x < width; x++) {
-      raw[row + x] = Math.round(rgbDistancePixels(buffer, x, y - 1, x, y))
+      horizontalRaw[row + x] = Math.round(rgbDistancePixels(buffer, x, y - 1, x, y))
     }
   }
+  const rawH = horizontalRaw
 
   for (let y = 1; y < height; y++) {
     const row = y * width
@@ -351,7 +356,7 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
     let count = 0
     const firstEnd = Math.min(width - 1, 2)
     for (let xx = 0; xx <= firstEnd; xx++) {
-      sum += raw[row + xx]
+      sum += rawH[row + xx]
       count++
     }
 
@@ -360,17 +365,17 @@ function buildEdgeMaps(buffer: PixelBuffer): EdgeMaps {
       const leaving = x - 2
       const entering = x + 3
       if (leaving >= 0) {
-        sum -= raw[row + leaving]
+        sum -= rawH[row + leaving]
         count--
       }
       if (entering < width) {
-        sum += raw[row + entering]
+        sum += rawH[row + entering]
         count++
       }
     }
   }
 
-  return { width, height, vertical, horizontal }
+  return { width, height, vertical, horizontal, verticalRaw, horizontalRaw }
 }
 
 function findVisualEdge(
@@ -388,11 +393,31 @@ function findVisualEdge(
   const to = Math.min(max, Math.round(center + radius))
   const fixedX = Math.round(p.x)
   const fixedY = Math.round(p.y)
+  const averaged = axis === "x" ? maps.vertical : maps.horizontal
+  const rawMap = axis === "x" ? maps.verticalRaw : maps.horizontalRaw
 
-  // Scan a few rows/columns around the finger: the finger row alone misses
-  // the edge whenever it sits a pixel outside the element. Off-center rows
-  // count for less so a parallel edge nearby cannot dominate.
-  const orthoWeights = [0.7, 0.85, 1, 0.85, 0.7]
+  function sample(pos: number, ortho: number): number {
+    if (axis === "x") {
+      const yy = fixedY + ortho
+      if (yy < 0 || yy >= maps.height) return 0
+      const i = yy * maps.width + pos
+      return Math.max(averaged[i], rawMap[i] * 0.85)
+    }
+    const xx = fixedX + ortho
+    if (xx < 0 || xx >= maps.width) return 0
+    const i = pos * maps.width + xx
+    return Math.max(averaged[i], rawMap[i] * 0.85)
+  }
+
+  // Scan rows/columns around the finger: the finger row alone misses the
+  // edge whenever it sits a few pixels outside the element (common at a
+  // corner). Off-center rows count for less so a parallel edge nearby
+  // cannot dominate.
+  const orthoWeights = [0.55, 0.7, 0.85, 0.95, 1, 0.95, 0.85, 0.7, 0.55]
+  // A real element edge keeps going along its direction; a text glyph or
+  // icon detail does not. Sample further out for a support bonus so the
+  // long border beats a stronger short edge near the finger.
+  const supportOffsets = [-28, -16, -8, 8, 16, 28]
 
   let bestPos = -1
   let bestScore = 0
@@ -400,26 +425,27 @@ function findVisualEdge(
 
   for (let pos = from; pos <= to; pos++) {
     let score = 0
-    for (let o = -2; o <= 2; o++) {
-      const w = orthoWeights[o + 2]
-      let raw = 0
-      if (axis === "x") {
-        const yy = fixedY + o
-        if (yy >= 0 && yy < maps.height) raw = maps.vertical[yy * maps.width + pos]
-      } else {
-        const xx = fixedX + o
-        if (xx >= 0 && xx < maps.width) raw = maps.horizontal[pos * maps.width + xx]
-      }
-      if (raw * w > score) score = raw * w
+    for (let o = -4; o <= 4; o++) {
+      const v = sample(pos, o) * orthoWeights[o + 4]
+      if (v > score) score = v
     }
-    if (score < 10) continue
+    if (score < 6) continue
 
-    // Nearest plausible edge wins over a stronger edge farther away, and
-    // the currently snapped position gets a bonus so the endpoint does
-    // not jitter between two edges while the finger moves slowly.
+    let support = 0
+    const supportFloor = Math.max(8, score * 0.35)
+    for (const o of supportOffsets) {
+      if (sample(pos, o) >= supportFloor) support++
+    }
+
+    // Strength saturates: it only qualifies an edge, it does not let a
+    // strong glyph edge outvote a weak long border. Distance and edge
+    // length decide between qualified edges. The snapped position gets a
+    // bonus so the endpoint does not jitter between two edges while the
+    // finger moves slowly.
     const dist = Math.abs(pos - center)
-    let effective = score * Math.pow(0.7, dist)
-    if (stickPos != null && pos === stickPos) effective *= 1.6
+    const quality = score / (score + 25)
+    let effective = quality * (0.55 + 0.15 * support) * Math.pow(0.86, dist)
+    if (stickPos != null && pos === stickPos) effective *= 1.35
 
     if (effective > bestEffective) {
       bestEffective = effective
@@ -428,7 +454,8 @@ function findVisualEdge(
     }
   }
 
-  if (bestPos < 0) return null
+  // A faint edge far from the finger is noise, not intent.
+  if (bestPos < 0 || bestEffective < 0.16) return null
   return { pos: bestPos, score: bestScore }
 }
 
@@ -1012,10 +1039,10 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
           })
 
           const visualRadius = Math.max(
-            2,
-            Math.min(14, Math.round(10 / Math.max(0.001, fit * zoom)))
+            4,
+            Math.min(24, Math.round(16 / Math.max(0.001, fit * zoom)))
           )
-          const alignThreshold = Math.max(1, 7 / Math.max(0.001, fit * zoom))
+          const alignThreshold = Math.max(1.5, 9 / Math.max(0.001, fit * zoom))
           const rawValue = axis === "x" ? p.x : p.y
           const stick = snapStickRef.current?.[axis] ?? null
           const edge = findVisualEdge(
@@ -1394,6 +1421,24 @@ function MarkerView({ deviceScale }: { deviceScale: number }) {
                 ctx.fillRect(0, 0, size, size)
                 ctx.imageSmoothingEnabled = false
                 ctx.drawImage({ image }, sx, sy, sw, sh, dx, dy, dw, dh)
+
+                // Pixel grid: at this magnification each source pixel is a
+                // visible cell, so the reticle can be placed on an exact
+                // pixel boundary instead of eyeballing a blur.
+                if (sampleScale >= 4) {
+                  ctx.strokeStyle = "rgba(128,128,128,0.35)"
+                  ctx.lineWidth = 1
+                  ctx.beginPath()
+                  for (let gx = dx % sampleScale; gx <= size; gx += sampleScale) {
+                    ctx.moveTo(gx, 0)
+                    ctx.lineTo(gx, size)
+                  }
+                  for (let gy = dy % sampleScale; gy <= size; gy += sampleScale) {
+                    ctx.moveTo(0, gy)
+                    ctx.lineTo(size, gy)
+                  }
+                  ctx.stroke()
+                }
                 ctx.restore()
 
                 // Reticle always renders after the sampled image.
