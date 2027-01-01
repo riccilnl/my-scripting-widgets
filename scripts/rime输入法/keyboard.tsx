@@ -300,7 +300,8 @@ function KeyboardRoot(props: {
     const onHostWillChange = () => { if (!controllerRef.current) cancelStartupInput(); };
     const onHostChange = () => {
       onHostWillChange();
-      const anchor = candidateStore.getSnapshot().candidates[0]?.continuationAfter;
+      const view = candidateStore.getSnapshot();
+      const anchor = view.candidates[view.candidates.length - 1]?.continuationAfter;
       if (anchor) {
         const before = CustomKeyboard.textBeforeCursor;
         if (typeof before === "string" && !before.endsWith(anchor)) {
@@ -511,9 +512,19 @@ function KeyboardRoot(props: {
         const uiStarted = diagnostics ? t9ProbeNow() : 0;
         let nextCandidates = currentPageEntries(context);
         const committedText = snapshot.commit || continuedText;
-        if (committedText && !nextPreedit && !nextCandidates.length && !t9Layout &&
-            !hostAsciiRef.current && engine?.allowsLitePostPrediction) {
-          nextCandidates = postCommitEntries(committedText, () => CustomKeyboard.textBeforeCursor);
+        if (committedText && !nextPreedit && !t9Layout && !hostAsciiRef.current &&
+            nextCandidates.length < 5 && (!nextCandidates.length ||
+              (context?.menu?.isLastPage && !context.menu.pageNo)) && engine?.allowsLitePostPrediction) {
+          // Keep native indices and ordering. Only supplement a complete, short menu.
+          const offline = postCommitEntries(committedText, () => CustomKeyboard.textBeforeCursor);
+          if (!nextCandidates.length) nextCandidates = offline;
+          else {
+            for (const entry of offline) {
+              if (nextCandidates.some(item => item.candidate.text === entry.candidate.text)) continue;
+              nextCandidates.push(entry);
+              if (nextCandidates.length === 5) break;
+            }
+          }
         }
         candidateStore.publish(nextCandidates, Math.max(0, context?.menu?.highlightedIndex ?? 0), nextCompositionActive);
 
@@ -781,11 +792,30 @@ function KeyboardRoot(props: {
         resetExpandedCandidates();
         if (!engine.allowsLitePostPrediction || hostAsciiRef.current || engine.hasComposition() ||
             (typeof before === "string" && !before.endsWith(entry.continuationAfter))) return;
+        // A mixed panel still belongs to Rime. Dismiss that idle panel before
+        // a direct host write so a subsequent space cannot select a stale word.
+        if (view.candidates[0]?.originalIndex >= 0) {
+          const cleared = engine.clearComposition();
+          if (cleared.context?.preedit || cleared.context?.menu?.candidates?.length) {
+            publish(cleared);
+            return;
+          }
+        }
         playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
         insertHostText(entry.candidate.text);
         // The host write above is the only commit. A passive peek has no commit.
         publish(engine.peek(), true, entry.candidate.text);
         return;
+      }
+      const anchor = view.candidates[view.candidates.length - 1]?.continuationAfter;
+      if (anchor) {
+        const before = CustomKeyboard.textBeforeCursor;
+        if (!engine.allowsLitePostPrediction || hostAsciiRef.current || engine.hasComposition() ||
+            (typeof before === "string" && !before.endsWith(anchor))) {
+          candidateStore.publish([], 0, false);
+          resetExpandedCandidates();
+          return;
+        }
       }
       playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
       resetExpandedCandidates();
@@ -814,7 +844,7 @@ function KeyboardRoot(props: {
     const engine = engineRef.current;
     if (!engine) return false;
     const view = candidateStore.getSnapshot();
-    if (view.candidates[0]?.continuationAfter) {
+    if (view.candidates[view.candidates.length - 1]?.continuationAfter) {
       expandedDirtyRef.current = true;
       setExpandedRevision(view.revision);
       setExpandedCandidates(view.candidates);
@@ -897,7 +927,8 @@ function KeyboardRoot(props: {
 
   function dismissKeyboard() {
     cancelStartupInput();
-    if (candidateStore.getSnapshot().candidates[0]?.continuationAfter) {
+    const view = candidateStore.getSnapshot();
+    if (view.candidates[view.candidates.length - 1]?.continuationAfter) {
       candidateStore.publish([], 0, false);
       resetExpandedCandidates();
     }

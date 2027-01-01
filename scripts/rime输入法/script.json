@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.113",
+  "version": "0.3.114",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Add Chinese–English mixed composition, guard Shift during pinyin and rank offline suggestions using Wanxiang collocations.",
+  "description": "Improve post-commit suggestions with multi-word context and fill short learned menus.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

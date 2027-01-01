@@ -2662,8 +2662,8 @@ test("Lite fresh sessions enable prediction once; explicit off, reorder and post
 });
 
 test("cold Lite commit → visible post menu → tapped host insert only once; native lists and later typing win", () => {
-  const { NEXT_WORD_BUCKETS }=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
-  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const {NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS","NEXT_WORD_CLASSES","NEXT_WORD_FRAMES"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES});
   const {resolveKeyboardHeaderMode}=load("keyboard/toolbar/headerMode.ts",["resolveKeyboardHeaderMode"]);
   const {CandidateViewStore}=load("keyboard/runtime/CandidateViewStore.ts",["CandidateViewStore"]);
   const {currentPageEntries}=load("core/rime/CandidateView.ts",["currentPageEntries"]);
@@ -2731,6 +2731,32 @@ test("cold Lite commit → visible post menu → tapped host insert only once; n
   text="昨天的饭馆";selectCandidate(-1,oldContinuation);assert.equal(text,"昨天的饭馆");
   text="";compose("图书");publish({commit:"馆",context:{preedit:"",menu:{candidates:[{text:"原生候选"}]}}});
   assert.deepEqual(items(),["原生候选"]);
+  // One native item used to suppress every offline suggestion.
+  let cleared=0;
+  engine.clearComposition=()=>{cleared++;return blank};
+  const panel={preedit:"",menu:{candidates:[{text:"预报"},{text:"我的原生续词"}],isLastPage:true,pageNo:0}};
+  text="";publish({commit:"天气",context:panel});
+  assert.deepEqual(items(),["预报","我的原生续词","好","很","怎么样"]);
+  assert.equal(panel.menu.candidates.length,2);
+  const mixed=store.getSnapshot();
+  assert.deepEqual(Array.from(mixed.candidates,x=>x.originalIndex),[0,1,-2,-3,-4]);
+  assert.ok(openExpandedCandidates());assert.equal(ui.expanded.length,5);assert.equal(ui.more,false);
+  selectCandidate(-2,mixed.revision);selectCandidate(-2,mixed.revision);
+  assert.equal(cleared,1);assert.equal(text,"天气好");
+  text="";publish({commit:"天气",context:panel});
+  const staleNative=store.getSnapshot().revision;
+  text="其他位置";selectCandidate(0,staleNative);assert.equal(text,"其他位置");
+  text="";publish({commit:"天气",context:panel});
+  const nativePick=store.getSnapshot().revision;
+  engine.selectCandidate=i=>{assert.equal(i,1);return {context:null,commit:"我的原生续词"}};
+  selectCandidate(1,nativePick);assert.equal(text,"天气我的原生续词");assert.equal(cleared,1);
+  for(const menu of [{...panel.menu,isLastPage:false},{...panel.menu,pageNo:1}]) {
+    publish({commit:"天气",context:{preedit:"",menu}});
+    assert.deepEqual(items(),["预报","我的原生续词"]);
+  }
+  text="";publish({commit:"天气",context:panel});
+  engine.clearComposition=()=>({context:panel,commit:null});
+  selectCandidate(-2,store.getSnapshot().revision);assert.equal(text,"天气");
   for(const ending of ["hello","中。","我\n","𠀀"]) assert.deepEqual(Array.from(postCommitEntries(ending)),[]);
   engine.allowsLitePostPrediction=false;publish({context:null,commit:"今天天气"});assert.deepEqual(items(),[]);
   engine.allowsLitePostPrediction=true;scope.hostAsciiRef.current=true;
@@ -2844,13 +2870,16 @@ test("dismissal while the first speculative enumerate is pending does not alloca
 });
 
 test("offline lookup prefers contiguous context only when a longer corpus head is possible", () => {
-  const {NEXT_WORD_BUCKETS}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
-  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const {NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS","NEXT_WORD_CLASSES","NEXT_WORD_FRAMES"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES});
   const words=(commit,read)=>Array.from(postCommitEntries(commit,read),e=>e.candidate.text);
   let hostReads=0; const mustNotRead=()=>{ hostReads++; return null; };
   for(const x of ["。","英文。","hello"])assert.deepEqual(words(x,mustNotRead),[]);
-  assert.deepEqual(words("图书馆",mustNotRead),["里","在","的","学习","有"]);
+  words("我准备去图书馆",mustNotRead);
   assert.equal(hostReads,0);
+  assert.deepEqual(words("图书馆"),["里","在","的","学习","有"]);
+  assert.equal(words("图书馆",()=>{hostReads++;return "我想去图书馆"})[0],"学习");
+  assert.equal(hostReads,1);
   for (const read of [()=>null,()=>undefined,()=>"过时的上下文",()=>{throw Error("unavailable")}])
     assert.deepEqual(words("天气",read),words("天气"));
   assert.deepEqual(words("馆",()=>"图书。馆"),[]);
@@ -2887,8 +2916,8 @@ test("pinyin ignores Shift and double taps, including the key following a queued
 });
 
 test("offline collocations are specific to the committed word, with stable split-context ranking",()=>{
-  const {NEXT_WORD_BUCKETS}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS"]);
-  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS});
+  const {NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES}=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS","NEXT_WORD_CLASSES","NEXT_WORD_FRAMES"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],{NEXT_WORD_BUCKETS,NEXT_WORD_CLASSES,NEXT_WORD_FRAMES});
   const words=(s,before)=>Array.from(postCommitEntries(s,()=>before),x=>x.candidate.text);
   for(const [head,word] of [["天气","预报"],["苹果","手机"],["价格","便宜"],["信用","卡"],["微信","群"]]){
     assert.equal(words(head)[0],word);
@@ -2900,5 +2929,25 @@ test("offline collocations are specific to the committed word, with stable split
     assert.ok(items.length>0&&items.length<=5);
     assert.equal(new Set(items).size,items.length);
     assert.ok(!items.includes("汤姆"));
+  }
+});
+
+test("post-commit ranking handles new noun contexts and punctuation without remembering input",()=>{
+  const data=load("core/rime/PostCommitData.ts",["NEXT_WORD_BUCKETS","NEXT_WORD_CLASSES","NEXT_WORD_FRAMES"]);
+  const {postCommitEntries}=load("core/rime/PostCommitSuggestions.ts",["postCommitEntries"],data);
+  const words=(part,tail)=>Array.from(postCommitEntries(part,()=>tail),e=>e.candidate.text);
+  const plain=words("手机");
+  assert.equal(words("手机","我把手机")[0],"放在");
+  assert.deepEqual(words("手机","我把。手机"),plain);
+  assert.deepEqual(words("手机","我把手机"),words("我把手机"));
+  assert.equal(postCommitEntries("手机",()=>"我把手机")[0].continuationAfter,"把手机");
+  assert.deepEqual(words("手机","我把书"),plain);
+  assert.notDeepEqual(words("现在","你现在"),words("现在","我现在"));
+  for(const [key,values] of Object.entries(data.NEXT_WORD_FRAMES)){
+    const [trigger,tag]=key.split(":");
+    const sample=data.NEXT_WORD_CLASSES.flatMap(bucket=>bucket.split("\n")).find(x=>x.endsWith(" "+tag)).split(" ")[0];
+    const full=trigger+sample;
+    assert.ok(values.length<=2);
+    for(let i=1;i<full.length;i++)assert.deepEqual(words(full.slice(i),full),words(full),full);
   }
 });

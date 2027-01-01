@@ -29,6 +29,7 @@ def words(chars):
  while i<n: j=dp[i][1];out.append(chars[i:j]);i=j
  return tuple(out)
 train=collections.defaultdict(collections.Counter); hold=collections.Counter(); ids=set(); attribution=[]; seen=set(); tr=te=0
+sequences = [[], []] if '--contexts' in sys.argv else None
 for l in bz2.decompress(src['sent']).decode().splitlines():
  fields=l.split('\t')
  if len(fields)<4 or fields[1]!='cmn':continue
@@ -40,6 +41,7 @@ for l in bz2.decompress(src['sent']).decode().splitlines():
   tr+=1;attribution.append((id_,author))
  for run in han.findall(s):
   w=words(run)
+  if sequences is not None and len(w)>1: sequences[int(istest)].append(w)
   for a,b in zip(w,w[1:]):
    if not (1<=len(a)<=6 and 1<=len(b)<=5):continue
    if istest:hold[a,b]+=1
@@ -64,3 +66,8 @@ for word, candidates in sorted(table.items()):
 (R/'PostCommitData.ts').write_text('// Derived word-pair counts from Tatoeba; see third-party/next-word-notice.txt.\n// Shard on the last UTF-16 code unit; no per-keystroke parsing.\nexport const NEXT_WORD_BUCKETS: readonly string[] = [\n'+',\n'.join(json.dumps('\n'.join(b),ensure_ascii=False) for b in buckets)+'\n];\n')
 (R/'stats.json').write_bytes(enc({'sources':prov,'train':tr,'test':te,'summary':summary}))
 (R/'attribution.tsv.gz').write_bytes(gzip.compress(''.join(k+'\t'+v+'\n' for k,v in attribution).encode(),mtime=0))
+
+
+if sequences is not None:
+ for name, rows in zip(('train','validation'), sequences):
+  (R/(name+'.json')).write_bytes(enc(rows))
