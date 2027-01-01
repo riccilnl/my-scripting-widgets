@@ -1,0 +1,80 @@
+name: Build UI Marker Scripting
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/UI Marker/**'
+      - '.github/workflows/build-ui-marker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scripting-ui-marker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate packager
+        run: node --test scripts/update_links.test.js
+      - name: Validate TypeScript/TSX syntax
+        run: npx --yes esbuild@0.28.2 "scripts/UI Marker/index.tsx" --bundle --platform=neutral --external:scripting --jsx=transform --jsx-factory=createElement --jsx-fragment=Fragment --outfile=/tmp/ui-marker-check.js
+      - name: Build installer
+        run: node scripts/update_links.js --project "UI Marker"
+      - name: Verify archive
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import zipfile
+          root = pathlib.Path('scripts/UI Marker')
+          with zipfile.ZipFile('UI Marker.scripting') as archive:
+              assert archive.testzip() is None
+              for path in root.rglob('*'):
+                  if path.is_file():
+                      assert archive.read('UI Marker/' + str(path.relative_to(root))) == path.read_bytes(), path
+              manifest = json.loads(archive.read('UI Marker/script.json'))
+              assert manifest['version'] == json.loads((root / 'script.json').read_text())['version']
+              assert manifest['author']['name'] == 'Ricci'
+              assert manifest['remoteResource'] == {
+                  'url': 'https://raw.githubusercontent.com/riccilnl/my-scripting-widgets/refs/heads/main/UI%20Marker.scripting',
+                  'autoUpdateInterval': 3600,
+              }
+              assert 'UI Marker/' + manifest['entry'] in archive.namelist()
+          print('UI_MARKER_PACKAGE_PASS')
+          PY
+      - name: Publish verified installer
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          cp 'UI Marker.scripting' "${RUNNER_TEMP}/ui-marker.scripting"
+          cp README.md "${RUNNER_TEMP}/ui-marker-README.md"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if ! git diff --quiet "${GITHUB_SHA}" origin/main -- 'scripts/UI Marker' '.github/workflows/build-ui-marker.yml'; then
+              echo 'Newer source exists; skipping stale build'
+              exit 0
+            fi
+            git reset --hard origin/main
+            cp "${RUNNER_TEMP}/ui-marker.scripting" 'UI Marker.scripting'
+            cp "${RUNNER_TEMP}/ui-marker-README.md" README.md
+            python3 scripts/catalog.py
+            python3 scripts/catalog.py --check
+            git add -- 'UI Marker.scripting' README.md catalog.json
+            if git diff --cached --quiet; then exit 0; fi
+            version=$(node -p "require('./scripts/UI Marker/script.json').version")
+            git commit -m "build(ui-marker): publish Scripting v${version}"
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1
