@@ -19,6 +19,7 @@
 - [Send to BOOX](https://github.com/riccilnl/my-scripting-widgets/raw/main/Send%20to%20BOOX.scripting)
 - [StayOn](https://github.com/riccilnl/my-scripting-widgets/raw/main/StayOn.scripting)
 - [Terminal](https://github.com/riccilnl/my-scripting-widgets/raw/main/Terminal.scripting)
+- [UI Marker](https://github.com/riccilnl/my-scripting-widgets/raw/main/UI%20Marker.scripting)
 - [Z-Library](https://github.com/riccilnl/my-scripting-widgets/raw/main/Z-Library.scripting)
 - [iKuai](https://github.com/riccilnl/my-scripting-widgets/raw/main/iKuai.scripting)
 - [rime输入法](https://github.com/riccilnl/my-scripting-widgets/raw/main/rime%E8%BE%93%E5%85%A5%E6%B3%95.scripting)

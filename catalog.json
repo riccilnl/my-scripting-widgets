@@ -190,6 +190,23 @@
       }
     },
     {
+      "id": "UI Marker",
+      "file": "UI Marker.scripting",
+      "sha": "e0299557c93a7cb5738f85b82029cc4ade5c38b8",
+      "size": 16011,
+      "meta": {
+        "name": "UI Marker",
+        "title": "UI 标注器",
+        "description": "导入 UI 截图，缩放、平移并按原图像素测距和框选。",
+        "version": "0.1.5",
+        "icon": "ruler",
+        "changelog": "",
+        "aliases": [
+          "UI Marker"
+        ]
+      }
+    },
+    {
       "id": "Z-Library",
       "file": "Z-Library.scripting",
       "sha": "f7ba70a310b7d22a9522783cc07f7ddd4cbd40f2",
