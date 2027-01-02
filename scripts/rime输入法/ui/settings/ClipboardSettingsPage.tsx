@@ -1,10 +1,10 @@
 import { Button, HStack, List, Section, Text, useState } from "scripting";
+import { CLIPBOARD_HISTORY_LIMIT } from "../../contracts/auxiliary";
 import {
-  CLIPBOARD_HISTORY_LIMIT,
   loadClipboardHistory,
   removeClipboardHistoryItem,
   saveClipboardHistory
-} from "../../settings/clipboardHistory";
+} from "../../settings/auxiliaryStorage";
 
 export function ClipboardSettingsPage() {
   const [items, setItems] = useState<string[]>(() => loadClipboardHistory());

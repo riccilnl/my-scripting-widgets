@@ -82,12 +82,6 @@ export function writeWanxiangUpdaterMetadata(value: WanxiangUpdaterMetadata): vo
   else if (typeof api.setString === "function") api.setString(STORAGE_KEY, JSON.stringify(value));
 }
 
-export function setWanxiangAutoDeploy(enabled: boolean): WanxiangUpdaterMetadata {
-  const next = { ...readWanxiangUpdaterMetadata(), autoDeploy: enabled };
-  writeWanxiangUpdaterMetadata(next);
-  return next;
-}
-
 export function wanxiangAssetMark(asset: WanxiangRemoteAsset): string {
   if (asset.digest.trim()) return asset.digest.trim();
   if (asset.tag.trim()) return `${asset.tag}|${asset.name}|${asset.size}`;

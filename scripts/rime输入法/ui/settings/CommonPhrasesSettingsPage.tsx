@@ -1,11 +1,10 @@
 import { Button, HStack, Image, List, Section, Text, TextField, useState } from "scripting";
+import { DEFAULT_COMMON_PHRASE_SYMBOL, type CommonPhraseCategory } from "../../contracts/auxiliary";
 import {
   createCommonPhraseId,
-  DEFAULT_COMMON_PHRASE_SYMBOL,
   loadCommonPhraseCategories,
-  saveCommonPhraseCategories,
-  type CommonPhraseCategory
-} from "../../settings/commonPhrases";
+  saveCommonPhraseCategories
+} from "../../settings/auxiliaryStorage";
 
 export function CommonPhrasesSettingsPage() {
   const [categories, setCategories] = useState<CommonPhraseCategory[]>(() => loadCommonPhraseCategories());

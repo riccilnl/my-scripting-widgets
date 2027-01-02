@@ -198,7 +198,8 @@ export class RimeEngine {
     movedSteps: number;
   } {
     const requested = Math.trunc(steps);
-    if (requested === 0) return { snapshot: this.peek(), movedSteps: 0 };
+    let snapshot = this.peek();
+    if (!requested || !snapshot.context?.preedit) return { snapshot, movedSteps: 0 };
 
     const direction = requested < 0 ? -1 : 1;
     const count = Math.min(8, Math.abs(requested));
@@ -206,18 +207,19 @@ export class RimeEngine {
     let movedSteps = 0;
 
     for (let index = 0; index < count; index += 1) {
-      const before = this.session.context?.menu;
+      const before = snapshot.context?.menu;
       const beforePage = before?.pageNo ?? 0;
       const beforeIndex = before?.highlightedIndex ?? 0;
-      if (!this.mutateKey(key)) break;
-      const after = this.session.context?.menu;
-      if (!after) break;
+      const consumed = this.mutateKey(key);
+      snapshot = this.peek();
+      const after = snapshot.context?.menu;
+      if (!consumed || !after) break;
       if ((after.pageNo ?? 0) === beforePage && (after.highlightedIndex ?? 0) === beforeIndex) break;
       movedSteps += direction;
     }
 
     this.invalidateSchemaCache();
-    return { snapshot: this.peek(), movedSteps };
+    return { snapshot, movedSteps };
   }
 
   /**
@@ -307,6 +309,7 @@ export class RimeEngine {
         hasMore = take < pageCandidates.length || !menu.isLastPage;
         if (scanned >= limit || menu.isLastPage) break;
         const pageBefore = menu.pageNo ?? 0;
+        menu = undefined; // Re-read for restoration if the bridge throws after moving.
         const moved = this.mutateKey(KEY_PAGE_DOWN);
         // A context read crosses the native bridge and materializes the menu.
         // Reuse it through the next iteration; never reuse it across a mutation.
@@ -316,7 +319,8 @@ export class RimeEngine {
       }
       if (scanned < limit) hasMore = !(menu?.isLastPage ?? true);
     } finally {
-      let menu = this.session.context?.menu;
+      // No mutation between scanning the last page and restoring it.
+      if (!menu) menu = this.session.context?.menu;
       let restoreGuard = 0;
       while (menu && (menu.pageNo ?? 0) > originalPage && restoreGuard < 256) {
         if (!this.mutateKey(KEY_PAGE_UP)) break;

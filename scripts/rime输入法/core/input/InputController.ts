@@ -26,7 +26,6 @@ type InputEffect = {
 
 type InputEnginePort = {
   peek(): RimeSnapshot;
-  hasComposition(): boolean;
   processKey(keyCode: number, modifiers?: number): RimeProcessResult;
   clearComposition(): RimeSnapshot;
   commitComposition(): RimeProcessResult;
@@ -109,8 +108,8 @@ export class InputController {
 
       case "toggleAscii": {
         let committed: string | null = null;
-        if (this.engine.hasComposition()) {
-          const before = this.engine.peek();
+        const before = this.engine.peek();
+        if (hasComposition(before)) {
           // Do not discard unfinished pinyin or commit unresolved numeric codes.
           if (!before.context?.menu?.candidates?.length || !before.context.commitTextPreview) {
             return { ...state, snapshot: before };

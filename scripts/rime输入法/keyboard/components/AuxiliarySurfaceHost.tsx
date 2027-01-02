@@ -21,7 +21,7 @@ import {
   recordClipboardText,
   removeClipboardHistoryItem,
   saveClipboardHistory
-} from "../runtime/AuxiliaryStorage";
+} from "../../settings/auxiliaryStorage";
 
 export type AuxiliarySurfaceId = "clipboard" | "commonPhrases";
 
@@ -128,7 +128,7 @@ export function AuxiliarySurfaceHost(props: {
       setClipboardItems(items);
       void Promise.resolve(Pasteboard.getString())
         .then((current) => {
-          if (disposed || !current || !current.trim()) return;
+          if (disposed || !current || !current.trim() || current === items[0]) return;
           const next = prependClipboardHistory(items, current);
           items = saveClipboardHistory(next) ?? next;
           if (!disposed) setClipboardItems(items);

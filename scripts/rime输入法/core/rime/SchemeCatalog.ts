@@ -138,29 +138,6 @@ export async function listInstalledRimeSchemes(): Promise<RimeSchemeDescriptor[]
   return result;
 }
 
-/**
- * Runtime selectable schemes = installed main schemes ∩ Rime.listSchemas(),
- * then narrowed to schemes the clean keyboard core currently supports.
- */
-export async function listSupportedRimeSchemes(
-  runtimeSchemas: readonly RuntimeSchemaLike[]
-): Promise<RimeSchemeDescriptor[]> {
-  const runtimeById = new Map<string, RuntimeSchemaLike>();
-  for (const schema of runtimeSchemas) {
-    const id = String(schema?.id ?? "").trim();
-    if (id) runtimeById.set(id, schema);
-  }
-
-  const installed = await listInstalledRimeSchemes();
-  if (!installed.length) return listRuntimeSupportedRimeSchemes(runtimeSchemas);
-  return installed
-    .filter((scheme) => runtimeById.has(scheme.id) && isKeyboardCompatibleScheme(scheme))
-    .map((scheme) => ({
-      ...scheme,
-      name: scheme.name || String(runtimeById.get(scheme.id)?.name ?? "").trim() || scheme.id
-    }));
-}
-
 export function resolveSchemaForChineseLayout(
   schemes: readonly RimeSchemeDescriptor[],
   currentSchemaId: string | null | undefined,

@@ -19,7 +19,7 @@ import { readKeyboardSettingsSnapshot } from "./settings/keyboardSettings";
 import type { KeyboardSkin, SkinShapeStyle } from "./contracts/skin";
 import { readKeyboardRuntimeSettings } from "./keyboard/runtime/KeyboardRuntimeSettings";
 import { hostReturnKey, projectHostTraits, sameHostTraits, type HostTraits } from "./keyboard/runtime/HostInputTraits";
-import { recordClipboardText } from "./keyboard/runtime/AuxiliaryStorage";
+import { recordClipboardText } from "./settings/auxiliaryStorage";
 import { FROZEN_NUMERIC_SYMBOLS } from "./layout/numeric";
 import { FROZEN_COMMON_SYMBOLS, FROZEN_SYMBOL_CATEGORIES } from "./layout/symbols";
 import { projectRecentSymbols, rememberRecentSymbol } from "./keyboard/symbols/recentSymbols";
@@ -867,7 +867,7 @@ function KeyboardRoot(props: {
 
     if (mode === "candidate") {
       const engine = engineRef.current;
-      if (!engine || !engine.hasComposition()) return;
+      if (!engine) return;
       const result = engine.moveHighlightedCandidate(requested);
       if (result.movedSteps === 0) return;
       playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
@@ -935,11 +935,7 @@ function KeyboardRoot(props: {
 
   function pressRimeText(text: string) {
     playKeyboardHaptic(feedbackRef.current.hapticsEnabled);
-    dispatchKeyboardAction(() => insertRimeText(text));
-  }
-
-  function insertRimeText(text: string) {
-    dispatch({ type: "rimeText", text });
+    dispatchKeyboardAction(() => dispatch({ type: "rimeText", text }));
   }
 
   function selectCandidate(index: number, revision: number) {

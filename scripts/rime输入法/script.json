@@ -11,14 +11,14 @@
     "name": "Ricci",
     "homepage": null
   },
-  "version": "0.3.133",
+  "version": "0.3.134",
   "permissions": null,
   "localizedNames": {
     "en": "Rime Input Method",
     "zh": "rime输入法"
   },
   "color": "rgba(0, 0, 0, 1)",
-  "description": "Separate native Rime preedit and document commits, reuse temporary native tool sessions, and preserve verified calculator/date results.",
+  "description": "Reduce offline suggestion index memory, reuse native candidate snapshots and share clipboard and phrase storage.",
   "iconImage": "",
   "contributors": [],
   "localizedDescriptions": {

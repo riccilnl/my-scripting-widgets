@@ -3871,7 +3871,7 @@ test("real strip effect and keyboard loader prefetch one page without changing c
     assert.equal(store.getSnapshot().revision,revision);
     assert.equal(fixture.counts.pageDown-before.pageDown,total>6?1:0);
     assert.equal(fixture.counts.pageUp-before.pageUp,total>6?1:0);
-    assert.equal(fixture.counts.context-before.context,total>6?5:0,"four collector reads plus one anchor check");
+    assert.equal(fixture.counts.context-before.context,total>6?4:0,"three collector reads plus one anchor check");
     assert.deepEqual(fixture.state(),{page:0,highlight:0});
     assert.deepEqual(Array.from(store.getSnapshot().candidates,c=>c.originalIndex),Array.from({length:expected},(_,i)=>i));
     const picked=[];fixture.session.selectCandidate=i=>(picked.push(i),true);
@@ -4183,4 +4183,105 @@ test("Lite English learner requires the current native component before storing 
   const fast=await prepareCorrectionRuntime(["wanxiang_lite"]);
   assert.equal(fast.changed,false);
   assert.equal(deploys,2);
+});
+
+test("candidate movement and paging read one native snapshot per state, never drain commit", () => {
+  const { RimeEngine } = load("core/rime/RimeEngine.ts", ["RimeEngine"], {
+    KEY_PAGE_DOWN: 0xff56, KEY_PAGE_UP: 0xff55, KEY_UP: 0xff52, KEY_DOWN: 0xff54, T9_SCHEMA_ID: "wanxiang_t9"
+  });
+  const fixture = createPagedRimeSession(24, 6);
+  let composing = true;
+  const engine = new RimeEngine({
+    get context() { return { ...fixture.session.context, preedit: composing ? "ni" : "" }; },
+    get commit() { assert.fail("passive navigation drained a commit"); },
+    processKey: fixture.session.processKey
+  });
+  assert.equal(engine.collectCandidateBatch(12, 6).items[0].originalIndex, 6);
+  assert.deepEqual(fixture.counts, {pageDown: 1, pageUp: 1, highlight: 0, context: 3});
+  const move = engine.moveHighlightedCandidate(4);
+  assert.equal(move.movedSteps, 4);
+  assert.equal(move.snapshot.context.menu.highlightedIndex, 4);
+  assert.equal(fixture.counts.context, 8);
+  assert.equal(engine.moveHighlightedCandidate(3).movedSteps, 1);
+  assert.equal(fixture.counts.context, 11);
+  composing = false;
+  assert.equal(engine.moveHighlightedCandidate(-1).movedSteps, 0);
+  assert.equal(fixture.state().highlight, 5);
+  assert.equal(fixture.counts.context, 12);
+  composing = true;
+  const broken = new RimeEngine({
+    get context() { return fixture.session.context; },
+    processKey(key) {
+      const moved = fixture.session.processKey(key);
+      if (key === 0xff56) throw Error("interrupted after page change");
+      return moved;
+    }
+  });
+  assert.throws(() => broken.collectCandidateBatch(12), /interrupted/);
+  assert.deepEqual(fixture.state(), { page: 0, highlight: 5 });
+});
+
+test("switching language reuses the composition read and preserves unresolved input", () => {
+  const { InputController } = load("core/input/InputController.ts", ["InputController"]);
+  const context = { preedit: "ni", menu: { candidates: [{ text: "你" }] } };
+  let reads = 0, switches = 0;
+  const controller = new InputController({
+    peek() { reads++; return { context, commit: null }; },
+    commitComposition: () => ({context: null, commit: "你"}),
+    toggleAsciiMode() { switches++; return {context: null, commit: null}; }
+  });
+  assert.equal(controller.dispatch({type:"toggleAscii"}, state).snapshot.context, context);
+  assert.equal(switches, 0);
+  context.commitTextPreview = "你";
+  assert.equal(controller.dispatch({type:"toggleAscii"}, state).snapshot.commit, "你");
+  assert.equal(switches, 1);
+  assert.equal(reads, 2);
+});
+
+test("compact suggestion index recovers every lexical and class row, including colliding keys", () => {
+  const data = load("core/rime/PostCommitData.ts", ["NEXT_WORD_BUCKETS", "NEXT_WORD_CLASSES"]);
+  const {lookupShard, lookup} = load("core/rime/PostCommitSuggestions.ts", ["lookupShard", "lookup"], data);
+  for (let i = 0; i < data.NEXT_WORD_BUCKETS.length; i++) {
+    const {words, classes} = lookupShard(i);
+    for (const table of [words, classes]) {
+      for (const row of table.rows.split("\n").filter(Boolean)) {
+        const at = row.indexOf(" ");
+        const key = row.slice(0, at);
+        assert.equal(lookup(table, "前" + key, 1), row.slice(at + 1));
+        assert.equal(lookup(table, "!" + key, 0), "");
+      }
+    }
+  }
+});
+
+test("shared auxiliary storage accepts both APIs, preserves hidden phrases and skips duplicate clipboard writes", () => {
+  const contracts = load("contracts/auxiliary.ts", ["CLIPBOARD_HISTORY_STORAGE_KEY", "COMMON_PHRASES_STORAGE_KEY",
+    "normalizeClipboardHistoryValue", "prependClipboardHistoryValue", "removeClipboardHistoryItemValue",
+    "normalizeCommonPhraseCategoriesValue", "visibleCommonPhraseCategoriesValue"]);
+  for (const strings of [false, true]) {
+    const values = new Map();
+    let writes = 0;
+    const Storage = {
+      [strings ? "getString" : "get"](key, opt) { assert.equal(opt.shared, true); return values.get(key); },
+      [strings ? "setString" : "set"](key, value, opt) {
+        assert.equal(opt.shared, true); writes++; values.set(key, value);
+      }
+    };
+    const api = load("settings/auxiliaryStorage.ts", ["loadClipboardHistory", "recordClipboardText",
+      "loadCommonPhraseCategories", "loadVisibleCommonPhraseCategories", "saveCommonPhraseCategories"],
+      {...contracts, Storage});
+    values.set(contracts.CLIPBOARD_HISTORY_STORAGE_KEY, "{");
+    assert.equal(api.loadClipboardHistory().length, 0);
+    api.recordClipboardText("一"); api.recordClipboardText("一");
+    assert.equal(writes, 1);
+    api.recordClipboardText("二"); api.recordClipboardText("一");
+    assert.deepEqual(Array.from(api.loadClipboardHistory()), ["一", "二"]);
+    api.saveCommonPhraseCategories([{id:"kept", phrases:[" ", "你好"]}, {id:"blank", phrases:[]}]);
+    assert.equal(api.loadCommonPhraseCategories().length, 2);
+    const visible = api.loadVisibleCommonPhraseCategories();
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0].phrases[0].text, "你好");
+    Storage[strings ? "setString" : "set"] = () => false;
+    assert.equal(api.recordClipboardText("三"), null);
+  }
 });

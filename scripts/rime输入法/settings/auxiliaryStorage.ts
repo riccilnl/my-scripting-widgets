@@ -7,7 +7,7 @@ import {
   removeClipboardHistoryItemValue,
   visibleCommonPhraseCategoriesValue,
   type CommonPhraseCategory
-} from "../../contracts/auxiliary";
+} from "../contracts/auxiliary";
 
 const SHARED_STORAGE_OPTIONS = { shared: true } as const;
 
@@ -38,8 +38,7 @@ function writeShared(key: string, value: unknown): boolean {
       return storage.set(key, value, SHARED_STORAGE_OPTIONS) !== false;
     }
     if (typeof storage.setString === "function") {
-      storage.setString(key, JSON.stringify(value), SHARED_STORAGE_OPTIONS);
-      return true;
+      return storage.setString(key, JSON.stringify(value), SHARED_STORAGE_OPTIONS) !== false;
     }
   } catch {}
   return false;
@@ -63,12 +62,28 @@ export function removeClipboardHistoryItem(items: readonly string[], text: strin
 }
 
 export function loadVisibleCommonPhraseCategories(): CommonPhraseCategory[] {
-  return visibleCommonPhraseCategoriesValue(
-    normalizeCommonPhraseCategoriesValue(readShared(COMMON_PHRASES_STORAGE_KEY))
-  );
+  return visibleCommonPhraseCategoriesValue(loadCommonPhraseCategories());
 }
 
 export function recordClipboardText(text: string): string[] | null {
   if (!text.trim()) return loadClipboardHistory();
-  return saveClipboardHistory(prependClipboardHistory(loadClipboardHistory(), text));
+  const items = loadClipboardHistory();
+  if (items[0] === text) return items;
+  const next = prependClipboardHistory(items, text);
+  return writeShared(CLIPBOARD_HISTORY_STORAGE_KEY, next) ? next : null;
+}
+
+export function createCommonPhraseId(prefix: "category" | "phrase"): string {
+  const time = Date.now().toString(36);
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${time}-${random}`;
+}
+
+export function loadCommonPhraseCategories(): CommonPhraseCategory[] {
+  return normalizeCommonPhraseCategoriesValue(readShared(COMMON_PHRASES_STORAGE_KEY));
+}
+
+export function saveCommonPhraseCategories(value: unknown): CommonPhraseCategory[] | null {
+  const normalized = normalizeCommonPhraseCategoriesValue(value);
+  return writeShared(COMMON_PHRASES_STORAGE_KEY, normalized) ? normalized : null;
 }

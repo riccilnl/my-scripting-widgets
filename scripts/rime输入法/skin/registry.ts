@@ -43,8 +43,3 @@ export function resolveSkin(value: unknown): KeyboardSkin {
       return WECHAT_SKIN;
   }
 }
-
-export function skinTitle(value: unknown): string {
-  const id = normalizeSkinId(value);
-  return SKIN_OPTIONS.find((item) => item.id === id)?.title ?? "微信";
-}
