@@ -243,13 +243,13 @@
     {
       "id": "rime输入法",
       "file": "rime输入法.scripting",
-      "sha": "f4d7dbc00f5f31b6e34741882f450bb05a1cf3be",
-      "size": 871179,
+      "sha": "56105d45e820493af9753b3616c3f7e90c0a1203",
+      "size": 873132,
       "meta": {
         "name": "rime输入法",
         "title": "rime输入法",
         "description": "全新架构的 Rime 自定义键盘。",
-        "version": "0.3.132",
+        "version": "0.3.133",
         "icon": "keyboard.fill",
         "changelog": "",
         "aliases": [
