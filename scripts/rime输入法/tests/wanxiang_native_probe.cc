@@ -46,6 +46,58 @@ int main(int argc,char**argv){
   if (getenv("RIME_DEFAULT_LITE_PREDICTION") && !a->get_option(sid,"user_predict_off") &&
       !a->get_option(sid,"user_predict_reorder") && !a->get_option(sid,"user_predict_post"))
     a->set_option(sid,"user_predict_post",True);
+  if (string(argv[3])=="english-learning" || string(argv[3])=="english-learning-verify") {
+    const bool verify = string(argv[3])=="english-learning-verify";
+    const auto configure = [&]() {
+      if (!sid || !a->select_schema(sid,"wanxiang_lite")) return false;
+      a->set_option(sid,"ascii_mode",False);
+      a->set_option(sid,"english",True);
+      a->set_option(sid,"user_predict_off",True);
+      char identity[256]={};
+      if (!a->get_property(sid,"rime_english_translator",identity,sizeof(identity))) return false;
+      return string(identity).find("*english_translator")!=string::npos;
+    };
+    const auto rank = [&](const string& raw,const string& target) {
+      a->clear_composition(sid);
+      for (unsigned char ch:raw) if (!a->process_key(sid,ch,0)) return 0;
+      RimeCandidateListIterator it={};
+      if (!a->candidate_list_begin(sid,&it)) return 0;
+      int position=0,found=0;
+      while(position<200 && a->candidate_list_next(&it)) {
+        ++position;
+        if (it.candidate.text && target==it.candidate.text) {found=position;break;}
+      }
+      a->candidate_list_end(&it);
+      return found;
+    };
+    if (!configure()) return 13;
+    for (const auto& row : vector<pair<string,string>>{
+        {"mcp","MCP"},{"gpt","GPT"},{"python","python"},{"github","GitHub"},{"iphone","iPhone"}}) {
+      int before=rank(row.first,row.second);
+      if (!before) return 14;
+      if (!verify) {
+        if (!a->select_candidate(sid,before-1)) return 15;
+        RIME_STRUCT(RimeCommit,commit);
+        if (!a->get_commit(sid,&commit)) return 16;
+        string text=commit.text;a->free_commit(&commit);
+        if (text!=row.second) return 17;
+        // Reopen a real native session. Preserve the SAME learned database.
+        a->destroy_session(sid);
+        sid=a->create_session();
+        if (!configure()) return 18;
+      }
+      int after=rank(row.first,row.second);
+      if (after!=1) return 19;
+      cout<<"ENGLISH_NATIVE_PASS "<<row.first<<" "<<row.second<<" "<<before<<" -> "<<after<<"\n";
+    }
+    for (const auto& row : vector<pair<string,string>>{
+        {"Mcp","MCP"},{"MCP","MCP"},{"Gpt","GPT"},{"GPT","GPT"},
+        {"nihao","你好"},{"jintianwunalichifan","今天去哪里吃饭"}}) {
+      if (rank(row.first,row.second)!=1) return 20;
+      cout<<"ENGLISH_CONTROL_PASS "<<row.first<<" "<<row.second<<"\n";
+    }
+    a->destroy_session(sid);a->finalize();return 0;
+  }
   if (string(argv[3])=="utilities") {
     const auto raw = [&](RimeSessionId session) {
       const char* value = a->get_input(session);

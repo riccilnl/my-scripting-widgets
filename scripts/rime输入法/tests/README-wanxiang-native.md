@@ -586,3 +586,54 @@ omission, so that variant was not shipped.
 ### Long-form physical-input regression (0.3.105)
 
 The three fixed passages in `wanxiang_longform_v105.json` have 687 Han characters in 30 sentences, 120 ordinary commit chunks, and 45 deterministically injected physical typos. The third passage was kept independent of development. `wanxiang_longform_v105.tsv` contains the same data as the four-column native runner input. Compare the production asset with the prior release using the command above and add `--corpus wanxiang_longform_v105.tsv --details`. Pass that JSON to `python3 wanxiang_longform_report.py <receipt.json>` to score actual first-space commits, not top-ten recall. Character accuracy is one minus sentence-level Levenshtein edits divided by expected characters; supplied punctuation is excluded. Distinguish a partial Space with remaining composition from an incorrect committed character. Natural chunking and full uninterrupted sentences are separate cases, as are clean and mistyped input. Native process CPU must not be reported as iOS touch-to-display delay.
+
+## 0.3.133: exact English learning regression
+
+Use an isolated, freshly deployed 26-key Lite profile with the production
+versioned correction/English translator registered by CorrectionRuntime.
+Retain the vendor English filter/processor; the compiled translator list must
+contain **one** English table-translator wrapper, not an extra translator with
+another writable user dictionary.
+
+With the unchanged v18.4.3 asset and actual 384 MB Octagram model, run:
+
+```sh
+./wanxiang-native-probe /tmp/wanxiang-scheme /tmp/wanxiang-clean english-learning
+./wanxiang-native-probe /tmp/wanxiang-scheme /tmp/wanxiang-clean english-learning-verify
+```
+
+The first run uses actual absolute candidate selection and gets real native
+commit text. It learns the ordinary English rows into the native en.userdb,
+destroys/recreates the Session after each selection, and verifies the same
+word takes the first candidate. The second run is a separate process using
+that **same temporary** learning database. Both verify actual context model
+scores, component identity, display case, and the prior Chinese correction.
+On the fixed official asset, MCP (mcp) moves 32 → 1, GPT (gpt) 24 → 1 and
+python 2 → 1; the existing GitHub and iPhone first candidates are preserved.
+Mcp/MCP, Gpt/GPT, nihao, and jintianwunalichifan remain valid first choices.
+
+To test pre-upgrade history, learn MCP/GPT three times each with .132 on a
+blank disposable profile, then deploy .133 using the actual existing
+customization and unchanged en.userdb. Both become first candidates before
+any new selection. A subsequent real selection increments each original
+uppercase record from 3 to 4 exactly once. No database migration, case-alias
+writes, dictionary replacement, or change to fresh/unselected words is used.
+
+Additional real acceptance on the same isolated engine:
+
+- Exact same-code choices remain adaptive: ai → AI originally rank 154,
+  one deliberate AI selection raises it to rank 1; three subsequent deliberate
+  selections of 爱 return 爱 to rank 1 and AI to rank 2. Unlearned English
+  candidates are never globally promoted.
+- GPT's full expansion, Generative Pre-trained Transformer, moves rank 25 →
+  1 after explicit selection without adding a separate database or alias.
+- Frozen untrained comparison: 592 Chinese/correction cases plus 44 mixed
+  Chinese-English cases, 10,675 typed keys per side. The script's previous
+  and candidate production configurations were independently deployed.
+  Learning was disabled only for this deterministic benchmark. Model context
+  scores verified 4.3853 and -0.4077 on both sides. All 636 preedits, top-ten
+  menus (including order), first choices and real space commits were identical.
+  Per-key engine CPU P50/P95 11.256/22.766 → 11.252/22.485 ms; no material
+  timing regression in this fixture. This is not real iPhone display latency.
+- The native separate-session calculator/reverse/date/Unicode utility suite
+  passed 30 select/cancel cases while retaining ordinary nihao composition.

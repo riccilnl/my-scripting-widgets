@@ -12,6 +12,8 @@ import type { StartupTrace } from "../../keyboard/runtime/StartupTrace";
 const CORRECTOR_MODULE = "typo_corrector_v" + TYPO_CORRECTOR_FINGERPRINT.replace(":", "_");
 const CORRECTOR_FILENAME = CORRECTOR_MODULE + ".lua";
 const TRANSLATOR_COMPONENT = "lua_translator@*" + CORRECTOR_MODULE;
+const ENGLISH_COMPONENT = "lua_translator@*" + CORRECTOR_MODULE + "*english_translator";
+const ENGLISH_PROPERTY = "rime_english_translator";
 const FILTER_COMPONENT = "lua_filter@*" + CORRECTOR_MODULE + "*preferred_filter";
 const TRANSLATOR_PROPERTY = "rime_typo_translator";
 const FILTER_PROPERTY = "rime_typo_filter";
@@ -24,7 +26,7 @@ export type CorrectionRuntimeResult = {
   ready: boolean;
   changed: boolean;
   // Marker success is committed only after the selected native Session confirms its component identities.
-  confirm?: (session: Pick<Rime.Session, "getProperty">) => Promise<boolean>;
+  confirm?: (session: Pick<Rime.Session, "getProperty">, schemaId?: string) => Promise<boolean>;
 };
 
 type FileStamp = { size: number; modificationDate: number };
@@ -34,6 +36,8 @@ type RuntimeMarker = {
   lua: FileStamp;
   customs: Record<string, FileStamp>;
   litePredictorInstalled?: boolean;
+  liteEnglishInstalled?: boolean;
+  liteSchemaStamp?: FileStamp;
 };
 
 function storageApi(): any {
@@ -68,7 +72,8 @@ function readRuntimeMarker(): RuntimeMarker | null {
       if (!valid) return null;
       customs[id] = valid;
     }
-    return { version: value.version, asset: value.asset, lua, customs, litePredictorInstalled: value.litePredictorInstalled === true };
+    return { version: value.version, asset: value.asset, lua, customs, litePredictorInstalled: value.litePredictorInstalled === true,
+      liteEnglishInstalled: value.liteEnglishInstalled === true, liteSchemaStamp: validStamp(value.liteSchemaStamp) ?? undefined };
   } catch {
     return null;
   }
@@ -188,14 +193,34 @@ async function writeText(fm: any, path: string, value: string): Promise<boolean>
 const MANAGED_TRANSLATOR = /lua_translator@\*typo_corrector(?:_v\d+_[a-f0-9]+)?(?=[\s"'#,\]}]|$)/g;
 const MANAGED_FILTER = /lua_filter@\*typo_corrector(?:_v\d+_[a-f0-9]+)?\*preferred_filter(?=[\s"'#,\]}]|$)/g;
 
-export function ensureCorrectionRegistration(customText: string, predictionSchema = ""): { changed: boolean; text: string } {
+const MANAGED_ENGLISH = /lua_translator@\*typo_corrector(?:_v\d+_[a-f0-9]+)?\*english_translator(?=[\s"'#,\]}]|$)/g;
+const STOCK_ENGLISH = "lua_translator@*wanxiang.super_english*T";
+
+// The official Lite schema's ordered translator list is flat. Replace that
+// exact slot before adding any @before patches, never install a second
+// TableTranslator with the same writable en.userdb.
+function stockEnglishIndex(base: string): number {
+  const block = /^  translators:[ \t]*\n((?:    - [^\n]*(?:\n|$))+)/m.exec(base)?.[1];
+  if (!block) return -1;
+  const rows = block.trimEnd().split("\n").map(row => row.trim().slice(2).trim().replace(/^["']|["']$/g, ""));
+  return rows.filter(row => row === STOCK_ENGLISH).length === 1 ? rows.indexOf(STOCK_ENGLISH) : -1;
+}
+
+export function ensureCorrectionRegistration(customText: string, predictionSchema = "", liteSchema = predictionSchema): { changed: boolean; text: string } {
   const original = String(customText ?? "").replace(/\r\n?/g, "\n");
-  const normalized = original.split("\n").map(line => {
+  let normalized = original.split("\n").map(line => {
     const comment = line.match(/(?:^|\s)#.*$/);
     const at = comment?.index ?? line.length;
     return line.slice(0, at).replace(MANAGED_TRANSLATOR, TRANSLATOR_COMPONENT)
-      .replace(MANAGED_FILTER, FILTER_COMPONENT) + line.slice(at);
+      .replace(MANAGED_FILTER, FILTER_COMPONENT).replace(MANAGED_ENGLISH, ENGLISH_COMPONENT) + line.slice(at);
   }).join("\n");
+  // An owned slot follows the stock schema if a later vendor release moves it.
+  const englishBase = liteSchema.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
+  const englishIndex = stockEnglishIndex(englishBase);
+  const ownedSlot = /^  "engine\/translators\/@\d+": lua_translator@\*typo_corrector_v\d+_[a-f0-9]+\*english_translator[ \t]*$/m;
+  const englishLine = englishIndex >= 0 ? `  "engine/translators/@${englishIndex}": ${ENGLISH_COMPONENT}` : "";
+  const owned = normalized.match(ownedSlot)?.[0];
+  if (liteSchema && owned && owned.trimEnd() !== englishLine) normalized = normalized.replace(new RegExp(ownedSlot.source + "\\n?", "m"), "");
   const custom = normalized.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
   const base = predictionSchema.split("\n").map(line => line.replace(/(?:^|\s)#.*$/, "")).join("\n");
   const entries: [string, string][] = [["translators", TRANSLATOR_COMPONENT], ["filters", FILTER_COMPONENT]];
@@ -204,6 +229,11 @@ export function ensureCorrectionRegistration(customText: string, predictionSchem
     ["translators", "lua_translator@*wanxiang.user_predict*T"],
     ["filters", "lua_filter@*wanxiang.user_predict*F"]);
   const additions: string[] = [];
+  // Respect a user-owned translator-list replacement or an explicit edit of
+  // this slot; probing a nonstandard list must not duplicate a writable translator.
+  if (englishLine && !custom.includes(ENGLISH_COMPONENT) && !custom.includes(STOCK_ENGLISH) &&
+      !/^[ \t]*["']?engine\/translators["']?[ \t]*:/m.test(custom) &&
+      !new RegExp("engine/translators/@" + englishIndex + "(?![0-9])").test(custom)) additions.push(englishLine);
   for (const [kind, component] of entries) {
     if (custom.includes(component) || base.includes(component)) continue;
     let index = 0;
@@ -294,12 +324,13 @@ async function cleanupGeneratedModules(fm: any, paths: ReturnType<typeof rimePat
 
 async function confirmActivation(
   session: Pick<Rime.Session, "getProperty">, trace: StartupTrace | null | undefined,
-  pending?: RuntimeMarker, cleanup?: () => Promise<void>
+  pending?: RuntimeMarker, cleanup?: () => Promise<void>, expectEnglish = false
 ): Promise<boolean> {
   let active = false;
   try {
     active = session.getProperty(TRANSLATOR_PROPERTY) === "*" + CORRECTOR_MODULE &&
-      session.getProperty(FILTER_PROPERTY) === "*" + CORRECTOR_MODULE + "*preferred_filter";
+      session.getProperty(FILTER_PROPERTY) === "*" + CORRECTOR_MODULE + "*preferred_filter" &&
+      (!expectEnglish || session.getProperty(ENGLISH_PROPERTY) === "*" + CORRECTOR_MODULE + "*english_translator");
     if (trace) trace.mark(session.getProperty(PROBE_PROPERTY) === "ready" ?
       "correction.native.probe.ready" : "correction.native.probe.unverified");
   } catch {}
@@ -339,10 +370,12 @@ export async function prepareCorrectionRuntime(
     const hasPredictor = async () =>
       (await exists(fm, String(Path.join(paths.sharedDataDir, "lua/wanxiang/user_predict.lua")))) === true ||
       (await exists(fm, String(Path.join(luaDir, "wanxiang/user_predict.lua")))) === true;
+    const liteSchemaPath = String(Path.join(paths.sharedDataDir, "wanxiang_lite.schema.yaml"));
     const previous = readRuntimeMarker();
     const marker = previous?.version === RUNTIME_MARKER_VERSION && previous.asset === TYPO_CORRECTOR_FINGERPRINT ? previous : null;
     trace?.mark("correction.asset." + TYPO_CORRECTOR_FINGERPRINT);
     let litePredictorInstalled = false;
+    let liteEnglishInstalled = false;
     trace?.mark(marker ? "correction.marker.present" : "correction.marker.missing");
     if (marker && ids.every((id) => marker.customs[id])) {
       const [luaStamp, ...customStamps] = await Promise.all([
@@ -351,9 +384,10 @@ export async function prepareCorrectionRuntime(
       ]);
       if (sameStamp(luaStamp, marker.lua)
         && ids.every((id, i) => sameStamp(customStamps[i], marker.customs[id]))
-        && (!ids.includes("wanxiang_lite") || marker.litePredictorInstalled || !(await hasPredictor()))) {
+        && (!ids.includes("wanxiang_lite") || marker.litePredictorInstalled || !(await hasPredictor()))
+        && (!ids.includes("wanxiang_lite") || !marker.liteSchemaStamp || sameStamp(await fileStamp(fm, liteSchemaPath), marker.liteSchemaStamp))) {
         trace?.mark("correction.fastpath");
-        return { ready: true, changed: false, confirm: session => confirmActivation(session, trace) };
+        return { ready: true, changed: false, confirm: (session, schemaId) => confirmActivation(session, trace, undefined, undefined, schemaId === "wanxiang_lite" && marker.liteEnglishInstalled) };
       }
       trace?.mark("correction.stat.stale");
     }
@@ -388,12 +422,13 @@ export async function prepareCorrectionRuntime(
       if (before === null) return { ready: false, changed };
       // Use Lite's own post-commit predictor only when the installed bundle
       // ships it. Other schemas/older bundles keep their existing behavior.
-      let predictionSchema = "";
-      if (id === "wanxiang_lite" && await hasPredictor()) {
-        predictionSchema = await readText(fm, String(Path.join(paths.sharedDataDir, id + ".schema.yaml"))) || "";
-        litePredictorInstalled = Boolean(predictionSchema);
+      let predictionSchema = "", liteSchema = "";
+      if (id === "wanxiang_lite") {
+        liteSchema = await readText(fm, liteSchemaPath) || "";
+        if (await hasPredictor()) { predictionSchema = liteSchema; litePredictorInstalled = Boolean(predictionSchema); }
       }
-      const registration = ensureCorrectionRegistration(before, predictionSchema);
+      const registration = ensureCorrectionRegistration(before, predictionSchema, liteSchema);
+      if (id === "wanxiang_lite") liteEnglishInstalled = registration.text.includes(ENGLISH_COMPONENT);
       if (registration.changed) {
         if (!(await writeText(fm, customPath, registration.text))) return { ready: false, changed };
         changed = true;
@@ -422,11 +457,13 @@ export async function prepareCorrectionRuntime(
       asset: TYPO_CORRECTOR_FINGERPRINT,
       lua: luaStamp,
       litePredictorInstalled,
+      liteEnglishInstalled,
+      liteSchemaStamp: ids.includes("wanxiang_lite") ? (await fileStamp(fm, liteSchemaPath) ?? undefined) : undefined,
       customs
     } : undefined;
     trace?.mark(changed ? "correction.repair.changed" : "correction.repair.unchanged");
     return { ready: true, changed,
-      confirm: session => confirmActivation(session, trace, pending, () => cleanupGeneratedModules(fm, paths, previous)) };
+      confirm: (session, schemaId) => confirmActivation(session, trace, pending, () => cleanupGeneratedModules(fm, paths, previous), schemaId === "wanxiang_lite" && liteEnglishInstalled) };
   } catch {
     // Enhancement only: never block the keyboard on correction setup.
     trace?.mark("correction.failed");

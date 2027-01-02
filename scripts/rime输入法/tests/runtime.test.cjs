@@ -4128,3 +4128,59 @@ test("selected ranges survive explicit native utility gestures and ordinary fast
   const ordinary={semantic:{kind:"letter"},actions:{tap:{type:"character",text:"q"}}};
   assert.equal(speculativeTapCommand(ordinary,()=>{assert.fail("unmapped native selection read")}).text,"q");
 });
+
+test("Lite English learning replaces the exact vendor translator before other patches and migrates its owned slot", () => {
+  const { ensureCorrectionRegistration } = load("core/rime/CorrectionRuntime.ts", ["ensureCorrectionRegistration"], {
+    TYPO_CORRECTOR_FINGERPRINT: "5:abcd", TYPO_CORRECTOR_LUA: "asset"
+  });
+  const schema = "engine:\n  translators:\n    - punct_translator\n    - lua_translator@*wanxiang.super_english*T  # English\n    - script_translator\n  filters:\n    - uniquifier\n";
+  const prior = 'patch:\n  "engine/translators/@before 0": lua_translator@*typo_corrector_v4_abc\n  "engine/filters/@before 0": lua_filter@*typo_corrector_v4_abc*preferred_filter\n  translator/enable_user_dict: true\n';
+  const first = ensureCorrectionRegistration(prior, schema);
+  assert.match(first.text, /patch:\n  "engine\/translators\/@1": lua_translator@\*typo_corrector_v5_abcd\*english_translator\n/);
+  assert.equal(first.text.split("*english_translator").length, 2);
+  assert.match(first.text, /translator\/enable_user_dict: true/);
+  assert.equal(ensureCorrectionRegistration(first.text, schema).changed, false);
+  const moved = schema.replace("    - punct_translator\n", "    - punct_translator\n    - extra_translator\n");
+  const updated = ensureCorrectionRegistration(first.text, moved);
+  assert.match(updated.text, /"engine\/translators\/@2": lua_translator@\*typo_corrector_v5_abcd\*english_translator/);
+  assert.doesNotMatch(updated.text, /"engine\/translators\/@1": .*english_translator/);
+  assert.equal(updated.text.split("*english_translator").length, 2);
+  assert.equal(ensureCorrectionRegistration(updated.text, moved).changed, false);
+  const custom = ensureCorrectionRegistration('patch:\n  "engine/translators/@1": user_custom_translator\n', schema);
+  assert.match(custom.text, /user_custom_translator/);
+  assert.doesNotMatch(custom.text, /\*english_translator/);
+  assert.doesNotMatch(ensureCorrectionRegistration("", "").text, /\*english_translator/);
+});
+
+test("Lite English learner requires the current native component before storing its runtime receipt", async () => {
+  const dir="/rime/shared",user="/rime/user",schema=dir+"/wanxiang_lite.schema.yaml";
+  const custom=dir+"/wanxiang_lite.custom.yaml",lua=user+"/lua/typo_corrector_v5_abcd.lua";
+  const files=new Map([[dir,""],[user,""],[user+"/lua",""],
+    [schema,"engine:\n  translators:\n    - punct_translator\n    - lua_translator@*wanxiang.super_english*T\n  filters:\n    - uniquifier\n"],
+    [custom,"patch:\n  translator/enable_user_dict: true\n"]]);
+  const stamp={size:123,modificationDate:456};let marker=null,deploys=0;
+  const {prepareCorrectionRuntime}=load("core/rime/CorrectionRuntime.ts",["prepareCorrectionRuntime"],{
+    Path:{join:(...parts)=>parts.join("/"),dirname:p=>p.split("/").slice(0,-1).join("/")},
+    Storage:{get:()=>marker,set:(_k,v)=>{marker=v}},
+    FileManager:{statSync:p=>files.has(p)?stamp:null,existsSync:p=>files.has(p),
+      readAsStringSync:p=>files.get(p),writeAsStringSync:(p,v)=>{files.set(p,v)}},
+    Rime:{sharedDataDir:dir,userDataDir:user,deploy:()=>{deploys++;return true}},
+    TYPO_CORRECTOR_FINGERPRINT:"5:abcd",TYPO_CORRECTOR_LUA:"asset"
+  });
+  const property=(key,english)=>key==="rime_typo_translator"?"*typo_corrector_v5_abcd":
+      key==="rime_typo_filter"?"*typo_corrector_v5_abcd*preferred_filter":
+      key==="rime_english_translator"?english:"ready";
+  let result=await prepareCorrectionRuntime(["wanxiang_lite"]);
+  assert.equal(result.ready,true);
+  assert.ok(files.has(lua));
+  assert.match(files.get(custom),/\*english_translator/);
+  assert.equal(await result.confirm({getProperty:k=>property(k,"*typo_corrector_v4_old*english_translator")},"wanxiang_lite"),false);
+  assert.equal(marker,null);
+  result=await prepareCorrectionRuntime(["wanxiang_lite"]);
+  assert.equal(await result.confirm({getProperty:k=>property(k,"*typo_corrector_v5_abcd*english_translator")},"wanxiang_lite"),true);
+  assert.equal(marker.liteEnglishInstalled,true);
+  assert.equal(deploys,2);
+  const fast=await prepareCorrectionRuntime(["wanxiang_lite"]);
+  assert.equal(fast.changed,false);
+  assert.equal(deploys,2);
+});

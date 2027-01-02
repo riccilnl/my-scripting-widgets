@@ -218,7 +218,7 @@ async function buildRuntime(request: RimeRuntimeRequest): Promise<RimeEngine> {
     trace?.mark("rime.schemaSelection.end");
     // File stamps/deploy success are not evidence of a new process-global
     // Lua module. Confirm both real components after the final schema select.
-    if (correction?.ready && correction.confirm) await correction.confirm(nativeSession);
+    if (correction?.ready && correction.confirm) await correction.confirm(nativeSession, targetScheme.id);
     requireActive();
     if (chineseLayout === "t9") {
       trace?.mark("t9.probe.begin");
